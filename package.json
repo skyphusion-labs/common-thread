@@ -64,6 +64,7 @@
   "overrides": {
     "undici": "$undici",
     "sharp": "0.35.5",
-    "zod": "^4.6.6"
+    "zod": "^4.6.6",
+    "ws": "^8.23.0"
   }
 }
