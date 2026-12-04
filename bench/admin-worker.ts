@@ -128,13 +128,20 @@ async function dropUser(env: AdminEnv): Promise<Response> {
 async function migrate(env: AdminEnv): Promise<Response> {
   if (!env.BENCH_DB) return json({ error: 'BENCH_DB is not bound' }, 409);
   const { db } = names(env);
-  if (env.BENCH_DB.database !== db) {
-    return json({ error: `BENCH_DB points at ${env.BENCH_DB.database}, not ${db}` }, 409);
-  }
   const statements = schemaStatements(schemaSql);
-  await withConn(env.BENCH_DB, async (q) => {
+  // Ask the server which database this connection is in. A deployed
+  // Hyperdrive binding's `.database` is the config id, not the origin
+  // database name, so it cannot be compared to BENCH_DB_NAME.
+  const current = await withConn(env.BENCH_DB, async (q) => {
+    const rows = await q<RowDataPacket[]>('SELECT DATABASE() AS db');
+    const cur = rows[0]?.db == null ? null : String(rows[0].db);
+    if (cur !== db) return cur;
     for (const stmt of statements) await q(stmt);
+    return cur;
   });
+  if (current !== db) {
+    return json({ error: `BENCH_DB connects to database ${current}, not ${db}` }, 409);
+  }
   return json({ applied: statements.length, database: db });
 }
 
@@ -149,10 +156,13 @@ async function verify(env: AdminEnv): Promise<Response> {
       'SELECT COUNT(*) AS n FROM information_schema.tables WHERE table_schema = DATABASE()'
     );
     const grants = await q<RowDataPacket[]>('SHOW GRANTS FOR CURRENT_USER()');
+    const who = await q<RowDataPacket[]>('SELECT DATABASE() AS db, CURRENT_USER() AS user');
     await q('COMMIT');
     return {
-      database: env.BENCH_DB!.database,
-      user: env.BENCH_DB!.user,
+      // From the server, not the binding: a deployed binding's fields are
+      // Hyperdrive's, not the origin's.
+      database: who[0]?.db ?? null,
+      user: who[0]?.user ?? null,
       schema_version: version[0]?.value ?? null,
       tables: Number(tables[0]?.n ?? 0),
       grants: grants.map((r) => redactGrant(String(Object.values(r)[0]))),
