@@ -12,7 +12,7 @@ ahead if you've already done a step.
 - **macOS or Linux** (bash or zsh). Windows is not a supported platform for local development or deployment.
 - Node.js 18 or later
 - A Cloudflare account with Workers, R2, and Hyperdrive enabled
-- A MySQL 8+ instance (local Docker, managed Cloud SQL, PlanetScale, etc.)
+- A MySQL 8+ instance (local Docker, PlanetScale, or another managed MySQL)
 - Wrangler authenticated to your account (`wrangler login`)
 
 ## 1. Install dependencies
@@ -39,6 +39,25 @@ MYSQL_URL='mysql://USER:PASS@HOST:3306/common_thread' npm run db:migrate
 
 For a managed MySQL that enforces TLS (`require_secure_transport=ON`), add
 `?ssl=true` to `MYSQL_URL`. The scripts then verify the server certificate.
+
+### PlanetScale (the reference host)
+
+The reference deployment uses PlanetScale MySQL (Vitess), billed through the Cloudflare
+account. Facts measured on 2026-12-04 (sprint ps1204):
+
+- Turn on foreign keys for the database (`pscale database update <db> --allow-foreign-key-constraints=true`).
+  The schema has 14 FOREIGN KEYs.
+- The PlanetScale database name is the schema name. `CREATE DATABASE IF NOT EXISTS` in
+  `npm run db:migrate` is accepted for the existing name.
+- Apply the schema through `pscale connect <db> main --port 3309` (a local TLS proxy), then
+  `MYSQL_URL='mysql://root@127.0.0.1:3309/<db>' npm run db:migrate`. Or connect directly with
+  `?ssl=true` and an admin password.
+- For Hyperdrive, create a `readwriter` password (`pscale password create <db> main <name> --role readwriter`)
+  and give its host, user and password to the Hyperdrive config. Port 3306.
+- Region: create the database in the region nearest your Worker placement. The reference
+  database is in AWS `us-east-1`; use `placement = { region = "aws:us-east-1" }` for benches.
+- To dump a PlanetScale database, use MySQL's `mysqldump` without `--single-transaction`
+  (Vitess refuses `ROLLBACK TO SAVEPOINT`).
 
 Create a Hyperdrive configuration pointing at that database:
 
