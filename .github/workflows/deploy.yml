@@ -74,8 +74,22 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
+      # startsWith(github.ref, 'refs/tags/v') also matches verify-v0.1.0, and a
+      # workflow_dispatch is not filtered by the push trigger. GitHub expressions
+      # have no regex, so classify the ref in a script and gate on its output.
+      - name: Classify ref (SemVer release tag only)
+        id: ref
+        env:
+          GH_REF: ${{ github.ref }}
+        run: |
+          if .github/scripts/is-release-tag.sh "$GH_REF"; then
+            echo "release=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "release=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::ref is not a SemVer release tag; prod deploy steps will be skipped"
+          fi
       - name: Assert tag is on main (no prod deploy from an unmerged branch)
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: steps.ref.outputs.release == 'true'
         run: |
           set -euo pipefail
           git fetch --no-tags origin main
@@ -101,7 +115,7 @@ jobs:
           MYSQL_URL: mysql://root@127.0.0.1:3306/common_thread_test
 
       - name: Deploy backend (common-thread-prod)
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: steps.ref.outputs.release == 'true'
         env:
           COMMON_THREAD_BACKEND_WRANGLER: ${{ secrets.COMMON_THREAD_BACKEND_WRANGLER }}
         run: |
@@ -123,7 +137,7 @@ jobs:
           rm -f wrangler.ci.toml
 
       - name: Deploy web (common-thread-web-prod)
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: steps.ref.outputs.release == 'true'
         env:
           COMMON_THREAD_WEB_WRANGLER: ${{ secrets.COMMON_THREAD_WEB_WRANGLER }}
         run: |
