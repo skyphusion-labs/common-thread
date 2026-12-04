@@ -14,9 +14,11 @@
  * investigation. Inline ingest returns 200 when the pipeline is done, so the
  * POST time is the end-to-end ingest time.
  *
- * MySQL global counters are read before and after each ingest through
- * /__bench/status. With --concurrency above 1, runs overlap and the
- * per-run statement counts are not attributable; only timings are reported.
+ * The bench database user's statement counters (performance_schema, per
+ * user, so other workloads on a shared server do not leak in) are read
+ * before and after each ingest through /__bench/status. With --concurrency
+ * above 1, runs overlap and the per-run counts are not attributable; only
+ * timings are reported.
  *
  * Results: one JSON line per run in <out>/<label>-<timestamp>.jsonl, and a
  * summary table on stdout.
@@ -149,8 +151,8 @@ console.log(
 // --- Status-read overhead (two back-to-back reads) ---------------------------
 const s1 = await bench('/__bench/status');
 const s2 = await bench('/__bench/status');
-const statusOverhead = delta(s1, s2).Questions;
-record({ kind: 'status_overhead', questions: statusOverhead });
+const statusOverhead = delta(s1, s2).total;
+record({ kind: 'status_overhead', statements: statusOverhead });
 
 // --- Ingest runs ---------------------------------------------------------------
 const summary = [];
@@ -165,7 +167,7 @@ for (const accounts of accountSteps) {
     for (const r of results) {
       process.stdout.write(
         `  accounts=${accounts} items=${r.items} ingest=${r.ingest_ms ?? 'ERR'}ms` +
-          (r.counters_delta ? ` questions=${r.counters_delta.Questions - statusOverhead}` : '') +
+          (r.counters_delta ? ` statements=${r.counters_delta.total - statusOverhead}` : '') +
           (r.error ? ` error=${r.error}` : '') +
           '\n'
       );
@@ -173,15 +175,15 @@ for (const accounts of accountSteps) {
   }
   const t = summarize(rows.map((r) => r.ingest_ms));
   const q = summarize(
-    rows.filter((r) => r.counters_delta).map((r) => r.counters_delta.Questions - statusOverhead)
+    rows.filter((r) => r.counters_delta).map((r) => r.counters_delta.total - statusOverhead)
   );
   summary.push({
     label: args.label,
     accounts,
     items: rows[0]?.items,
     ...Object.fromEntries(Object.entries(t).map(([k, v]) => [`ingest_${k}`, v])),
-    questions_p50: q.p50 ?? null,
-    ms_per_question: q.p50 && t.p50 ? Math.round((t.p50 / q.p50) * 10) / 10 : null,
+    statements_p50: q.p50 ?? null,
+    ms_per_statement: q.p50 && t.p50 ? Math.round((t.p50 / q.p50) * 10) / 10 : null,
     errors: rows.filter((r) => r.error).length,
   });
 }

@@ -12,7 +12,7 @@ the Worker and the database region.
 The benchmark tests that model.
 
 - `/__bench/probe` times `SELECT 1` with one connection per statement, and with one reused connection.
-- `/__bench/status` reads MySQL global counters. The driver diffs them around each ingest to count statements.
+- `/__bench/status` reads the bench user's statement counters from `performance_schema`. They are per user, so other workloads on a shared server do not leak in. The driver diffs two reads; it never truncates the table, because that resets every user's counters.
 - `scripts/bench/ingest-bench.mjs` creates an investigation, ingests the synthetic corpus in `twitter_scrapes/`, and deletes the investigation. Inline ingest returns `200` when the pipeline is done, so the POST time is the ingest time.
 
 Two arms use the same database:
@@ -24,13 +24,19 @@ Two arms use the same database:
 
 ## Run
 
-1. Create a dedicated database and a least-privilege user on the origin.
-   Apply the schema with `MYSQL_URL='mysql://USER:PASS@HOST:3306/DB?ssl=true' npm run db:migrate`.
-2. Create a Hyperdrive config for that database with caching disabled.
-3. Create the bucket: `npx wrangler r2 bucket create common-thread-archive-bench`.
-4. Copy `wrangler.bench.toml.example` to `wrangler.bench.toml`. Fill in the ids.
-5. Deploy both arms and set `BENCH_SECRET` on each (see the example file).
-6. Run the driver once per arm:
+The setup never opens the database firewall to a client IP.
+A one-shot admin Worker (`admin-worker.ts`) runs the user and schema statements through Hyperdrive.
+Deploy it for one step, call it, and delete it.
+
+1. Create an empty database through your provider's control plane (for example `az mysql flexible-server db create`).
+2. Deploy the admin Worker with `ADMIN_DB` only (a Hyperdrive config that logs in as the server admin). Call `POST /create-user`. Send the password in the request body from a file, never on a command line.
+3. Create the bench Hyperdrive config for the new user, with caching disabled and a low origin connection limit.
+4. Add `BENCH_DB` to the admin Worker, redeploy, and call `POST /migrate` and then `GET /verify`. `/migrate` runs once, on an empty database.
+5. Delete the admin Worker.
+6. Create the bucket: `npx wrangler r2 bucket create common-thread-archive-bench`.
+7. Copy `wrangler.bench.toml.example` to `wrangler.bench.toml`. Fill in the ids.
+8. Deploy both arms and set `BENCH_SECRET` on each (see the example file).
+9. Run the driver once per arm:
 
 ```bash
 BENCH_URL=https://common-thread-bench.SUBDOMAIN.workers.dev BENCH_SECRET=... \
@@ -40,8 +46,11 @@ BENCH_URL=https://common-thread-bench-placed.SUBDOMAIN.workers.dev BENCH_SECRET=
 ```
 
 Use `--concurrency 3` for a load run.
-On a burstable database tier, record the CPU credit balance before and after each run.
+On a shared origin, contention changes the timings but not the per-user statement counts.
+On a burstable tier, record CPU and the CPU credit balance before and after each arm.
 
 ## Tear down
 
-Delete both Workers, the Hyperdrive config, the bucket, the database and the user.
+Delete both bench Workers, the bench Hyperdrive config and the bucket.
+Redeploy the admin Worker with `ADMIN_DB` only, call `POST /drop-user`, and delete it.
+Drop the database through the control plane.

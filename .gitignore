@@ -46,3 +46,4 @@ web/wrangler.ci.toml
 # Ingest benchmark (bench/): local resource ids and run output
 bench/wrangler.bench.toml
 bench-results/
+bench/wrangler.admin.toml
