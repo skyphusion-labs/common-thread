@@ -59,6 +59,7 @@ const nodeSuites = [
   // bench/ schema splitter and scripts/lib TLS parsing (node:fs)
   'tests/bench/schema-split.test.ts',
   'tests/bench/error-codes.test.ts',
+  'tests/bench/admin-sql.test.ts',
   'tests/extractors/twitter-scrapes.test.ts',
   'tests/extractors/engagement.test.ts',
   'tests/extractors/runner.test.ts',

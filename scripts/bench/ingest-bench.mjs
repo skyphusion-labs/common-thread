@@ -4,7 +4,7 @@
  *
  * Usage:
  *   BENCH_URL=https://common-thread-bench.<subdomain>.workers.dev \
- *   BENCH_SECRET=... \
+ *   BENCH_SECRET="$(cat ~/credentials/ct-bench-secret)" \
  *   node scripts/bench/ingest-bench.mjs [--label default] [--iterations 5] \
  *        [--accounts 1,4,8] [--concurrency 1] [--probe 20] [--idle-seconds 30]
  *        [--out bench-results]
@@ -54,6 +54,16 @@ if (!BASE || !SECRET) {
   console.error('Set BENCH_URL and BENCH_SECRET.');
   process.exit(1);
 }
+// The secret rides on every request: refuse plain http except to a local
+// wrangler dev, and refuse redirects below (ernst N6).
+{
+  const u = new URL(BASE);
+  const local = u.hostname === 'localhost' || u.hostname === '127.0.0.1';
+  if (u.protocol !== 'https:' && !(local && u.protocol === 'http:')) {
+    console.error('BENCH_URL must be https (http only for localhost or 127.0.0.1).');
+    process.exit(1);
+  }
+}
 
 const iterations = Number(args.iterations);
 const accountSteps = args.accounts.split(',').map(Number);
@@ -73,7 +83,7 @@ writeFileSync(outFile, '');
 const record = (row) => appendFileSync(outFile, JSON.stringify({ label: args.label, ...row }) + '\n');
 
 async function bench(path) {
-  const res = await fetch(`${BASE}${path}`, { headers: { 'x-bench-secret': SECRET } });
+  const res = await fetch(`${BASE}${path}`, { headers: { 'x-bench-secret': SECRET }, redirect: 'error' });
   if (!res.ok) throw new Error(`${path}: HTTP ${res.status} ${await res.text()}`);
   return res.json();
 }
@@ -86,6 +96,7 @@ async function timed(method, path, { token, body } = {}) {
     method,
     headers,
     body: body === undefined ? undefined : JSON.stringify(body),
+    redirect: 'error',
   });
   const text = await res.text();
   const ms = performance.now() - t0;

@@ -15,9 +15,15 @@
  * x-admin-secret). Without ADMIN_SECRET every route returns 404.
  *
  * Routes:
- * - POST /create-user  body {"password": "..."}; creates the user, grants
- *   ALL on BENCH_DB_NAME.* only, and SELECT on the one performance_schema
- *   table that the bench reads for per-user statement counts.
+ * - POST /create-user  body {"password": "..."}; creates the user (fails if
+ *   it already exists) with MAX_USER_CONNECTIONS, grants BENCH_PRIVILEGES on
+ *   BENCH_DB_NAME.* only (`_` escaped, so no wildcard match), and SELECT on
+ *   the one performance_schema table that the bench reads for per-user
+ *   statement counts. That table lists every account on the server with its
+ *   statement counts by type (no statement text, no data).
+ *
+ * BENCH_DB_NAME must start with common_thread_bench and BENCH_DB_USER with
+ * ct_bench; anything else is refused before a connection is opened.
  * - POST /migrate      applies mysql-schema.sql to BENCH_DB, statement by
  *   statement (no multi-statement queries through Hyperdrive).
  *   The schema uses plain CREATE TABLE, so run it once, on an empty database.
@@ -34,6 +40,7 @@ import { timingSafeEqual } from '../implementation/crypto/timing-safe';
 import schemaSql from '../mysql-schema.sql';
 import { schemaStatements } from './schema-split';
 import { errorCodes } from './error-codes';
+import { BENCH_DB_NAME_RE, BENCH_DB_USER_RE, grantDbPattern, redactGrant } from './admin-sql';
 
 interface AdminEnv {
   ADMIN_DB?: Hyperdrive;
@@ -43,7 +50,12 @@ interface AdminEnv {
   ADMIN_SECRET?: string;
 }
 
-const IDENT = /^[a-z][a-z0-9_]{2,31}$/;
+// Server-side connection cap for the bench user, above the bench Hyperdrive
+// config's origin limit (20), so the cap also lives on the server (ernst N4).
+const MAX_USER_CONNECTIONS = 25;
+// What migrate and ingest need. Not ALL: that would add EVENT, TRIGGER and
+// CREATE ROUTINE, which could leave stored code on a shared server (ernst N5).
+const BENCH_PRIVILEGES = 'SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER, INDEX, DROP, REFERENCES';
 const PERF_TABLE = 'performance_schema.events_statements_summary_by_user_by_event_name';
 
 function json(body: unknown, status = 200): Response {
@@ -56,8 +68,8 @@ function json(body: unknown, status = 200): Response {
 function names(env: AdminEnv): { db: string; user: string } {
   const db = env.BENCH_DB_NAME ?? '';
   const user = env.BENCH_DB_USER ?? '';
-  if (!IDENT.test(db) || !IDENT.test(user)) {
-    throw new Error('BENCH_DB_NAME and BENCH_DB_USER must match ^[a-z][a-z0-9_]{2,31}$');
+  if (!BENCH_DB_NAME_RE.test(db) || !BENCH_DB_USER_RE.test(user)) {
+    throw new Error('BENCH_DB_NAME must start with common_thread_bench and BENCH_DB_USER with ct_bench');
   }
   return { db, user };
 }
@@ -82,8 +94,16 @@ async function createUser(env: AdminEnv, request: Request): Promise<Response> {
   if (password.length < 24) return json({ error: 'password must be at least 24 characters' }, 400);
 
   const perfGrant = await withConn(env.ADMIN_DB, async (q) => {
-    await q(`CREATE USER IF NOT EXISTS ?@'%' IDENTIFIED BY ?`, [user, password]);
-    await q(`GRANT ALL PRIVILEGES ON \`${db}\`.* TO ?@'%'`, [user]);
+    // Plain CREATE USER: if the account already exists this fails with
+    // ER_CANNOT_USER (1396) instead of answering `created` for an account
+    // whose password is not the one the operator minted (ernst N2).
+    await q(`CREATE USER ?@'%' IDENTIFIED BY ? WITH MAX_USER_CONNECTIONS ${MAX_USER_CONNECTIONS}`, [
+      user,
+      password,
+    ]);
+    // `_` is a wildcard in a database-level GRANT; escape it so the grant
+    // covers this database only, not look-alike names (ernst N1).
+    await q(`GRANT ${BENCH_PRIVILEGES} ON \`${grantDbPattern(db)}\`.* TO ?@'%'`, [user]);
     // A managed server can refuse grants on performance_schema. The bench
     // then has no per-user statement counts; timings still work.
     try {
@@ -135,7 +155,7 @@ async function verify(env: AdminEnv): Promise<Response> {
       user: env.BENCH_DB!.user,
       schema_version: version[0]?.value ?? null,
       tables: Number(tables[0]?.n ?? 0),
-      grants: grants.map((r) => Object.values(r)[0]),
+      grants: grants.map((r) => redactGrant(String(Object.values(r)[0]))),
     };
   });
   return json(result);
