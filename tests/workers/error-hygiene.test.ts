@@ -13,7 +13,7 @@
  * cut from main independently of #46.
  */
 
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import worker, { type Env } from '../../implementation/workers/index';
 
 function baseEnv(overrides: Partial<Env> = {}): Env {
@@ -87,5 +87,60 @@ describe('worker error hygiene (#67)', () => {
     expect(serialized).not.toContain('hunter2');
     expect(serialized).not.toContain('driver failure');
     expect(serialized).not.toContain('192.0.2.9');
+  });
+});
+
+describe('worker error logging (WS6, fc#2689 sprint fc1204)', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('logs only code, errno and sqlState of a mysql2-shaped error, never err.sql', async () => {
+    // mysql2 attaches err.sql with the VALUES interpolated, plus a message
+    // with the same detail. Neither may reach the log.
+    const driverErr = Object.assign(
+      new Error("Access denied for user 'pfa_x'@'10.0.0.9' (using password: YES)"),
+      {
+        code: 'ER_ACCESS_DENIED_ERROR',
+        errno: 1045,
+        sqlState: '28000',
+        sql: "CREATE USER 'pfa_x'@'%' IDENTIFIED BY 'hunter2-pw'",
+      }
+    );
+    const throwingDb = new Proxy(
+      {},
+      {
+        get() {
+          throw driverErr;
+        },
+      }
+    ) as unknown as Hyperdrive;
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    const res = await worker.fetch(
+      new Request('http://localhost/investigations', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: 'log-1', name: 'boom' }),
+      }),
+      baseEnv({ DB: throwingDb })
+    );
+
+    expect(res.status).toBe(500);
+    expect(spy).toHaveBeenCalled();
+    // Serialize everything the worker handed to console.error, recursively
+    // enough to see enumerable and own non-enumerable properties of Errors.
+    const logged = spy.mock.calls
+      .flat()
+      .map((a) => (a instanceof Error ? JSON.stringify(a, Object.getOwnPropertyNames(a)) : JSON.stringify(a)))
+      .join(' ');
+    expect(logged).toContain('ER_ACCESS_DENIED_ERROR');
+    expect(logged).toContain('1045');
+    expect(logged).toContain('28000');
+    expect(logged).not.toContain('hunter2-pw');
+    expect(logged).not.toContain('IDENTIFIED BY');
+    expect(logged).not.toContain('Access denied');
+    expect(logged).not.toContain('10.0.0.9');
+    for (const arg of spy.mock.calls.flat()) expect(arg).not.toBeInstanceOf(Error);
   });
 });

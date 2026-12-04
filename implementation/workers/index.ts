@@ -113,6 +113,8 @@ import {
   HOSTED_API_CONTACT_EMAIL,
   HOSTED_API_CONTACT_NOTICE,
 } from './contact';
+// Driver-error fields that are safe to log (no message, no stack, no err.sql).
+import { errorCodes } from '../../bench/error-codes';
 
 export interface Env {
   DB: Hyperdrive;
@@ -212,7 +214,9 @@ export default {
     } catch (err) {
       // Log the detail server-side; never return raw error strings (which can
       // carry SQL/driver internals) to clients on a public API (#67).
-      console.error('Unhandled error in worker fetch:', err);
+      // Codes only: a mysql2 error carries err.sql with the values interpolated,
+      // and the message/stack can carry connection detail. Never log the object.
+      console.error('Unhandled error in worker fetch:', JSON.stringify(errorCodes(err)));
       return withCors(
         jsonResponse({ error: 'Internal server error', code: 'internal_error' }, 500),
         request,
