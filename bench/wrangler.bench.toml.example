@@ -1,0 +1,81 @@
+# Common Thread ingest benchmark Worker (EXAMPLE)
+#
+# A throwaway Worker that runs the production Worker plus /__bench/ routes
+# (bench/worker.ts) against a MySQL origin through Hyperdrive. Ingest runs
+# inline: this config binds no VPC ingest container on purpose, so the
+# Worker itself does every database round trip.
+#
+#   cp bench/wrangler.bench.toml.example bench/wrangler.bench.toml
+#   (fill in the Hyperdrive id and the placement region)
+#   npx wrangler deploy -c bench/wrangler.bench.toml
+#   npx wrangler deploy -c bench/wrangler.bench.toml --env placed
+#   npx wrangler secret put BENCH_SECRET -c bench/wrangler.bench.toml
+#   npx wrangler secret put BENCH_SECRET -c bench/wrangler.bench.toml --env placed
+#
+# Two arms, one database:
+#   default  no placement hint; the Worker runs in the colo nearest the caller
+#   placed   placement region set to the database's cloud region
+#
+# bench/wrangler.bench.toml is gitignored. It holds local resource ids.
+# Delete both Workers, the Hyperdrive config and the bucket when done.
+
+name = "common-thread-bench"
+main = "worker.ts"
+compatibility_date = "2025-09-01"
+compatibility_flags = ["nodejs_compat"]
+workers_dev = true
+preview_urls = false
+
+[observability]
+enabled = true
+
+[[hyperdrive]]
+binding = "DB"
+id = "YOUR_BENCH_HYPERDRIVE_ID"
+
+[[r2_buckets]]
+binding = "ARCHIVE"
+bucket_name = "common-thread-archive-bench"
+
+[[durable_objects.bindings]]
+name = "MANIFEST_COORDINATOR"
+class_name = "ManifestCoordinator"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["ManifestCoordinator"]
+
+[limits]
+cpu_ms = 300000
+subrequests = 50000
+
+[vars]
+ENVIRONMENT = "development"
+# The driver creates one investigation per run. Lift the per-IP create cap.
+MAX_INVESTIGATION_CREATES_PER_WINDOW = "1000"
+
+[env.placed]
+name = "common-thread-bench-placed"
+workers_dev = true
+# Run next to the database, e.g. "azure:westus2" or "aws:us-east-1".
+placement = { region = "YOUR_CLOUD:YOUR_REGION" }
+
+[[env.placed.hyperdrive]]
+binding = "DB"
+id = "YOUR_BENCH_HYPERDRIVE_ID"
+
+[[env.placed.r2_buckets]]
+binding = "ARCHIVE"
+bucket_name = "common-thread-archive-bench"
+
+[[env.placed.durable_objects.bindings]]
+name = "MANIFEST_COORDINATOR"
+class_name = "ManifestCoordinator"
+
+[[env.placed.migrations]]
+tag = "v1"
+new_sqlite_classes = ["ManifestCoordinator"]
+
+[env.placed.vars]
+ENVIRONMENT = "development"
+MAX_INVESTIGATION_CREATES_PER_WINDOW = "1000"

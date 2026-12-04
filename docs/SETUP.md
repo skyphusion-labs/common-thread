@@ -37,6 +37,9 @@ mysql -h HOST -u USER -p -e "CREATE DATABASE IF NOT EXISTS common_thread CHARACT
 MYSQL_URL='mysql://USER:PASS@HOST:3306/common_thread' npm run db:migrate
 ```
 
+For a managed MySQL that enforces TLS (`require_secure_transport=ON`), add
+`?ssl=true` to `MYSQL_URL`. The scripts then verify the server certificate.
+
 Create a Hyperdrive configuration pointing at that database:
 
 ```bash

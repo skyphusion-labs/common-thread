@@ -31,7 +31,8 @@
   },
   "include": [
     "implementation/**/*.ts",
-    "scripts/**/*.ts"
+    "scripts/**/*.ts",
+    "bench/**/*.ts"
   ],
   "exclude": [
     "node_modules",
