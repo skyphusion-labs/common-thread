@@ -57,7 +57,7 @@ MAX_INVESTIGATION_CREATES_PER_WINDOW = "1000"
 [env.placed]
 name = "common-thread-bench-placed"
 workers_dev = true
-# Run next to the database, e.g. "azure:westus2" or "aws:us-east-1".
+# Run next to the database. The reference PlanetScale database is in "aws:us-east-1".
 placement = { region = "YOUR_CLOUD:YOUR_REGION" }
 
 [[env.placed.hyperdrive]]
