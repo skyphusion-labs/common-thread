@@ -1,0 +1,43 @@
+# One-shot admin Worker for the ingest benchmark (EXAMPLE). See bench/admin-worker.ts.
+#
+# Setup and teardown go through Hyperdrive, so the database firewall never
+# opens to a client IP. Deploy for one step, call it, then delete it:
+#
+#   cp bench/wrangler.admin.toml.example bench/wrangler.admin.toml
+#   npx wrangler deploy -c bench/wrangler.admin.toml
+#   npx wrangler secret put ADMIN_SECRET -c bench/wrangler.admin.toml
+#   ... call the routes ...
+#   npx wrangler delete -c bench/wrangler.admin.toml
+#
+# Order: ADMIN_DB only for /create-user (the bench Hyperdrive config cannot be
+# created until its user exists). Then create the bench Hyperdrive config, add
+# BENCH_DB, redeploy, and call /migrate and /verify. Teardown: ADMIN_DB only,
+# /drop-user.
+#
+# bench/wrangler.admin.toml is gitignored.
+
+name = "common-thread-bench-admin"
+main = "admin-worker.ts"
+compatibility_date = "2025-09-01"
+compatibility_flags = ["nodejs_compat"]
+workers_dev = true
+preview_urls = false
+
+[[rules]]
+type = "Text"
+globs = ["**/*.sql"]
+fallthrough = false
+
+[vars]
+BENCH_DB_NAME = "common_thread_bench"
+BENCH_DB_USER = "ct_bench"
+
+# A Hyperdrive config that logs in as a user with CREATE USER and GRANT OPTION.
+[[hyperdrive]]
+binding = "ADMIN_DB"
+id = "YOUR_ADMIN_HYPERDRIVE_ID"
+
+# Add after the bench Hyperdrive config exists.
+# [[hyperdrive]]
+# binding = "BENCH_DB"
+# id = "YOUR_BENCH_HYPERDRIVE_ID"
