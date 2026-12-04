@@ -15,6 +15,10 @@ The benchmark tests that model.
 - `/__bench/status` reads the bench user's statement counters from `performance_schema`. They are per user, so other workloads on a shared server do not leak in. The driver diffs two reads; it never truncates the table, because that resets every user's counters.
 - `scripts/bench/ingest-bench.mjs` creates an investigation, ingests the synthetic corpus in `twitter_scrapes/`, and deletes the investigation. Inline ingest returns `200` when the pipeline is done, so the POST time is the ingest time.
 
+Every path on the bench Workers needs the `x-bench-secret` header, the product API included.
+Without it they return 404.
+The bench lifts the investigation create cap, so the product routes must not be open.
+
 Two arms use the same database:
 
 | Arm | Placement |

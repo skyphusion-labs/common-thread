@@ -89,7 +89,8 @@ async function createUser(env: AdminEnv, request: Request): Promise<Response> {
       await q(`GRANT SELECT ON ${PERF_TABLE} TO ?@'%'`, [user]);
       return { granted: true };
     } catch (err) {
-      return { granted: false, error: err instanceof Error ? err.message : String(err) };
+      const code = (err as { code?: unknown })?.code;
+      return { granted: false, code: typeof code === 'string' ? code : 'unknown' };
     }
   });
   return json({ created: user, database: db, performance_schema_select: perfGrant });
@@ -155,9 +156,12 @@ export default {
       if (route === 'GET /verify') return await verify(env);
       return json({ error: 'Not found' }, 404);
     } catch (err) {
-      // One-shot operator tool: the caller is the operator, so return the
-      // driver message to them. Never log the request body (it holds a password).
-      return json({ error: err instanceof Error ? err.message : String(err) }, 500);
+      // Log the detail for `wrangler tail`; return only the MySQL error code
+      // (for example ER_DBACCESS_DENIED_ERROR), never a message or stack.
+      // Never log the request body: it holds a password.
+      console.error(`admin-worker ${route} failed:`, err);
+      const code = (err as { code?: unknown })?.code;
+      return json({ error: 'failed', code: typeof code === 'string' ? code : 'internal_error' }, 500);
     }
   },
 };

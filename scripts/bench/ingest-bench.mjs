@@ -72,7 +72,7 @@ async function bench(path) {
 }
 
 async function timed(method, path, { token, body } = {}) {
-  const headers = { 'content-type': 'application/json' };
+  const headers = { 'content-type': 'application/json', 'x-bench-secret': SECRET };
   if (token) headers.authorization = `Bearer ${token}`;
   const t0 = performance.now();
   const res = await fetch(`${BASE}${path}`, {
@@ -115,7 +115,15 @@ async function oneRun(accounts, attributable) {
   const after = attributable && !error ? await bench('/__bench/status') : null;
 
   let del = null;
-  if (!args.keep) del = await timed('DELETE', `/investigations/${id}`, { token }).catch(() => null);
+  let deleteError = null;
+  if (!args.keep) {
+    try {
+      del = await timed('DELETE', `/investigations/${id}`, { token });
+    } catch (err) {
+      deleteError = String(err.message ?? err);
+      console.error(`  delete failed for ${id}: ${deleteError}`);
+    }
+  }
 
   const row = {
     at: new Date().toISOString(),
@@ -127,6 +135,7 @@ async function oneRun(accounts, attributable) {
     run_colo: before?.run_colo ?? null,
     counters_delta: before && after ? delta(before, after) : null,
     error,
+    delete_error: deleteError,
   };
   record(row);
   return row;
@@ -160,9 +169,19 @@ for (const accounts of accountSteps) {
   const rows = [];
   for (let i = 0; i < iterations; i += concurrency) {
     const batch = Math.min(concurrency, iterations - i);
-    const results = await Promise.all(
+    // allSettled: one failed run must not abandon the others mid-flight,
+    // which would leave their investigations undeleted.
+    const settled = await Promise.allSettled(
       Array.from({ length: batch }, () => oneRun(accounts, concurrency === 1))
     );
+    const results = settled.map((r) =>
+      r.status === 'fulfilled'
+        ? r.value
+        : { accounts, items: null, ingest_ms: null, counters_delta: null, error: String(r.reason?.message ?? r.reason) }
+    );
+    for (const r of settled) {
+      if (r.status === 'rejected') record({ kind: 'run_failed', accounts, error: String(r.reason?.message ?? r.reason) });
+    }
     rows.push(...results);
     for (const r of results) {
       process.stdout.write(
@@ -180,11 +199,12 @@ for (const accounts of accountSteps) {
   summary.push({
     label: args.label,
     accounts,
-    items: rows[0]?.items,
+    items: rows.find((r) => r.items)?.items ?? null,
     ...Object.fromEntries(Object.entries(t).map(([k, v]) => [`ingest_${k}`, v])),
     statements_p50: q.p50 ?? null,
     ms_per_statement: q.p50 && t.p50 ? Math.round((t.p50 / q.p50) * 10) / 10 : null,
     errors: rows.filter((r) => r.error).length,
+    failed_deletes: rows.filter((r) => r.delete_error).length,
   });
 }
 

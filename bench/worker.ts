@@ -15,8 +15,8 @@
  *   with other workloads. The driver diffs; it never truncates the table,
  *   which would reset the counters of every user on the server.
  *
- * Both routes require the BENCH_SECRET header. Without BENCH_SECRET set,
- * the routes return 404.
+ * Every path needs the x-bench-secret header, the product routes too.
+ * Without it, or without BENCH_SECRET set, every path returns 404.
  */
 
 import worker, { type Env } from '../implementation/workers/index';
@@ -126,14 +126,17 @@ async function status(env: BenchEnv) {
 
 export default {
   async fetch(request: Request, env: BenchEnv, ctx: ExecutionContext): Promise<Response> {
-    const url = new URL(request.url);
-    if (!url.pathname.startsWith('/__bench/')) {
-      return worker.fetch(request, env);
-    }
-
+    // Every path needs the secret, product routes included. The bench lifts
+    // the investigation create cap, and the origin may be shared, so the
+    // product API must not be open to anyone who finds the workers.dev URL.
     const secret = request.headers.get('x-bench-secret') ?? '';
     if (!env.BENCH_SECRET || !timingSafeEqual(secret, env.BENCH_SECRET)) {
       return json({ error: 'Not found', code: 'not_found' }, 404);
+    }
+
+    const url = new URL(request.url);
+    if (!url.pathname.startsWith('/__bench/')) {
+      return worker.fetch(request, env);
     }
 
     const ingressColo = (request.cf as { colo?: string } | undefined)?.colo ?? null;

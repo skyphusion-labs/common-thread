@@ -44,7 +44,14 @@ describe('parseMysqlUrl TLS', () => {
   });
 
   it('accepts ssl-mode=REQUIRED', () => {
-    expect(parseMysqlUrl('mysql://u:p@h/db?ssl-mode=REQUIRED').config.ssl).toBeDefined();
+    expect(parseMysqlUrl('mysql://u:p@h/db?ssl-mode=REQUIRED').config.ssl).toEqual({
+      rejectUnauthorized: true,
+      minVersion: 'TLSv1.2',
+    });
+  });
+
+  it('stays plain TCP for ssl-mode=DISABLED', () => {
+    expect(parseMysqlUrl('mysql://u:p@h/db?ssl-mode=DISABLED').config.ssl).toBeUndefined();
   });
 
   it('stays plain TCP without the parameter', () => {
