@@ -53,7 +53,10 @@ account. Facts measured on 2026-12-04 (sprint ps1204):
   `MYSQL_URL='mysql://root@127.0.0.1:3309/<db>' npm run db:migrate`. Or connect directly with
   `?ssl=true` and an admin password.
 - For Hyperdrive, create a `readwriter` password (`pscale password create <db> main <name> --role readwriter`)
-  and give its host, user and password to the Hyperdrive config. Port 3306.
+  and give its user and password to the Hyperdrive config, port 3306. Use the DIRECT region
+  host (`<region>.connect.psdb.cloud`, for example `us-east.connect.psdb.cloud`), not the
+  anycast host `aws.connect.psdb.cloud` that `pscale password create` prints: pagefeather
+  measured the anycast host about 27 ms slower per query through Hyperdrive.
 - Region: create the database in the region nearest your Worker placement. The reference
   database is in AWS `us-east-1`; use `placement = { region = "aws:us-east-1" }` for benches.
 - To dump a PlanetScale database, use MySQL's `mysqldump` without `--single-transaction`
