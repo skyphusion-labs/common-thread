@@ -6,7 +6,8 @@
  *   BENCH_URL=https://common-thread-bench.<subdomain>.workers.dev \
  *   BENCH_SECRET=... \
  *   node scripts/bench/ingest-bench.mjs [--label default] [--iterations 5] \
- *        [--accounts 1,4,8] [--concurrency 1] [--probe 20] [--out bench-results]
+ *        [--accounts 1,4,8] [--concurrency 1] [--probe 20] [--idle-seconds 30]
+ *        [--out bench-results]
  *
  * Each run creates an investigation, posts the synthetic Twitter corpus
  * (twitter_scrapes/, the first N account timelines) to
@@ -19,6 +20,11 @@
  * before and after each ingest through /__bench/status. With --concurrency
  * above 1, runs overlap and the per-run counts are not attributable; only
  * timings are reported.
+ *
+ * Before the runs, the driver checks that the counters record at all (a
+ * status read must count its own statements, or it exits 2), and measures
+ * statements the Hyperdrive pool runs on its own over an idle window. The
+ * summary reports that as background_per_ingest, the error bar on counts.
  *
  * Results: one JSON line per run in <out>/<label>-<timestamp>.jsonl, and a
  * summary table on stdout.
@@ -36,6 +42,7 @@ const { values: args } = parseArgs({
     accounts: { type: 'string', default: '1,4,8' },
     concurrency: { type: 'string', default: '1' },
     probe: { type: 'string', default: '20' },
+    'idle-seconds': { type: 'string', default: '30' },
     out: { type: 'string', default: 'bench-results' },
     keep: { type: 'boolean', default: false },
   },
@@ -163,6 +170,33 @@ const s2 = await bench('/__bench/status');
 const statusOverhead = delta(s1, s2).total;
 record({ kind: 'status_overhead', statements: statusOverhead });
 
+// Positive control. The status read runs START TRANSACTION, SELECT and
+// COMMIT as the bench user, so a zero means the instrument is blind
+// (statement instrumentation off, or the performance_schema grant refused).
+// Stop rather than report 0 statements per ingest as a measurement.
+if (!(statusOverhead > 0)) {
+  console.error(
+    'status_overhead is 0: per-user statement counters are not recording. ' +
+      'Check the performance_schema SELECT grant (/create-user granted:false) and statement instrumentation.'
+  );
+  process.exit(2);
+}
+
+// Background rate. Hyperdrive's pool can run statements of its own as the
+// bench user (session resets, pings). Measure them over an idle window and
+// report them as the error bar on per-ingest counts.
+const idleSeconds = Number(args['idle-seconds']);
+let backgroundPerSecond = null;
+if (idleSeconds > 0) {
+  const i1 = await bench('/__bench/status');
+  await new Promise((r) => setTimeout(r, idleSeconds * 1000));
+  const i2 = await bench('/__bench/status');
+  const background = delta(i1, i2).total - statusOverhead;
+  backgroundPerSecond = Math.round((background / idleSeconds) * 100) / 100;
+  record({ kind: 'idle_background', seconds: idleSeconds, statements: background, per_second: backgroundPerSecond });
+  console.log(`idle background: ${background} statements in ${idleSeconds}s (${backgroundPerSecond}/s)`);
+}
+
 // --- Ingest runs ---------------------------------------------------------------
 const summary = [];
 for (const accounts of accountSteps) {
@@ -202,6 +236,9 @@ for (const accounts of accountSteps) {
     items: rows.find((r) => r.items)?.items ?? null,
     ...Object.fromEntries(Object.entries(t).map(([k, v]) => [`ingest_${k}`, v])),
     statements_p50: q.p50 ?? null,
+    // Error bar: idle background statements expected during one p50 ingest.
+    background_per_ingest:
+      backgroundPerSecond !== null && t.p50 ? Math.round(backgroundPerSecond * (t.p50 / 1000) * 10) / 10 : null,
     ms_per_statement: q.p50 && t.p50 ? Math.round((t.p50 / q.p50) * 10) / 10 : null,
     errors: rows.filter((r) => r.error).length,
     failed_deletes: rows.filter((r) => r.delete_error).length,

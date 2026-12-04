@@ -33,6 +33,7 @@ import { createMysqlConnection, hyperdriveToConfig } from '../implementation/db'
 import { timingSafeEqual } from '../implementation/crypto/timing-safe';
 import schemaSql from '../mysql-schema.sql';
 import { schemaStatements } from './schema-split';
+import { errorCodes } from './error-codes';
 
 interface AdminEnv {
   ADMIN_DB?: Hyperdrive;
@@ -89,8 +90,7 @@ async function createUser(env: AdminEnv, request: Request): Promise<Response> {
       await q(`GRANT SELECT ON ${PERF_TABLE} TO ?@'%'`, [user]);
       return { granted: true };
     } catch (err) {
-      const code = (err as { code?: unknown })?.code;
-      return { granted: false, code: typeof code === 'string' ? code : 'unknown' };
+      return { granted: false, ...errorCodes(err) };
     }
   });
   return json({ created: user, database: db, performance_schema_select: perfGrant });
@@ -156,12 +156,13 @@ export default {
       if (route === 'GET /verify') return await verify(env);
       return json({ error: 'Not found' }, 404);
     } catch (err) {
-      // Log the detail for `wrangler tail`; return only the MySQL error code
-      // (for example ER_DBACCESS_DENIED_ERROR), never a message or stack.
-      // Never log the request body: it holds a password.
-      console.error(`admin-worker ${route} failed:`, err);
-      const code = (err as { code?: unknown })?.code;
-      return json({ error: 'failed', code: typeof code === 'string' ? code : 'internal_error' }, 500);
+      // Never log or return the error object. mysql2 attaches the statement
+      // with its values interpolated (err.sql), so a failed CREATE USER would
+      // carry the password into wrangler tail and Workers Logs. The message
+      // can quote it too. Log and return only the codes.
+      const fields = errorCodes(err);
+      console.error(`admin-worker ${route} failed`, JSON.stringify(fields));
+      return json({ error: 'failed', ...fields }, 500);
     }
   },
 };

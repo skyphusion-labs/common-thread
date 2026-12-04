@@ -6,6 +6,10 @@
  * that end with `;` at end of line, and no procedures, triggers or DELIMITER.
  * tests/bench/schema-split.test.ts fails if the file stops meeting that.
  * Drops CREATE DATABASE and USE: the target database comes from the binding.
+ *
+ * It strips `--` to end of line anywhere, also inside a string literal. The
+ * schema has no `--` in a literal today. The count test strips the same way,
+ * so it cannot catch a literal that does; check by hand if the schema adds one.
  */
 export function schemaStatements(sql: string): string[] {
   const noComments = sql
