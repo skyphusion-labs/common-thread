@@ -18,3 +18,19 @@ export function grantDbPattern(db: string): string {
 export function redactGrant(grant: string): string {
   return grant.replace(/IDENTIFIED (BY PASSWORD|VIA \w+ USING) '[^']*'/gi, "IDENTIFIED BY PASSWORD '<redacted>'");
 }
+
+type Query = <R>(sql: string) => Promise<R>;
+
+/**
+ * Apply schema statements only if the connection is in `db`, asking the
+ * server (a deployed Hyperdrive binding's `.database` is the config id, not
+ * the origin database name). Returns the database the server reported; the
+ * statements ran only if it equals `db`.
+ */
+export async function applySchemaIfDatabase(q: Query, db: string, statements: string[]): Promise<string | null> {
+  const rows = await q<Array<{ db?: unknown }>>('SELECT DATABASE() AS db');
+  const cur = rows[0]?.db == null ? null : String(rows[0].db);
+  if (cur !== db) return cur;
+  for (const stmt of statements) await q(stmt);
+  return cur;
+}
