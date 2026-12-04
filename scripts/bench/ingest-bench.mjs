@@ -7,7 +7,7 @@
  *   BENCH_SECRET="$(cat ~/credentials/ct-bench-secret)" \
  *   node scripts/bench/ingest-bench.mjs [--label default] [--iterations 5] \
  *        [--accounts 1,4,8] [--concurrency 1] [--probe 20] [--idle-seconds 30]
- *        [--out bench-results]
+ *        [--out bench-results] [--timeout-minutes 60]
  *
  * Each run creates an investigation, posts the synthetic Twitter corpus
  * (twitter_scrapes/, the first N account timelines) to
@@ -34,6 +34,7 @@ import { readFileSync, readdirSync, mkdirSync, writeFileSync, appendFileSync } f
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
+import { Agent, setGlobalDispatcher } from 'undici';
 
 const { values: args } = parseArgs({
   options: {
@@ -45,8 +46,15 @@ const { values: args } = parseArgs({
     'idle-seconds': { type: 'string', default: '30' },
     out: { type: 'string', default: 'bench-results' },
     keep: { type: 'boolean', default: false },
+    'timeout-minutes': { type: 'string', default: '60' },
   },
 });
+
+// Inline ingest answers only when the pipeline is done. Node's fetch gives up
+// after 300 s without response headers (UND_ERR_HEADERS_TIMEOUT), and an
+// ingest far from the database runs longer than that, so raise the limit.
+const timeoutMs = Number(args['timeout-minutes']) * 60_000;
+setGlobalDispatcher(new Agent({ headersTimeout: timeoutMs, bodyTimeout: timeoutMs }));
 
 const BASE = process.env.BENCH_URL?.replace(/\/$/, '');
 const SECRET = process.env.BENCH_SECRET;

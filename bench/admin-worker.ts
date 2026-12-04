@@ -40,7 +40,7 @@ import { timingSafeEqual } from '../implementation/crypto/timing-safe';
 import schemaSql from '../mysql-schema.sql';
 import { schemaStatements } from './schema-split';
 import { errorCodes } from './error-codes';
-import { BENCH_DB_NAME_RE, BENCH_DB_USER_RE, grantDbPattern, redactGrant } from './admin-sql';
+import { applySchemaIfDatabase, BENCH_DB_NAME_RE, BENCH_DB_USER_RE, grantDbPattern, redactGrant } from './admin-sql';
 
 interface AdminEnv {
   ADMIN_DB?: Hyperdrive;
@@ -132,13 +132,9 @@ async function migrate(env: AdminEnv): Promise<Response> {
   // Ask the server which database this connection is in. A deployed
   // Hyperdrive binding's `.database` is the config id, not the origin
   // database name, so it cannot be compared to BENCH_DB_NAME.
-  const current = await withConn(env.BENCH_DB, async (q) => {
-    const rows = await q<RowDataPacket[]>('SELECT DATABASE() AS db');
-    const cur = rows[0]?.db == null ? null : String(rows[0].db);
-    if (cur !== db) return cur;
-    for (const stmt of statements) await q(stmt);
-    return cur;
-  });
+  const current = await withConn(env.BENCH_DB, (q) =>
+    applySchemaIfDatabase(q as never, db, statements)
+  );
   if (current !== db) {
     return json({ error: `BENCH_DB connects to database ${current}, not ${db}` }, 409);
   }
