@@ -14,6 +14,7 @@ import { inferPlatform } from './platform';
 import type { EventFeatureExtractor, ExtractedEvent } from './event-types';
 import {
   prepareEventFeatureWrite,
+  withFeatureWriteTransaction,
 } from './feature-write-policy';
 import { selectManifestEntriesForExtraction } from '../ingest/recollection';
 
@@ -148,11 +149,7 @@ export async function runEventExtractors(
       }
 
       if (pendingEvents.length > 0) {
-        await env.DB.withTransaction(async (db) => {
-          // Serialize concurrent rewrites and publish each set with its provenance.
-          await db.prepare('SELECT id FROM investigations WHERE id = ? FOR UPDATE')
-            .bind(options.investigationId)
-            .first();
+        await withFeatureWriteTransaction(env.DB, options.investigationId, async (db) => {
           const prepared = new Set<string>();
           for (const item of pendingEvents) {
             const { account, platform, event } = item;
