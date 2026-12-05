@@ -22,6 +22,7 @@ import {
   updateInvestigationMetadataIfActive,
 } from '../../implementation/investigations/write-guard';
 import { InvestigationAccessError } from '../../implementation/investigations/access';
+import { persistAttributionMetadata } from '../../implementation/investigations/attribution-metadata';
 import { investigationManifestPath } from '../../implementation/archive/paths';
 import { MAX_MANIFEST_ENTRY_BYTES } from '../../implementation/workers/index';
 
@@ -185,6 +186,24 @@ describe('write-guard: DB-enforcement layer (guard read assumed stale-active)', 
       .bind(id)
       .first<{ metadata_json: string | null }>();
     expect(row?.metadata_json).toContain('"id":"evt"');
+  });
+
+  it('preserves investigation metadata and its timestamp when an attribution job finishes after a seal', async () => {
+    const id = uid('wg-attribution-meta');
+    const db = testDb();
+    await createInvestigation(db, {
+      id,
+      status: 'sealed',
+      metadata: { triggering_events: [{ id: 'keep', timestamp: '2026-01-01T00:00:00.000Z' }] },
+    });
+    const readMetadata = () => db.prepare(
+      'SELECT metadata_json, updated_at FROM investigations WHERE id = ?'
+    ).bind(id).first();
+    const before = await readMetadata();
+
+    await expect(persistAttributionMetadata(db, id, {}))
+      .rejects.toMatchObject({ code: 'read_only' });
+    expect(await readMetadata()).toEqual(before);
   });
 
   it('sealInvestigationIfActive is atomic and idempotent', async () => {
