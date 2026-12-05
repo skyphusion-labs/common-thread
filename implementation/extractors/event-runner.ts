@@ -14,7 +14,6 @@ import { inferPlatform } from './platform';
 import type { EventFeatureExtractor, ExtractedEvent } from './event-types';
 import {
   prepareEventFeatureWrite,
-  type FeatureWritePolicyOptions,
 } from './feature-write-policy';
 import { selectManifestEntriesForExtraction } from '../ingest/recollection';
 
@@ -40,6 +39,13 @@ export interface EventExtractorRunResult {
   inputArtifactCount: number;
   outputEventCount: number;
   durationMs: number;
+}
+
+interface PendingEvent {
+  account: string;
+  platform: string;
+  event: ExtractedEvent;
+  artifactHash: string;
 }
 
 export async function runEventExtractors(
@@ -95,6 +101,8 @@ export async function runEventExtractors(
     let missingArtifactCount = 0;
 
     try {
+      const pendingEvents: PendingEvent[] = [];
+      const engagementPositions = new Map<string, number>();
       for (const entry of entries) {
         if (!entry.account) continue;
         if (
@@ -124,21 +132,56 @@ export async function runEventExtractors(
         if (platform === 'unknown') unknownPlatformCount++;
 
         for (const event of events) {
-          await writeEventFeature(env.DB, {
-            investigationId: options.investigationId,
-            account: entry.account,
-            platform,
-            event,
-            extractorName: extractor.name,
-            extractorVersion: extractor.version,
-            extractorRunId,
-            artifactHash: entry.hash,
-            manifestEntryHash: entry.hash,
-            replacePriorVersions: options.replacePriorVersions,
-            encKey: options.encKey ?? null,
-          });
-          outputCount++;
+          const pending = { account: entry.account, platform, event, artifactHash: entry.hash };
+          const { source_post_id: sourcePostId, engagement_target_key: target } = event.eventData;
+          if (typeof sourcePostId === 'string' && sourcePostId && typeof target === 'string') {
+            const key = JSON.stringify([platform, entry.account, event.eventType, sourcePostId, target]);
+            const previous = engagementPositions.get(key);
+            if (previous !== undefined) {
+              pendingEvents[previous] = pending;
+              continue;
+            }
+            engagementPositions.set(key, pendingEvents.length);
+          }
+          pendingEvents.push(pending);
         }
+      }
+
+      if (pendingEvents.length > 0) {
+        await env.DB.withTransaction(async (db) => {
+          // Serialize concurrent rewrites and publish each set with its provenance.
+          await db.prepare('SELECT id FROM investigations WHERE id = ? FOR UPDATE')
+            .bind(options.investigationId)
+            .first();
+          const prepared = new Set<string>();
+          for (const item of pendingEvents) {
+            const { account, platform, event } = item;
+            const key = JSON.stringify([platform, account, event.eventTimestamp, event.eventType]);
+            if (!prepared.has(key)) {
+              // §4.4.3 and §4.4.4: distinct engagements can share a timestamp.
+              // Apply the §6.1.2 version policy once for each group of writes.
+              await prepareEventFeatureWrite(db, {
+                investigationId: options.investigationId,
+                platform,
+                accountIdentifier: account,
+                eventTimestamp: event.eventTimestamp,
+                eventType: event.eventType,
+                extractorName: extractor.name,
+                extractorVersion: extractor.version,
+              }, { replacePriorVersions: options.replacePriorVersions });
+              prepared.add(key);
+            }
+            await writeEventFeature(db, {
+              ...item,
+              investigationId: options.investigationId,
+              extractorName: extractor.name,
+              extractorVersion: extractor.version,
+              extractorRunId,
+              encKey: options.encKey ?? null,
+            });
+          }
+        });
+        outputCount = pendingEvents.length;
       }
 
       const completedAt = new Date().toISOString();
@@ -193,34 +236,15 @@ export async function runEventExtractors(
 }
 
 async function writeEventFeature(
-  db: DatabaseClient,
-  params: {
+  db: Pick<DatabaseClient, 'prepare'>,
+  params: PendingEvent & {
     investigationId: string;
-    account: string;
-    platform: string;
-    event: ExtractedEvent;
     extractorName: string;
     extractorVersion: string;
     extractorRunId: number;
-    artifactHash: string;
-    manifestEntryHash?: string;
     encKey?: CryptoKey | null;
-  } & FeatureWritePolicyOptions
+  }
 ): Promise<void> {
-  await prepareEventFeatureWrite(
-    db,
-    {
-      investigationId: params.investigationId,
-      platform: params.platform,
-      accountIdentifier: params.account,
-      eventTimestamp: params.event.eventTimestamp,
-      eventType: params.event.eventType,
-      extractorName: params.extractorName,
-      extractorVersion: params.extractorVersion,
-    },
-    { replacePriorVersions: params.replacePriorVersions }
-  );
-
   const extractedAt = new Date().toISOString();
   const eventDataJson = await packTextCell(JSON.stringify(params.event.eventData), {
     key: params.encKey ?? null,
@@ -258,6 +282,6 @@ async function writeEventFeature(
          event_feature_id, artifact_hash, manifest_entry_hash
        ) VALUES (?, ?, ?)`
     )
-    .bind(eventFeatureId, params.artifactHash, params.manifestEntryHash ?? null)
+    .bind(eventFeatureId, params.artifactHash, params.artifactHash)
     .run();
 }

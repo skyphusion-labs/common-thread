@@ -32,6 +32,7 @@ export interface DbResult<T = Record<string, unknown>> {
 
 export interface DatabaseClient {
   prepare(query: string): PreparedStatement;
+  withTransaction<T>(run: (db: Pick<DatabaseClient, 'prepare'>) => Promise<T>): Promise<T>;
 }
 
 export interface PreparedStatement {
@@ -158,11 +159,39 @@ export async function readCommittedRow<T = Record<string, unknown>>(
   }
 }
 
+type UseMysqlConnection = <T>(query: (conn: MysqlQueryable) => Promise<T>) => Promise<T>;
+
 class MysqlDatabase implements DatabaseClient {
   constructor(private config: MysqlConnectionConfig) {}
 
   prepare(sql: string): PreparedStatement {
-    return new MysqlPreparedStatement(this.config, sql);
+    return new MysqlPreparedStatement(sql, async (query) => {
+      const connection = await createMysqlConnection(this.config);
+      try {
+        return await query(connection);
+      } finally {
+        await connection.end();
+      }
+    });
+  }
+
+  async withTransaction<T>(run: (db: Pick<DatabaseClient, 'prepare'>) => Promise<T>): Promise<T> {
+    const connection = await createMysqlConnection(this.config);
+    try {
+      await connection.query('START TRANSACTION');
+      try {
+        const result = await run({
+          prepare: (sql) => new MysqlPreparedStatement(sql, (query) => query(connection)),
+        });
+        await connection.query('COMMIT');
+        return result;
+      } catch (err) {
+        await connection.query('ROLLBACK').catch(() => {});
+        throw err;
+      }
+    } finally {
+      await connection.end();
+    }
   }
 }
 
@@ -170,8 +199,8 @@ class MysqlPreparedStatement implements PreparedStatement {
   private bindings: unknown[] = [];
 
   constructor(
-    private config: MysqlConnectionConfig,
-    private sql: string
+    private sql: string,
+    private useConnection: UseMysqlConnection
   ) {}
 
   bind(...values: unknown[]): PreparedStatement {
@@ -180,9 +209,8 @@ class MysqlPreparedStatement implements PreparedStatement {
   }
 
   async run(): Promise<DbResult> {
-    const conn = await createMysqlConnection(this.config);
-    try {
-      const [result] = await conn.query(this.sql, this.bindings);
+    return this.useConnection(async (connection) => {
+      const [result] = await connection.query(this.sql, this.bindings);
       const header = result as ResultSetHeader;
       return {
         success: true,
@@ -193,15 +221,12 @@ class MysqlPreparedStatement implements PreparedStatement {
         },
         results: [],
       };
-    } finally {
-      await conn.end();
-    }
+    });
   }
 
   async all<T = Record<string, unknown>>(): Promise<DbResult<T>> {
-    const conn = await createMysqlConnection(this.config);
-    try {
-      const [rows] = await conn.query<RowDataPacket[]>(this.sql, this.bindings);
+    return this.useConnection(async (connection) => {
+      const [rows] = await connection.query<RowDataPacket[]>(this.sql, this.bindings);
       return {
         success: true,
         meta: {
@@ -211,9 +236,7 @@ class MysqlPreparedStatement implements PreparedStatement {
         },
         results: rows as T[],
       };
-    } finally {
-      await conn.end();
-    }
+    });
   }
 
   async first<T = Record<string, unknown>>(colName?: string): Promise<T | null> {
