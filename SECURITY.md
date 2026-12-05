@@ -1,9 +1,8 @@
 # Security policy
 
-Common Thread is self-hosted. Skyphusion Labs retired the public service on
-2026-11-09. This policy covers vulnerabilities in the reference implementation
-and its deployment instructions. Report incidents on a self-hosted instance to
-its operator.
+This policy covers vulnerabilities in the Common Thread reference implementation,
+its deployment instructions, and any instance run by Skyphusion Labs. Report
+incidents specific to a self-hosted instance to its operator.
 
 ## Report a vulnerability
 
