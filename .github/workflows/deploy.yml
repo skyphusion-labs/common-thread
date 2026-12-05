@@ -116,10 +116,27 @@ jobs:
         env:
           MYSQL_URL: mysql://root@127.0.0.1:3306/common_thread_test
 
+      - name: Resolve production hosting mode
+        id: hosted-mode
+        if: steps.ref.outputs.release == 'true' && (github.event_name != 'workflow_dispatch' || inputs.deploy_operator != true)
+        env:
+          HOSTED_MODE: ${{ vars.COMMON_THREAD_HOSTED_MODE }}
+        run: |
+          set -euo pipefail
+          case "${HOSTED_MODE:-maintenance}" in
+            maintenance) echo "maintenance=1" >> "$GITHUB_OUTPUT" ;;
+            active) echo "maintenance=0" >> "$GITHUB_OUTPUT" ;;
+            *)
+              echo "::error::COMMON_THREAD_HOSTED_MODE must be maintenance or active"
+              exit 1
+              ;;
+          esac
+
       - name: Deploy backend (common-thread-prod)
         if: steps.ref.outputs.release == 'true' && inputs.deploy_operator != true
         env:
           COMMON_THREAD_BACKEND_WRANGLER: ${{ secrets.COMMON_THREAD_BACKEND_WRANGLER }}
+          MAINTENANCE: ${{ steps.hosted-mode.outputs.maintenance }}
         run: |
           set -euo pipefail
           [ -n "${COMMON_THREAD_BACKEND_WRANGLER:-}" ] || {
@@ -135,13 +152,14 @@ jobs:
             rm -f wrangler.ci.toml
             exit 1
           fi
-          npx wrangler deploy --env production -c wrangler.ci.toml
+          npx wrangler deploy --env production -c wrangler.ci.toml --var "HOSTED_MAINTENANCE:${MAINTENANCE:?hosting mode is required}"
           rm -f wrangler.ci.toml
 
       - name: Deploy web (common-thread-web-prod)
         if: steps.ref.outputs.release == 'true' && inputs.deploy_operator != true
         env:
           COMMON_THREAD_WEB_WRANGLER: ${{ secrets.COMMON_THREAD_WEB_WRANGLER }}
+          MAINTENANCE: ${{ steps.hosted-mode.outputs.maintenance }}
         run: |
           set -euo pipefail
           [ -n "${COMMON_THREAD_WEB_WRANGLER:-}" ] || {
@@ -154,14 +172,7 @@ jobs:
             rm -f web/wrangler.ci.toml
             exit 1
           fi
-          # The public UI must not offer Create while the database and
-          # container tier are suspended. Operator deploy does not use this step.
-          if ! .github/scripts/require-wrangler-flag.sh \
-            web/wrangler.ci.toml production HOSTED_MAINTENANCE COMMON_THREAD_WEB_WRANGLER; then
-            rm -f web/wrangler.ci.toml
-            exit 1
-          fi
-          npx wrangler deploy --env production -c web/wrangler.ci.toml
+          npx wrangler deploy --env production -c web/wrangler.ci.toml --var "HOSTED_MAINTENANCE:${MAINTENANCE:?hosting mode is required}"
           rm -f web/wrangler.ci.toml
 
       # -----------------------------------------------------------------------
