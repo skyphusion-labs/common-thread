@@ -6,28 +6,31 @@ import { ArchiveStore } from '../../implementation/archive/store';
 import blueskyFixture from '../fixtures/bluesky-posts.json';
 
 describe('bluesky ingest pipeline', { timeout: 40_000 }, () => {
-  it('archives listings, registers seeds, and emits stylometric features', async () => {
+  it('archives listings, registers seeds once across re-ingest, and emits features', async () => {
     const investigationId = `bluesky-ingest-${crypto.randomUUID()}`;
     await createInvestigation(testDb(), { id: investigationId });
     const archive = new ArchiveStore({ bucket: env.ARCHIVE });
     const raw = new TextEncoder().encode(JSON.stringify(blueskyFixture));
     const { hash } = await archive.put(raw, { mimeType: 'application/json', extension: 'json' });
 
-    const result = await runBlueskyIngestPipeline(
-      { db: testDb(), archive: env.ARCHIVE },
-      {
-        investigationId,
-        payload: blueskyFixture,
-        rawHash: hash,
-        jobId: `job-${investigationId}`,
-      }
-    );
+    const pipelineEnv = { db: testDb(), archive: env.ARCHIVE };
+    const input = { investigationId, payload: blueskyFixture, rawHash: hash };
+    const first = await runBlueskyIngestPipeline(pipelineEnv, {
+      ...input,
+      jobId: `first-${investigationId}`,
+      now: '2026-01-05T00:00:00.000Z',
+    });
+    const repeated = await runBlueskyIngestPipeline(pipelineEnv, {
+      ...input,
+      jobId: `repeated-${investigationId}`,
+      now: '2026-01-06T00:00:00.000Z',
+    });
 
-    expect(result.uniqueAccounts).toBe(2);
-    expect(result.tweetsProcessed).toBe(5);
-    expect(result.seedsRegistered).toBe(2);
-
-    expect(result.artifactsCreated).toBe(2);
+    expect(first.uniqueAccounts).toBe(2);
+    expect(first.tweetsProcessed).toBe(5);
+    expect(first.seedsRegistered).toBe(2);
+    expect(first.artifactsCreated).toBe(2);
+    expect(repeated.seedsRegistered).toBe(0);
 
     const seeds = await testDb()
       .prepare(

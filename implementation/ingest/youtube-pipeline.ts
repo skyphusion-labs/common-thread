@@ -3,12 +3,13 @@
  * Authored text is titles, descriptions, and comments (§6.4.6).
  */
 
+import { registerIngestSeeds } from './register-seeds';
 import type { R2BucketLike } from '../archive/store';
 import type { DatabaseClient } from '../db';
 import { runAccountExtractors } from '../extractors/runner';
 import { runPairExtractors } from '../extractors/pair-runner';
 import { parseInvestigationMetadata } from '../investigations/metadata';
-import { packTextCell, readTextCell } from '../crypto/feature-cells';
+import { readTextCell } from '../crypto/feature-cells';
 import { completeIngestJob } from './jobs';
 import { manifestStoreFor, type ArchiveManifestBinding } from './manifest-env';
 import { archiveAccountTimelines } from './apify-timeline';
@@ -104,27 +105,13 @@ export async function runYouTubeIngestPipeline(
     itemCountKey: 'post_count',
   });
 
-  let seedsRegistered = 0;
-  for (const handle of handles) {
-    try {
-      const basis = await packTextCell('Uploaded via Apify YouTube ingest', {
-        key: ctx.encKey ?? null,
-        investigationId: ctx.investigationId,
-        column: 'seed_accounts.basis_statement',
-      });
-      await env.db
-        .prepare(
-          `INSERT IGNORE INTO seed_accounts
-           (investigation_id, platform, account_identifier, basis_statement, added_at)
-           VALUES (?, 'youtube', ?, ?, ?)`
-        )
-        .bind(ctx.investigationId, handle, basis, now)
-        .run();
-      seedsRegistered++;
-    } catch {
-      // duplicate
-    }
-  }
+  const seedsRegistered = await registerIngestSeeds(env.db, handles, {
+    investigationId: ctx.investigationId,
+    platform: 'youtube',
+    basisStatement: 'Uploaded via Apify YouTube ingest',
+    now,
+    encKey: ctx.encKey,
+  });
 
   await env.db
     .prepare(`UPDATE ingest_jobs SET manifest_hashes = ? WHERE job_id = ?`)

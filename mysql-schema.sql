@@ -49,7 +49,8 @@ CREATE TABLE seed_accounts (
   removed_at          VARCHAR(64),
   removed_reason      TEXT,
   is_control          TINYINT(1) NOT NULL DEFAULT 0,
-  UNIQUE KEY uniq_seed (investigation_id, platform, account_identifier, added_at),
+  active_seed_slot    TINYINT GENERATED ALWAYS AS (CASE WHEN removed_at IS NULL THEN 1 END) VIRTUAL,
+  UNIQUE KEY uniq_active_seed (investigation_id, platform, account_identifier, active_seed_slot),
   INDEX idx_seed_accounts_lookup (investigation_id, platform, account_identifier),
   CONSTRAINT fk_seed_accounts_investigation
     FOREIGN KEY (investigation_id) REFERENCES investigations(id)
@@ -147,7 +148,7 @@ CREATE TABLE pair_features (
   -- weaken NO uniqueness/dedup guarantee. Without them the full composite is
   -- 6 cols incl 3x VARCHAR(255) = 3828 bytes under utf8mb4, over InnoDB's
   -- 3072-byte index limit, so the table (and a fresh MySQL 8 bootstrap) fails
-  -- with ER_TOO_LONG_KEY. The only UNIQUE keys in this schema (uniq_seed,
+  -- with ER_TOO_LONG_KEY. The only UNIQUE keys in this schema (uniq_active_seed,
   -- uniq_*_artifact) are all well under the limit and are left untouched.
   INDEX idx_pair_features_lookup
     (investigation_id(190), platform_a, platform_b, account_a(190), account_b(190), feature_category),
@@ -337,5 +338,5 @@ CREATE TABLE schema_metadata (
 ) ENGINE=InnoDB;
 
 INSERT INTO schema_metadata (`key`, value, updated_at) VALUES
-  ('schema_version', '0014', '1970-01-01T00:00:00.000Z'),
+  ('schema_version', '0015', '1970-01-01T00:00:00.000Z'),
   ('schema_initialized_at', '1970-01-01T00:00:00.000Z', '1970-01-01T00:00:00.000Z');

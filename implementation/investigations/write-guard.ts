@@ -122,42 +122,29 @@ export interface InsertSeedParams {
   account: string;
   basis: string;
   now: string;
-  addedBy: string;
+  addedBy: string | null;
   isControl: number;
 }
 
 /**
- * Insert a seed row only if the investigation is committed-active. The
- * `INSERT ... SELECT ... WHERE status = active` gates the write on origin
- * state atomically. Returns true when a row was inserted, false when the
- * investigation was not active (sealed/archived).
+ * Apply the §5.1 seed identity and the §3.1 write gate on the database origin.
+ * Return false when an active seed already exists or the investigation is read-only.
  */
 export async function insertSeedIfActive(
-  db: Hyperdrive,
+  db: Hyperdrive | DatabaseClient,
   p: InsertSeedParams
 ): Promise<boolean> {
-  const result = (await execute(
-    db,
-    // Idempotent: skip the insert when an active seed with the same
-    // (investigation, platform, account) already exists, so a re-run ingest
-    // does not stack duplicate seed rows (which would otherwise self-pair in
-    // attribution). Soft-deleted rows (removed_at set) are ignored, so a
-    // removed seed can still be re-added.
-    `INSERT INTO seed_accounts (
-       investigation_id, platform, account_identifier, basis_statement,
-       added_at, added_by, is_control
-     )
-     SELECT ?, ?, ?, ?, ?, ?, ?
-     FROM investigations
-     WHERE id = ? AND status = 'active'
-       AND NOT EXISTS (
-         SELECT 1 FROM seed_accounts s
-         WHERE s.investigation_id = ?
-           AND s.platform = ?
-           AND s.account_identifier = ?
-           AND s.removed_at IS NULL
-       )`,
-    [
+  const client = 'prepare' in db ? db : resolveDatabase(db);
+  try {
+    const result = await client.prepare(
+      `INSERT INTO seed_accounts (
+         investigation_id, platform, account_identifier, basis_statement,
+         added_at, added_by, is_control
+       )
+       SELECT ?, ?, ?, ?, ?, ?, ?
+       FROM investigations
+       WHERE id = ? AND status = 'active'`
+    ).bind(
       p.investigationId,
       p.platform,
       p.account,
@@ -165,13 +152,14 @@ export async function insertSeedIfActive(
       p.now,
       p.addedBy,
       p.isControl,
-      p.investigationId,
-      p.investigationId,
-      p.platform,
-      p.account,
-    ]
-  )) as unknown as { affectedRows?: number };
-  return (result.affectedRows ?? 0) > 0;
+      p.investigationId
+    ).run();
+    return result.meta.changes > 0;
+  } catch (err) {
+    // Migration 0015 resolves competing registrations with uniq_active_seed.
+    if (err && typeof err === 'object' && 'code' in err && err.code === 'ER_DUP_ENTRY') return false;
+    throw err;
+  }
 }
 
 export interface SoftDeleteSeedParams {

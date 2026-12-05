@@ -6,6 +6,7 @@
  * registers seeds, and runs extractors.
  */
 
+import { registerIngestSeeds } from './register-seeds';
 import { manifestStoreFor, type ArchiveManifestBinding } from './manifest-env';
 import { archiveColorPaletteCorpora } from './apify-color-palette-corpus';
 import type { R2BucketLike } from '../archive/store';
@@ -54,7 +55,7 @@ import {
   buildPriorTimelineByAccount,
   runTimelineRecollection,
 } from './recollection';
-import { packTextCell, readTextCell } from '../crypto/feature-cells';
+import { readTextCell } from '../crypto/feature-cells';
 
 export interface IngestPipelineEnv {
   db: DatabaseClient;
@@ -240,27 +241,13 @@ export async function runTwitterIngestPipeline(
     colorPaletteArchive.artifactsCreated +
     networkArchive.artifactsCreated;
 
-  let seedsRegistered = 0;
-  for (const handle of handles) {
-    try {
-      const basis = await packTextCell('Uploaded via Apify Twitter ingest', {
-        key: ctx.encKey ?? null,
-        investigationId: ctx.investigationId,
-        column: 'seed_accounts.basis_statement',
-      });
-      await env.db
-        .prepare(
-          `INSERT IGNORE INTO seed_accounts
-           (investigation_id, platform, account_identifier, basis_statement, added_at)
-           VALUES (?, 'twitter', ?, ?, ?)`
-        )
-        .bind(ctx.investigationId, handle, basis, now)
-        .run();
-      seedsRegistered++;
-    } catch {
-      // duplicate or constraint -- continue
-    }
-  }
+  const seedsRegistered = await registerIngestSeeds(env.db, handles, {
+    investigationId: ctx.investigationId,
+    platform: 'twitter',
+    basisStatement: 'Uploaded via Apify Twitter ingest',
+    now,
+    encKey: ctx.encKey,
+  });
 
   await env.db
     .prepare(`UPDATE ingest_jobs SET manifest_hashes = ? WHERE job_id = ?`)

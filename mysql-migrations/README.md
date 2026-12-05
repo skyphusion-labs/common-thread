@@ -3,7 +3,7 @@
 Migrations **0001 through 0006** are folded into the base schema at
 [`mysql-schema.sql`](../mysql-schema.sql). Fresh installs via
 `npm run db:migrate` or the docker-entrypoint init hook already include
-everything through schema version **0014**.
+everything through schema version **0015**.
 
 `npm run db:migrate` applies the squashed schema, then runs any pending
 incremental scripts (same pattern as vivijure's `wrangler d1 migrations apply`:
@@ -22,6 +22,11 @@ databases that were created before those columns landed:
 | `0012_widen_feature_value_columns.sql` | Increase feature-value column capacity |
 | `0013_investigation_encryption.sql` | Store the encryption scheme and key check |
 | `0014_platformed_event_signal_lookup.sql` | Index for bounded event reads by platform and account (§7.4.1) |
+| `0015_unique_active_seed_accounts.sql` | Retire duplicate active seed rows and enforce one active row per platform and account (§5.1) |
+
+Pause seed writes before applying migration 0015 so new duplicate rows
+cannot arrive between cleanup and index creation. Apply it before deploying
+the version that uses the new active seed constraint.
 
 Apply in order against an existing database (or use `npm run db:migrate`):
 
@@ -34,6 +39,7 @@ mysql -h HOST -u USER -p common_thread < mysql-migrations/0011_same_identifier_c
 mysql -h HOST -u USER -p common_thread < mysql-migrations/0012_widen_feature_value_columns.sql
 mysql -h HOST -u USER -p common_thread < mysql-migrations/0013_investigation_encryption.sql
 mysql -h HOST -u USER -p common_thread < mysql-migrations/0014_platformed_event_signal_lookup.sql
+mysql -h HOST -u USER -p common_thread < mysql-migrations/0015_unique_active_seed_accounts.sql
 ```
 
 Verify:
