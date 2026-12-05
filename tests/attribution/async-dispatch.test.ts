@@ -18,6 +18,8 @@ import { describe, expect, it } from 'vitest';
 import worker, { type Env } from '../../implementation/workers/index';
 import { env, testDb } from '../helpers/test-env';
 import { createInvestigation } from '../helpers/db';
+import { enqueueAttributionJob } from '../../implementation/attribution/enqueue';
+import { claimAttributionJob } from '../../implementation/attribution/jobs';
 import {
   attributionExecutorEnabled,
   shouldRunAttributionAsync,
@@ -154,6 +156,34 @@ describe('POST /attribute async enqueue', () => {
     const persistedOptions = JSON.parse(String(row?.options_json)) as Record<string, unknown>;
     expect(persistedOptions.skipTriage).toBe(true);
   });
+
+  it.each(['queued', 'running'] as const)(
+    'handles a failed dispatch without overwriting an executor claim (%s)',
+    async (initialStatus) => {
+      const id = `attr-dispatch-failure-${crypto.randomUUID()}`;
+      const db = testDb();
+      await createInvestigation(db, { id });
+      const fetcher = {
+        async fetch(_url: string, init?: RequestInit): Promise<Response> {
+          if (initialStatus === 'running') {
+            const { jobId } = JSON.parse(String(init?.body)) as { jobId: string };
+            expect(await claimAttributionJob(db, jobId, id, 'executor')).toBe(true);
+          }
+          return new Response('internal executor detail', { status: 503 });
+        },
+      } as unknown as Fetcher;
+
+      await expect(enqueueAttributionJob(executorEnv(fetcher), id, {}))
+        .rejects.toThrow('Attribution worker dispatch failed: 503');
+
+      const row = await db.prepare(
+        'SELECT status, error_message FROM attribution_jobs WHERE investigation_id = ?'
+      ).bind(id).first();
+      expect(row).toMatchObject(initialStatus === 'queued'
+        ? { status: 'failed', error_message: 'Attribution worker dispatch failed: 503' }
+        : { status: 'running', error_message: null });
+    }
+  );
 
   it('BYOK (request creds) does not enqueue even with the executor bound', async () => {
     const id = `attr-byok-${Date.now()}`;

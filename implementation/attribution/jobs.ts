@@ -11,60 +11,68 @@
 import type { DatabaseClient } from '../db';
 import { sanitizeJobErrorMessage } from '../workers/job-error';
 
-/**
- * Claim a job for execution: queued|running -> running, recording the start
- * time and executing container. Guarded so a job already in a terminal state
- * is not resurrected.
- */
+/** Claim only a queued job that belongs to the handoff investigation. */
 export async function claimAttributionJob(
   db: DatabaseClient,
   jobId: string,
-  containerName?: string
-): Promise<void> {
+  investigationId: string,
+  containerName: string
+): Promise<boolean> {
   const now = new Date().toISOString();
-  await db
+  const result = await db
     .prepare(
       `UPDATE attribution_jobs
-       SET status = 'running', started_at = ?, container_name = COALESCE(?, container_name)
-       WHERE job_id = ? AND status IN ('queued', 'running')`
+       SET status = 'running', started_at = ?, container_name = ?
+       WHERE job_id = ? AND investigation_id = ? AND status = 'queued'`
     )
-    .bind(now, containerName ?? null, jobId)
+    .bind(now, containerName, jobId, investigationId)
     .run();
+  return result.meta.changes === 1;
 }
 
-/** Terminal success: -> completed, recording the pair count and clearing any error. */
+/** Complete a running job owned by this container. */
 export async function completeAttributionJob(
   db: DatabaseClient,
   jobId: string,
-  pairCount: number
-): Promise<void> {
+  pairCount: number,
+  containerName: string
+): Promise<boolean> {
   const now = new Date().toISOString();
-  await db
+  const result = await db
     .prepare(
       `UPDATE attribution_jobs
        SET status = 'completed',
            completed_at = ?,
            pair_count = ?,
            error_message = NULL
-       WHERE job_id = ?`
+       WHERE job_id = ? AND status = 'running' AND container_name = ?`
     )
-    .bind(now, pairCount, jobId)
+    .bind(now, pairCount, jobId, containerName)
     .run();
+  return result.meta.changes === 1;
 }
 
-/** Terminal failure: -> failed, persisting a truncated error message. */
+/** Fail an owned running job. Use null for an unclaimed dispatch failure. */
 export async function failAttributionJob(
   db: DatabaseClient,
   jobId: string,
-  errorMessage: string
-): Promise<void> {
+  errorMessage: string,
+  containerName: string | null
+): Promise<boolean> {
   const now = new Date().toISOString();
-  await db
+  const result = await db
     .prepare(
       `UPDATE attribution_jobs
        SET status = 'failed', completed_at = ?, error_message = ?
-       WHERE job_id = ?`
+       WHERE job_id = ? AND status = ? AND container_name <=> ?`
     )
-    .bind(now, sanitizeJobErrorMessage(errorMessage), jobId)
+    .bind(
+      now,
+      sanitizeJobErrorMessage(errorMessage),
+      jobId,
+      containerName === null ? 'queued' : 'running',
+      containerName
+    )
     .run();
+  return result.meta.changes === 1;
 }
