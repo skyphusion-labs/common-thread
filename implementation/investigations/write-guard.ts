@@ -26,7 +26,7 @@
  * refuses the mutation.
  */
 
-import { execute, readCommittedRow, resolveDatabase, type DbResult } from '../db';
+import { execute, readCommittedRow, resolveDatabase, type DatabaseClient, type DbResult } from '../db';
 import { InvestigationAccessError } from './access';
 
 /**
@@ -42,6 +42,25 @@ export async function assertInvestigationActiveForWrite(
     'SELECT status FROM investigations WHERE id = ? FOR UPDATE',
     [investigationId]
   );
+  requireActiveInvestigation(row, investigationId);
+}
+
+/** Check and lock the investigation on the caller's write transaction (§3.1). */
+export async function lockActiveInvestigation(
+  transaction: Pick<DatabaseClient, 'prepare'>,
+  investigationId: string
+): Promise<void> {
+  const row = await transaction
+    .prepare('SELECT status FROM investigations WHERE id = ? FOR UPDATE')
+    .bind(investigationId)
+    .first<{ status: string }>();
+  requireActiveInvestigation(row, investigationId);
+}
+
+function requireActiveInvestigation(
+  row: { status: string } | null,
+  investigationId: string
+): void {
   if (!row) {
     throw new InvestigationAccessError(
       'not_found',

@@ -3,6 +3,7 @@ import worker from '../../implementation/workers/index';
 import { investigationManifestPath } from '../../implementation/archive/paths';
 import { createInvestigation, addSeedAccount } from '../helpers/db';
 import { env, testDb } from '../helpers/test-env';
+import { sealInvestigationIfActive } from '../../implementation/investigations/write-guard';
 
 function uid(prefix: string): string {
   return `${prefix}-${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
@@ -50,6 +51,81 @@ describe('DELETE /investigations/:id', () => {
       .first<{ c: number }>();
     expect(Number(seeds?.c ?? 0)).toBe(0);
     expect(await env.ARCHIVE.head(investigationManifestPath(id))).toBeNull();
+  });
+
+  it('blocks a concurrent seal until archive cleanup and purge commit', async () => {
+    const id = uid('del-seal-race');
+    const { accessToken } = await createInvestigation(testDb(), { id });
+    const manifestKey = investigationManifestPath(id);
+    await env.ARCHIVE.put(manifestKey, new TextEncoder().encode('{"hash":"synthetic"}\n'));
+
+    const archiveStarted = Promise.withResolvers<void>();
+    const resumeArchive = Promise.withResolvers<void>();
+    const archive = {
+      ...env.ARCHIVE,
+      async delete(key: string) {
+        if (key === manifestKey) {
+          archiveStarted.resolve();
+          await resumeArchive.promise;
+        }
+        await env.ARCHIVE.delete(key);
+      },
+    } as R2Bucket;
+
+    const purge = worker.fetch(
+      new Request(`http://localhost/investigations/${id}`, {
+        method: 'DELETE',
+        headers: { 'X-Investigation-Token': accessToken },
+      }),
+      { ...env, ARCHIVE: archive }
+    );
+    await Promise.race([archiveStarted.promise, purge]);
+    const seal = sealInvestigationIfActive(env.DB, id, new Date().toISOString());
+
+    try {
+      const settled = await Promise.race([
+        seal.then(() => true),
+        new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 100)),
+      ]);
+      expect(settled).toBe(false);
+    } finally {
+      resumeArchive.resolve();
+      await Promise.allSettled([purge, seal]);
+    }
+
+    expect((await purge).status).toBe(200);
+    expect(await seal).toBe(false);
+    expect(await env.ARCHIVE.head(manifestKey)).toBeNull();
+  });
+
+  it('keeps the MySQL graph available for retry when archive cleanup fails', async () => {
+    const id = uid('del-archive-error');
+    const db = testDb();
+    const { accessToken } = await createInvestigation(db, { id });
+    await addSeedAccount(db, { investigationId: id, platform: 'twitter', account: 'alpha_synth' });
+    const manifestKey = investigationManifestPath(id);
+    await env.ARCHIVE.put(manifestKey, new TextEncoder().encode('{"hash":"synthetic"}\n'));
+    const archive = {
+      ...env.ARCHIVE,
+      async delete() {
+        throw new Error('Synthetic archive failure');
+      },
+    } as R2Bucket;
+    const request = () => new Request(`http://localhost/investigations/${id}`, {
+      method: 'DELETE',
+      headers: { 'X-Investigation-Token': accessToken },
+    });
+
+    const failed = await worker.fetch(request(), { ...env, ARCHIVE: archive });
+    expect(failed.status).toBe(500);
+    const seed = await db.prepare('SELECT id FROM seed_accounts WHERE investigation_id = ?')
+      .bind(id)
+      .first();
+    expect(seed).not.toBeNull();
+    expect(await env.ARCHIVE.head(manifestKey)).not.toBeNull();
+
+    expect((await worker.fetch(request(), env)).status).toBe(200);
+    expect(await env.ARCHIVE.head(manifestKey)).toBeNull();
   });
 
   it('refuses deletion for a sealed investigation and keeps the manifest', async () => {
