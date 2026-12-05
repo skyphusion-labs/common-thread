@@ -16,8 +16,10 @@ name: deploy
 #   deploy the Access-gated operator instance (--env operator):
 #     root wrangler.toml -> common-thread-ops-backend (no public route)
 #     web/wrangler.toml  -> common-thread-ops-web (common-thread-ops.skyphusion.org)
-#   A push to main NEVER deploys the operator env; a manual operator run NEVER
-#   redeploys prod. See fleet-chezmoi system/common-thread/RUNBOOK-ops-instance.md.
+#   Maintainers with write access can dispatch the operator deploy from any ref
+#   to validate changes on the Access-gated instance. Operator runs skip all
+#   production steps, including when dispatched on a release tag.
+#   See fleet-chezmoi system/common-thread/RUNBOOK-ops-instance.md.
 #
 # Required repo secrets:
 #   CLOUDFLARE_API_TOKEN / CLOUDFLARE_ACCOUNT_ID

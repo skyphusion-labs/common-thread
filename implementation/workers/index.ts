@@ -16,7 +16,7 @@
  * the original ordering of status codes is preserved.
  */
 
-import { ManifestStore } from '../archive/manifest';
+import { InvalidManifestLineError, ManifestStore } from '../archive/manifest';
 import { resolveArchiveBucket } from '../archive/dual-write';
 // Durable Object that serializes manifest appends per investigation (issue #70).
 // Must be exported from the Worker entrypoint so wrangler can bind the class.
@@ -717,8 +717,13 @@ async function handleInternalManifestAppend(ctx: RouteContext): Promise<Response
     try {
       await manifest.writeLine(body.line);
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'bad manifest line';
-      return jsonResponse({ error: message, code: 'bad_manifest_line' }, 400);
+      // Paper §5.4.3: distinguish record validation from archive write failures.
+      if (err instanceof InvalidManifestLineError) {
+        return jsonResponse({ error: 'Invalid manifest line', code: 'bad_manifest_line' }, 400);
+      }
+
+      console.error('Prepared manifest append failed:', JSON.stringify(errorCodes(err)));
+      return jsonResponse({ error: 'Could not write manifest line', code: 'manifest_write_failed' }, 500);
     }
     return new Response(null, { status: 204 });
   }

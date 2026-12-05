@@ -37,6 +37,13 @@ export class EncryptedManifestKeyError extends Error {
   }
 }
 
+export class InvalidManifestLineError extends Error {
+  constructor() {
+    super('Manifest line must be a single JSONL record');
+    this.name = 'InvalidManifestLineError';
+  }
+}
+
 export interface ManifestStoreOptions {
   /** R2 bucket binding. */
   bucket: R2BucketLike;
@@ -142,7 +149,7 @@ export class ManifestStore {
    */
   async writeLine(line: string): Promise<void> {
     if (!line.endsWith('\n') || line.slice(0, -1).includes('\n')) {
-      throw new Error('ManifestStore.writeLine: line must be a single JSONL record');
+      throw new InvalidManifestLineError();
     }
 
     // Serialized path (issue #70): route the append through the per-investigation
