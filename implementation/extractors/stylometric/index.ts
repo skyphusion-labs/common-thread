@@ -50,36 +50,37 @@ import { TypoErrorPairExtractor } from './typo-error-pair';
 import { BackgroundCorpusExtractor } from './background-corpus';
 import { TwitterAccountTermTfExtractor } from './account-term-tf';
 import { BackgroundNoveltyPairExtractor } from './background-novelty-pair';
+import { registerExtractor, type RegisteredExtractor } from '../ingest-platforms';
 import type { AccountFeatureExtractor } from '../types';
 import type { PairFeatureExtractor } from '../pair-types';
 
-export const STYLOMETRIC_EXTRACTORS: AccountFeatureExtractor[] = [
-  new TwitterStylometricExtractor(),
-  new RedditStylometricExtractor(),
-  new InstagramStylometricExtractor(),
-  new BlueskyStylometricExtractor(),
-  new MastodonStylometricExtractor(),
-  new TikTokStylometricExtractor(),
-  new YouTubeStylometricExtractor(),
-  new FacebookStylometricExtractor(),
-  new TwitterTopicPhraseExtractor(),
-  new TwitterCodeSwitchingExtractor(),
-  new TwitterTypoErrorExtractor(),
-  new BackgroundCorpusExtractor(),
-  new TwitterAccountTermTfExtractor(),
+export const STYLOMETRIC_EXTRACTORS: RegisteredExtractor<AccountFeatureExtractor>[] = [
+  registerExtractor(new TwitterStylometricExtractor(), ['twitter']),
+  registerExtractor(new RedditStylometricExtractor(), ['reddit']),
+  registerExtractor(new InstagramStylometricExtractor(), ['instagram']),
+  registerExtractor(new BlueskyStylometricExtractor(), ['bluesky']),
+  registerExtractor(new MastodonStylometricExtractor(), ['mastodon']),
+  registerExtractor(new TikTokStylometricExtractor(), ['tiktok']),
+  registerExtractor(new YouTubeStylometricExtractor(), ['youtube']),
+  registerExtractor(new FacebookStylometricExtractor(), ['facebook']),
+  registerExtractor(new TwitterTopicPhraseExtractor(), ['twitter']),
+  registerExtractor(new TwitterCodeSwitchingExtractor(), ['twitter']),
+  registerExtractor(new TwitterTypoErrorExtractor(), ['twitter']),
+  registerExtractor(new BackgroundCorpusExtractor(), 'any'),
+  registerExtractor(new TwitterAccountTermTfExtractor(), ['twitter']),
 ];
 
-export const STYLOMETRIC_PAIR_EXTRACTORS: PairFeatureExtractor[] = [
-  new BurrowsDeltaExtractor(),
-  new JsdCharacterBigramsExtractor(),
-  new JsdSentenceLengthExtractor(),
-  new JsdPunctuationExtractor(),
-  new JsdCapitalizationExtractor(),
-  new TopicPhraseOverlapExtractor(),
-  new RegisterPatternPairExtractor(),
-  new CodeSwitchPatternPairExtractor(),
-  new TypoErrorPairExtractor(),
-  new BackgroundNoveltyPairExtractor(),
+export const STYLOMETRIC_PAIR_EXTRACTORS: RegisteredExtractor<PairFeatureExtractor>[] = [
+  registerExtractor(new BurrowsDeltaExtractor(), 'any'),
+  registerExtractor(new JsdCharacterBigramsExtractor(), 'any'),
+  registerExtractor(new JsdSentenceLengthExtractor(), 'any'),
+  registerExtractor(new JsdPunctuationExtractor(), 'any'),
+  registerExtractor(new JsdCapitalizationExtractor(), 'any'),
+  registerExtractor(new TopicPhraseOverlapExtractor(), 'any'),
+  registerExtractor(new RegisterPatternPairExtractor(), 'any'),
+  registerExtractor(new CodeSwitchPatternPairExtractor(), 'any'),
+  registerExtractor(new TypoErrorPairExtractor(), 'any'),
+  registerExtractor(new BackgroundNoveltyPairExtractor(), 'any'),
 ];
 
 export { TwitterStylometricExtractor } from './twitter';

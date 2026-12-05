@@ -72,6 +72,7 @@ import {
   METADATA_LEAKAGE_PAIR_EXTRACTORS,
 } from './metadata-leakage';
 import type { AccountFeatureExtractor } from './types';
+import type { RegisteredExtractor } from './ingest-platforms';
 import type { PairFeatureExtractor } from './pair-types';
 
 // ---------------------------------------------------------------------------
@@ -79,7 +80,7 @@ import type { PairFeatureExtractor } from './pair-types';
 // ---------------------------------------------------------------------------
 
 /** All account-feature extractors across all categories. */
-export const ALL_ACCOUNT_EXTRACTORS: AccountFeatureExtractor[] = [
+export const ALL_ACCOUNT_EXTRACTORS: RegisteredExtractor<AccountFeatureExtractor>[] = [
   ...ACCOUNT_METADATA_EXTRACTORS,
   ...TEMPORAL_EXTRACTORS,
   ...STYLOMETRIC_EXTRACTORS,
@@ -103,7 +104,7 @@ export const ACCOUNT_EXTRACTORS_BY_CATEGORY = {
 // ---------------------------------------------------------------------------
 
 /** All pair-feature extractors across all categories. */
-export const ALL_PAIR_EXTRACTORS: PairFeatureExtractor[] = [
+export const ALL_PAIR_EXTRACTORS: RegisteredExtractor<PairFeatureExtractor>[] = [
   ...ACCOUNT_METADATA_PAIR_EXTRACTORS,
   ...STYLOMETRIC_PAIR_EXTRACTORS,
   ...TEMPORAL_PAIR_EXTRACTORS,
