@@ -242,6 +242,9 @@ capability token. Requires `status: active`.
 Mark an investigation read-only. Requires capability token. Idempotent when
 already sealed.
 
+If the investigation is sealed while attribution is running, the run
+stops at its next write. Pairs already saved remain readable.
+
 **Response `200`**
 
 ```json
@@ -502,8 +505,6 @@ Requires `AI_GATEWAY_URL` and `ANTHROPIC_API_KEY` on the Worker.
 Requires capability token. Requires `status: active`.
 
 Run attribution for all active seed pairs (or a filtered subset).
-If the investigation is sealed while attribution is running, the run
-stops at its next write. Pairs already saved remain readable.
 
 Requires Anthropic credentials via **server secrets** or **request BYOK**
 (see below).
