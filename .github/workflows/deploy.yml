@@ -16,8 +16,10 @@ name: deploy
 #   deploy the Access-gated operator instance (--env operator):
 #     root wrangler.toml -> common-thread-ops-backend (no public route)
 #     web/wrangler.toml  -> common-thread-ops-web (common-thread-ops.skyphusion.org)
-#   A push to main NEVER deploys the operator env; a manual operator run NEVER
-#   redeploys prod. See fleet-chezmoi system/common-thread/RUNBOOK-ops-instance.md.
+#   Maintainers with write access can dispatch the operator deploy from any ref
+#   to validate changes on the Access-gated instance. Operator runs skip all
+#   production steps, including when dispatched on a release tag.
+#   See fleet-chezmoi system/common-thread/RUNBOOK-ops-instance.md.
 #
 # Required repo secrets:
 #   CLOUDFLARE_API_TOKEN / CLOUDFLARE_ACCOUNT_ID
@@ -89,7 +91,7 @@ jobs:
             echo "::notice::ref is not a SemVer release tag; prod deploy steps will be skipped"
           fi
       - name: Assert tag is on main (no prod deploy from an unmerged branch)
-        if: steps.ref.outputs.release == 'true'
+        if: steps.ref.outputs.release == 'true' && inputs.deploy_operator != true
         run: |
           set -euo pipefail
           git fetch --no-tags origin main
@@ -115,7 +117,7 @@ jobs:
           MYSQL_URL: mysql://root@127.0.0.1:3306/common_thread_test
 
       - name: Deploy backend (common-thread-prod)
-        if: steps.ref.outputs.release == 'true'
+        if: steps.ref.outputs.release == 'true' && inputs.deploy_operator != true
         env:
           COMMON_THREAD_BACKEND_WRANGLER: ${{ secrets.COMMON_THREAD_BACKEND_WRANGLER }}
         run: |
@@ -137,7 +139,7 @@ jobs:
           rm -f wrangler.ci.toml
 
       - name: Deploy web (common-thread-web-prod)
-        if: steps.ref.outputs.release == 'true'
+        if: steps.ref.outputs.release == 'true' && inputs.deploy_operator != true
         env:
           COMMON_THREAD_WEB_WRANGLER: ${{ secrets.COMMON_THREAD_WEB_WRANGLER }}
         run: |
