@@ -456,6 +456,9 @@ session cookies, likes, friends lists, and emails are out of scope.
 **Response `400` `ingest_cap_exceeded`**: item count exceeds `MAX_INGEST_ITEMS`
 (default 5000 per request; wrangler var). Split the upload.
 
+A named route returns `400 unsupported_export` if it detects items from another
+platform. Use `/ingest/apify` for uploads that contain multiple platforms.
+
 **Response `202`**:  job delegated to ingest container (`delegatedToContainer: true`).  
 **Response `200`**:  inline pipeline completed.
 
