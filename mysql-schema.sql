@@ -188,6 +188,8 @@ CREATE TABLE event_features (
   extractor_version   VARCHAR(64) NOT NULL,
   extractor_run_id    INT,
   confidence_flag     VARCHAR(32),
+  INDEX idx_event_features_by_platform_account_time
+    (investigation_id, platform, account_identifier, event_timestamp, event_type),
   INDEX idx_event_features_by_account_time
     (investigation_id, account_identifier, event_timestamp),
   INDEX idx_event_features_by_type_time
@@ -335,5 +337,5 @@ CREATE TABLE schema_metadata (
 ) ENGINE=InnoDB;
 
 INSERT INTO schema_metadata (`key`, value, updated_at) VALUES
-  ('schema_version', '0013', '1970-01-01T00:00:00.000Z'),
+  ('schema_version', '0014', '1970-01-01T00:00:00.000Z'),
   ('schema_initialized_at', '1970-01-01T00:00:00.000Z', '1970-01-01T00:00:00.000Z');
