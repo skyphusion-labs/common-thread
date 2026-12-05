@@ -324,6 +324,10 @@ Add a seed account.
 ```
 
 `basisStatement` is accepted as an alias for `basis_statement`.
+Use a platform the extractors support: `twitter`, `reddit`, `bluesky`,
+`mastodon`, `instagram`, `tiktok`, `youtube`, or `facebook`.
+The API trims whitespace and stores the platform in lowercase.
+It returns `400 unsupported_seed_platform` for other platforms.
 
 **Response `201`**: added a new active seed.
 
@@ -537,6 +541,8 @@ Request credentials override server secrets when provided. Keys are used
 only for the attribution call and are not persisted.
 
 **Response `200`**:  `{ investigationId, pair_count, credential_source, runs: [...] }` per-pair summaries.
+A pair with zero scoped signals includes `warning: "no_scoped_signals"`.
+The stored run summary also records this warning.
 
 **Response `202`** (VPC with attribution executor, server credentials only):
 `{ investigationId, jobId, status, mode: "async" }`. Poll
