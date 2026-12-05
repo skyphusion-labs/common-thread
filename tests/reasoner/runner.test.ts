@@ -170,6 +170,38 @@ async function buildTwoAccountScenario(opts: ScenarioOpts): Promise<{
 // ---------------------------------------------------------------------------
 
 describe('runAttribution', () => {
+  it('excludes unverified legacy deletion signals from new attribution', async () => {
+    const investigationId = `legacy-recollection-${crypto.randomUUID()}`;
+    await buildTwoAccountScenario({ investigationId });
+    const db = testDb();
+    const timestamp = '2026-01-01T00:00:00.000Z';
+    for (const [eventType, extractor] of [
+      ['tweet_deletion', 'recollection_twitter'],
+      ['observed_reply', 'test_events'],
+    ]) {
+      await db.prepare(
+        `INSERT INTO event_features (investigation_id, platform, account_identifier,
+           event_timestamp, event_type, extracted_at, extractor_name, extractor_version)
+         VALUES (?, 'twitter', 'alice', ?, ?, ?, ?, '1.0.0')`
+      ).bind(investigationId, timestamp, eventType, timestamp, extractor).run();
+    }
+    mockTriageResponse({ verdict: 'obviously_not_coordinated' });
+
+    const fetch = vi.spyOn(globalThis, 'fetch');
+    try {
+      await runAttribution(testReasonerEnv(), { investigationId });
+      const prompt = String(fetch.mock.calls[0]?.[1]?.body);
+      expect(prompt).toContain('observed_reply');
+      expect(prompt).not.toContain('tweet_deletion');
+    } finally {
+      fetch.mockRestore();
+    }
+    const legacy = await db.prepare(
+      "SELECT id FROM event_features WHERE investigation_id = ? AND event_type = 'tweet_deletion'"
+    ).bind(investigationId).first();
+    expect(legacy).toBeTruthy();
+  });
+
   it('records an insufficient row when triage filters the pair', async () => {
     const investigationId = `inv_triage_filter-${Date.now()}`;
     const { pair } = await buildTwoAccountScenario({

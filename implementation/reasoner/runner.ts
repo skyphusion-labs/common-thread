@@ -889,6 +889,7 @@ async function loadEventSignals(
   identity: AccountIdentity,
   encKey: CryptoKey | null = null
 ): Promise<PresentedSignal[]> {
+  // §5.5.2: legacy Twitter timeline diffs recorded omissions without a source check.
   const sql = `
     SELECT
       ef.id,
@@ -904,6 +905,7 @@ async function loadEventSignals(
     LEFT JOIN extractor_runs er ON er.id = ef.extractor_run_id
     WHERE ef.investigation_id = ?
       AND ef.platform = ? AND ef.account_identifier = ?
+      AND NOT (ef.event_type = 'tweet_deletion' AND ef.extractor_name = 'recollection_twitter')
     ORDER BY ef.event_timestamp, ef.event_type, ef.id
     LIMIT ${MAX_PAIR_EVENT_SIGNALS}
   `;
