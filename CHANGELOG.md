@@ -1,5 +1,21 @@
 # Changelog
 
+## v0.6.0
+
+- Add explicit production launch modes for the API and web Workers. Maintenance
+  is the default and pauses new investigations. Both modes require BYOK for
+  public attribution.
+- Keep operator dispatches separate from production. Require a SemVer release
+  tag for production and keep driver details out of manifest write errors.
+- Reject uploads with a detected foreign platform on named Apify ingest routes.
+  Add Bluesky pipeline coverage and check that listed test files exist.
+- Encrypt archived artifacts for encrypted investigations. Keep older plaintext
+  artifacts readable.
+- Document PlanetScale MySQL via Hyperdrive and add private vulnerability
+  reporting instructions.
+
+Tag-gated deploy: `v0.6.0`.
+
 ## v0.5.0
 
 MINOR (attribution-ready Apify ingest for five more platforms + audit fixes):
