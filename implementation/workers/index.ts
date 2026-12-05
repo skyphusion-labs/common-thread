@@ -46,8 +46,7 @@ import {
   softDeleteSeedIfActive,
   updateInvestigationMetadataIfActive,
 } from '../investigations/write-guard';
-import { deleteInvestigationData } from '../investigations/purge';
-import { purgeInvestigationArchive } from '../investigations/archive-purge';
+import { purgeInvestigation } from '../investigations/purge';
 import {
   canonicalPairCount,
   ingestCapExceeded,
@@ -574,22 +573,12 @@ async function handleDeleteInvestigation(ctx: RouteContext): Promise<Response> {
   const investigationId = ctx.investigationId;
 
   try {
-    // Assert committed-active before touching R2. Purging first then failing
-    // the seal check would delete a sealed investigation's manifest (#277).
-    await assertInvestigationActiveForWrite(env.DB, investigationId);
-    const archive = await purgeInvestigationArchive(
-      resolveArchiveBucket(env),
-      investigationId
-    );
-    const result = await deleteInvestigationData(env.DB, investigationId);
-    if (!result.deleted) {
-      return jsonResponse({ error: `Investigation not found: ${investigationId}` }, 404);
-    }
+    const result = await purgeInvestigation(env.DB, env.ARCHIVE, investigationId);
     return jsonResponse({
       investigationId,
       deleted: true,
       tables_purged: result.tablesPurged,
-      archive_keys_deleted: archive.deletedKeys,
+      archive_keys_deleted: result.archiveKeysDeleted,
       archive_policy:
         'Encrypted artifacts under investigations/{id}/artifacts/ are deleted. Legacy sha256/ blobs are retained.',
     });
