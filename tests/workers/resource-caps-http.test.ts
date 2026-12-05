@@ -87,6 +87,29 @@ describe('resource caps HTTP (#189)', () => {
     expect(body.attempted).toBe(4);
   });
 
+  it.each([
+    { fileCount: 17, fileBytes: 2, code: 'too_many_files' },
+    { fileCount: 2, fileBytes: 5 * 1024 * 1024, code: 'body_too_large' },
+  ])('rejects multipart uploads over the $code limit', async ({ fileCount, fileBytes, code }) => {
+    const created = await createInvestigation(testDb(), { id: uid('cap-multipart') });
+    const form = new FormData();
+    for (let i = 0; i < fileCount; i++) {
+      form.append('file', new Blob(['[]', ' '.repeat(fileBytes - 2)]), `export-${i}.json`);
+    }
+
+    const res = await worker.fetch(
+      new Request(`http://localhost/investigations/${created.id}/ingest/apify`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${created.accessToken}` },
+        body: form,
+      }),
+      env
+    );
+
+    expect(res.status).toBe(413);
+    expect(await res.json()).toMatchObject({ code });
+  });
+
   it('POST /attribute returns 400 pair_cap_exceeded before LLM work', async () => {
     const created = await createInvestigation(testDb(), { id: uid('cap-pairs') });
     // 3 accounts → 3 pairs; cap at 2 so full run is refused without gateway.

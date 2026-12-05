@@ -15,6 +15,7 @@
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import worker, { type Env } from '../../implementation/workers/index';
+import { DEFAULT_MAX_JSON_BODY_BYTES } from '../../implementation/ingest/collect-limit';
 
 function baseEnv(overrides: Partial<Env> = {}): Env {
   return {
@@ -38,6 +39,46 @@ describe('worker error hygiene (#67)', () => {
 
     expect(res.status).toBe(503);
     expect(await res.json()).toMatchObject({ code: 'hosted_maintenance' });
+  });
+
+  it('rejects an oversized declared JSON body before reading it', async () => {
+    const request = new Request('http://localhost/investigations', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Content-Length': String(DEFAULT_MAX_JSON_BODY_BYTES + 1),
+      },
+      body: '{}',
+    });
+    const res = await worker.fetch(request, baseEnv());
+
+    expect(res.status).toBe(413);
+    expect(await res.json()).toMatchObject({ code: 'body_too_large' });
+    expect(request.bodyUsed).toBe(false);
+  });
+
+  it('caps a streaming body without trusting its declared size', async () => {
+    const canceled = vi.fn();
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new Uint8Array(DEFAULT_MAX_JSON_BODY_BYTES));
+        controller.enqueue(new Uint8Array(1));
+      },
+      cancel: canceled,
+    });
+    const res = await worker.fetch(new Request('http://localhost/investigations', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Content-Length': '2' },
+      body: stream,
+      duplex: 'half',
+    } as RequestInit), baseEnv());
+
+    expect(res.status).toBe(413);
+    expect(await res.json()).toMatchObject({
+      code: 'body_too_large',
+      attempted: DEFAULT_MAX_JSON_BODY_BYTES + 1,
+    });
+    expect(canceled).toHaveBeenCalledOnce();
   });
 
   it('returns 400 invalid_json_body on a malformed JSON body (not a 500)', async () => {
