@@ -9,7 +9,7 @@
  *
  * Mirrors the structural pattern of extractors/pair-runner.ts:
  *   - Resolves candidate accounts with per-account platforms via
- *     loadSeedAccounts (or resolveAccountPlatforms for accountFilter).
+ *     loadActiveSeedAccounts (or resolveAccountPlatforms for accountFilter).
  *   - Iterates canonical pairs via canonicalPlatformedPair.
  *   - Reads from MySQL (account_features, pair_features, provenance,
  *     extractor_runs, seed_accounts, investigations).
@@ -28,6 +28,7 @@
  *     sufficient/degraded flags in the signal table.
  */
 
+import { loadActiveSeedAccounts } from '../investigations/seeds';
 import { ManifestStore } from '../archive/manifest';
 import type { DatabaseClient } from '../db';
 import {
@@ -173,7 +174,7 @@ export async function runAttribution(
           options.investigationId,
           [...new Set(options.accountFilter)].sort()
         )
-      : await loadSeedAccounts(env.DB, options.investigationId);
+      : await loadActiveSeedAccounts(env.DB, options.investigationId);
 
   if (candidates.length < 2) {
     throw new Error(
@@ -1101,29 +1102,6 @@ async function loadControlAccounts(
 // ---------------------------------------------------------------------------
 // Candidate account resolution (mirrors pair-runner.ts)
 // ---------------------------------------------------------------------------
-
-async function loadSeedAccounts(
-  db: DatabaseClient,
-  investigationId: string
-): Promise<Array<{ account: string; platform: string }>> {
-  const res = await db
-    .prepare(
-      // DISTINCT: a non-idempotent ingest can leave duplicate seed rows for the
-      // same (account, platform); without dedup the pair loop would form a
-      // self-pair and canonicalPlatformedPair would throw (500). Mirrors
-      // resolveAccountPlatforms below.
-      `SELECT DISTINCT account_identifier, platform
-       FROM seed_accounts
-       WHERE investigation_id = ? AND removed_at IS NULL
-       ORDER BY account_identifier ASC, platform ASC`
-    )
-    .bind(investigationId)
-    .all<{ account_identifier: string; platform: string }>();
-  return (res.results ?? []).map(r => ({
-    account: r.account_identifier,
-    platform: r.platform,
-  }));
-}
 
 async function resolveAccountPlatforms(
   db: DatabaseClient,

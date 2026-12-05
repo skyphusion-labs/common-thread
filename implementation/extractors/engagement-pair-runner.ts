@@ -6,6 +6,7 @@
  * provenance traced through event_feature_provenance.
  */
 
+import { loadActiveSeedAccounts } from '../investigations/seeds';
 import {
   canonicalPlatformedPair,
 } from '../schema/db-types';
@@ -80,7 +81,7 @@ export async function runEngagementPairExtractors(
           options.investigationId,
           [...new Set(options.accountFilter)].sort()
         )
-      : await loadSeedAccounts(env.DB, options.investigationId);
+      : await loadActiveSeedAccounts(env.DB, options.investigationId);
 
   if (candidatesWithPlatforms.length < 2) {
     throw new Error(
@@ -283,25 +284,6 @@ export async function runEngagementPairExtractors(
   }
 
   return results;
-}
-
-async function loadSeedAccounts(
-  db: DatabaseClient,
-  investigationId: string
-): Promise<Array<{ account: string; platform: string }>> {
-  const res = await db
-    .prepare(
-      `SELECT account_identifier, platform
-       FROM seed_accounts
-       WHERE investigation_id = ? AND removed_at IS NULL
-       ORDER BY account_identifier ASC, platform ASC`
-    )
-    .bind(investigationId)
-    .all<{ account_identifier: string; platform: string }>();
-  return (res.results ?? []).map(r => ({
-    account: r.account_identifier,
-    platform: r.platform,
-  }));
 }
 
 async function resolveAccountPlatforms(

@@ -25,6 +25,7 @@
  * through to writePairFeature.
  */
 
+import { loadActiveSeedAccounts } from '../investigations/seeds';
 import {
   canonicalPlatformedPair,
 } from '../schema/db-types';
@@ -120,7 +121,7 @@ export async function runPairExtractors(
           options.investigationId,
           [...new Set(options.accountFilter)].sort()
         )
-      : await loadSeedAccounts(env.DB, options.investigationId);
+      : await loadActiveSeedAccounts(env.DB, options.investigationId);
 
   if (candidatesWithPlatforms.length < 2) {
     throw new Error(
@@ -341,30 +342,6 @@ export async function runPairExtractors(
 // ---------------------------------------------------------------------------
 // MySQL helpers
 // ---------------------------------------------------------------------------
-
-/**
- * Load active seed accounts for the investigation. Returns one row per
- * (platform, account_identifier) pair so cross-platform seeds with
- * distinct handles are all included.
- */
-async function loadSeedAccounts(
-  db: DatabaseClient,
-  investigationId: string
-): Promise<PlatformedAccount[]> {
-  const res = await db
-    .prepare(
-      `SELECT account_identifier, platform
-       FROM seed_accounts
-       WHERE investigation_id = ? AND removed_at IS NULL
-       ORDER BY account_identifier ASC, platform ASC`
-    )
-    .bind(investigationId)
-    .all<{ account_identifier: string; platform: string }>();
-  return (res.results ?? []).map(r => ({
-    account: r.account_identifier,
-    platform: r.platform,
-  }));
-}
 
 /**
  * Resolve platforms for a caller-supplied list of account identifiers

@@ -976,7 +976,7 @@ async function handleAddSeed(ctx: RouteContext): Promise<Response> {
   const caps = resolveResourceCaps(env);
   const activeCount = await queryOne<{ count: number }>(
     env.DB,
-    `SELECT COUNT(*) AS count FROM seed_accounts
+    `SELECT COUNT(DISTINCT platform, account_identifier) AS count FROM seed_accounts
      WHERE investigation_id = ? AND removed_at IS NULL`,
     [investigationId]
   );
@@ -1007,9 +1007,7 @@ async function handleAddSeed(ctx: RouteContext): Promise<Response> {
   });
   const isControl = body.is_control ? 1 : 0;
 
-  // Gate the INSERT on committed-active status inside the write statement so a
-  // stale-active cache read cannot admit a seed onto a sealed investigation
-  // (§3.1 immutable archival). No insert => not active => refuse.
+  // Gate the insert on committed active status (§3.1).
   const inserted = await insertSeedIfActive(env.DB, {
     investigationId,
     platform: body.platform,
@@ -1020,21 +1018,24 @@ async function handleAddSeed(ctx: RouteContext): Promise<Response> {
     isControl,
   });
   if (!inserted) {
-    // Existing active seed under a full cap: treat as success (no new row).
-    if (current >= caps.maxSeedAccounts) {
-      return jsonResponse(
-        {
-          investigationId,
-          platform: body.platform,
-          account: body.account,
-          is_control: Boolean(isControl),
-          added_at: now,
-          already_present: true,
-        },
-        200
-      );
-    }
-    return readOnlyResponse();
+    const existing = await readCommittedRow<{ added_at: string; is_control: number }>(
+      env.DB,
+      `SELECT s.added_at, s.is_control FROM seed_accounts s
+       JOIN investigations i ON i.id = s.investigation_id
+       WHERE i.id = ? AND i.status = 'active'
+         AND s.platform = ? AND s.account_identifier = ? AND s.removed_at IS NULL
+       ORDER BY s.id LIMIT 1 FOR UPDATE`,
+      [investigationId, body.platform, body.account]
+    );
+    if (!existing) return readOnlyResponse();
+    return jsonResponse({
+      investigationId,
+      platform: body.platform,
+      account: body.account,
+      is_control: Boolean(existing.is_control),
+      added_at: existing.added_at,
+      already_present: true,
+    });
   }
 
   return jsonResponse(

@@ -315,7 +315,10 @@ Add a seed account.
 
 `basisStatement` is accepted as an alias for `basis_statement`.
 
-**Response `201`**
+**Response `201`**: added a new active seed.
+
+**Response `200`**: the same platform and account are already active.
+The response includes `already_present: true` and the existing seed metadata.
 
 **Response `400` `seed_cap_exceeded`**: active seed count is already at
 `MAX_SEED_ACCOUNTS` (default 50; wrangler var). Body includes `limit` and
