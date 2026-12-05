@@ -20,6 +20,7 @@ import type { AccountFeatureExtractor, ExtractedFeature } from './types';
 import { deriveStoredConfidence } from './confidence';
 import {
   prepareAccountFeatureWrite,
+  withFeatureWriteTransaction,
   type FeatureWritePolicyOptions,
 } from './feature-write-policy';
 import { selectManifestEntriesForExtraction } from '../ingest/recollection';
@@ -254,20 +255,6 @@ async function writeAccountFeature(
     encKey?: CryptoKey | null;
   } & FeatureWritePolicyOptions
 ): Promise<void> {
-  await prepareAccountFeatureWrite(
-    db,
-    {
-      investigationId: params.investigationId,
-      platform: params.platform,
-      accountIdentifier: params.account,
-      featureCategory: params.feature.category,
-      featureName: params.feature.name,
-      extractorName: params.extractorName,
-      extractorVersion: params.extractorVersion,
-    },
-    { replacePriorVersions: params.replacePriorVersions }
-  );
-
   const packed = await packFeatureCell(params.feature.value, {
     key: params.encKey ?? null,
     investigationId: params.investigationId,
@@ -278,41 +265,57 @@ async function writeAccountFeature(
     params.feature.confidence ??
     deriveStoredConfidence(params.feature.category, params.feature.name, params.feature.value);
 
-  const result = await db
-    .prepare(
-      `INSERT INTO account_features (
-         investigation_id, platform, account_identifier,
-         feature_category, feature_name,
-         feature_value_text, feature_value_numeric, feature_value_json,
-         extracted_at, extractor_name, extractor_version, extractor_run_id,
-         confidence_flag
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    )
-    .bind(
-      params.investigationId,
-      params.platform,
-      params.account,
-      params.feature.category,
-      params.feature.name,
-      packed.feature_value_text,
-      packed.feature_value_numeric,
-      packed.feature_value_json,
-      extractedAt,
-      params.extractorName,
-      params.extractorVersion,
-      params.extractorRunId,
-      confidenceFlag
-    )
-    .run();
+  await withFeatureWriteTransaction(db, params.investigationId, async (transaction) => {
+    await prepareAccountFeatureWrite(
+      transaction,
+      {
+        investigationId: params.investigationId,
+        platform: params.platform,
+        accountIdentifier: params.account,
+        featureCategory: params.feature.category,
+        featureName: params.feature.name,
+        extractorName: params.extractorName,
+        extractorVersion: params.extractorVersion,
+      },
+      { replacePriorVersions: params.replacePriorVersions }
+    );
 
-  const featureId = result.meta.last_row_id as number;
+    const result = await transaction
+      .prepare(
+        `INSERT INTO account_features (
+           investigation_id, platform, account_identifier,
+           feature_category, feature_name,
+           feature_value_text, feature_value_numeric, feature_value_json,
+           extracted_at, extractor_name, extractor_version, extractor_run_id,
+           confidence_flag
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .bind(
+        params.investigationId,
+        params.platform,
+        params.account,
+        params.feature.category,
+        params.feature.name,
+        packed.feature_value_text,
+        packed.feature_value_numeric,
+        packed.feature_value_json,
+        extractedAt,
+        params.extractorName,
+        params.extractorVersion,
+        params.extractorRunId,
+        confidenceFlag
+      )
+      .run();
 
-  await db
-    .prepare(
-      `INSERT INTO account_feature_provenance (
-         account_feature_id, artifact_hash, manifest_entry_hash
-       ) VALUES (?, ?, ?)`
-    )
-    .bind(featureId, params.artifactHash, params.manifestEntryHash ?? null)
-    .run();
+    const featureId = result.meta.last_row_id as number;
+
+    await transaction
+      .prepare(
+        `INSERT INTO account_feature_provenance (
+           account_feature_id, artifact_hash, manifest_entry_hash
+         ) VALUES (?, ?, ?)`
+      )
+      .bind(featureId, params.artifactHash, params.manifestEntryHash ?? null)
+      .run();
+  });
 }
