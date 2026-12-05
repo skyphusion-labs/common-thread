@@ -21,12 +21,14 @@ import {
   createR2BucketFromS3Config,
   r2S3ConfigFromEnv,
 } from './r2-bucket';
-import { createDatabaseClient, parseMysqlUrl } from '../../implementation/db';
+import { createDatabaseClient, parseMysqlUrl, type DatabaseClient } from '../../implementation/db';
 import {
   unsealInvestigationKeyFromVpcHandoff,
   verifyKeyCheck,
 } from '../../implementation/crypto/investigation-key';
 import type { IngestJobHandoff } from '../../implementation/ingest/handoff';
+import { errorCodes } from '../../bench/error-codes';
+import { GENERIC_JOB_ERROR } from '../../implementation/workers/job-error';
 import { claimIngestJob, completeIngestJob, failIngestJob } from '../../implementation/ingest/jobs';
 import { buildManifestRemoteAppend } from '../../implementation/ingest/manifest-env';
 import { runTwitterIngestPipeline } from '../../implementation/ingest/pipeline';
@@ -105,9 +107,21 @@ async function processJob(handoff: IngestJobHandoff): Promise<void> {
   }
 
   const db = createDatabaseClient(parseMysqlUrl(MYSQL_URL));
-  const archive = createR2BucketFromS3Config(r2S3ConfigFromEnv());
+  const claimed = await claimIngestJob(db, handoff.jobId, CONTAINER_NAME);
+  if (!claimed) return;
 
-  await claimIngestJob(db, handoff.jobId, CONTAINER_NAME);
+  try {
+    await runClaimedJob(db, handoff);
+  } catch (err) {
+    await failIngestJob(db, handoff.jobId, GENERIC_JOB_ERROR).catch((recordError) => {
+      console.error('[ingest] could not record job failure: %s', JSON.stringify(errorCodes(recordError)));
+    });
+    throw err;
+  }
+}
+
+async function runClaimedJob(db: DatabaseClient, handoff: IngestJobHandoff): Promise<void> {
+  const archive = createR2BucketFromS3Config(r2S3ConfigFromEnv());
 
   // Fail closed: encrypted inv without key-on-dispatch would write plaintext.
   const inv = await db
@@ -302,18 +316,9 @@ const server = http.createServer(async (req, res) => {
   // made every encrypted VPC ingest fail-closed with "requires encryptionKeyMaterial"
   // (live miss 2026-08-04).
   const jobId = handoff.jobId;
-  processJob(handoff).catch(async (err) => {
-    // Log message only -- never the Error object or handoff (could retain key).
-    const message = err instanceof Error ? err.message : String(err);
-    console.error('[ingest] job %s failed: %s', jobId, message);
-    try {
-      if (MYSQL_URL) {
-        const db = createDatabaseClient(parseMysqlUrl(MYSQL_URL));
-        await failIngestJob(db, jobId, message);
-      }
-    } catch {
-      console.error('[ingest] failed to record job failure for %s', jobId);
-    }
+  processJob(handoff).catch((err) => {
+    // Do not keep the handoff or raw failure detail in logs or job rows.
+    console.error('[ingest] job failed: %s', JSON.stringify(errorCodes(err)));
   });
 
   res.writeHead(202, { 'Content-Type': 'application/json' });

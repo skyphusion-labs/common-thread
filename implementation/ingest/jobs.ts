@@ -5,16 +5,17 @@ export async function claimIngestJob(
   db: DatabaseClient,
   jobId: string,
   containerName?: string
-): Promise<void> {
+): Promise<boolean> {
   const now = new Date().toISOString();
-  await db
+  const result = await db
     .prepare(
       `UPDATE ingest_jobs
        SET status = 'running', started_at = ?, container_name = COALESCE(?, container_name)
-       WHERE job_id = ? AND status IN ('queued', 'running')`
+       WHERE job_id = ? AND status = 'queued'`
     )
     .bind(now, containerName ?? null, jobId)
     .run();
+  return result.meta.changes === 1;
 }
 
 export async function completeIngestJob(
@@ -30,7 +31,7 @@ export async function completeIngestJob(
          SET status = 'completed',
              completed_at = ?,
              error_message = NULL
-         WHERE job_id = ?`
+         WHERE job_id = ? AND status = 'running'`
       )
       .bind(now, jobId)
       .run();
@@ -43,7 +44,7 @@ export async function completeIngestJob(
            completed_at = ?,
            manifest_hashes = ?,
            error_message = NULL
-       WHERE job_id = ?`
+       WHERE job_id = ? AND status = 'running'`
     )
     .bind(now, JSON.stringify(manifestHashes), jobId)
     .run();
@@ -52,15 +53,16 @@ export async function completeIngestJob(
 export async function failIngestJob(
   db: DatabaseClient,
   jobId: string,
-  errorMessage: string
+  errorMessage: string,
+  expectedStatus: 'queued' | 'running' = 'running'
 ): Promise<void> {
   const now = new Date().toISOString();
   await db
     .prepare(
       `UPDATE ingest_jobs
        SET status = 'failed', completed_at = ?, error_message = ?
-       WHERE job_id = ?`
+       WHERE job_id = ? AND status = ?`
     )
-    .bind(now, sanitizeJobErrorMessage(errorMessage), jobId)
+    .bind(now, sanitizeJobErrorMessage(errorMessage), jobId, expectedStatus)
     .run();
 }
