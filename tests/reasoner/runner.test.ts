@@ -51,7 +51,7 @@ vi.mock('../../implementation/archive/manifest', () => ({
 }));
 
 import { runAttribution } from '../../implementation/reasoner/runner';
-import type { ReasoningClaim } from '../../implementation/reasoner/types';
+import type { PresentedSignal, ReasoningClaim } from '../../implementation/reasoner/types';
 import {
   TEST_MANIFEST_HASH,
   addSeedAccount,
@@ -344,6 +344,89 @@ describe('runAttribution', () => {
     expect(rows).toHaveLength(1);
     expect(rows[0].account_a).toBe('aardvark');
     expect(rows[0].account_b).toBe('zebra');
+  });
+
+  it('keeps shared handles scoped to each pair and retains events from both sides', async () => {
+    const investigationId = `platform-signals-${crypto.randomUUID()}`;
+    const db = testDb();
+    const account = 'shared_synth';
+    const platforms = ['bluesky', 'mastodon', 'twitter'];
+    await createInvestigation(db, { id: investigationId });
+    const accountFeatureIds = new Map<string, string>();
+    for (const platform of platforms) {
+      await addSeedAccount(db, { investigationId, platform, account });
+      const id = await insertAccountFeature(db, {
+        investigationId,
+        platform,
+        account,
+        category: 'stylometric',
+        name: 'fixture_account_feature',
+        value: { kind: 'numeric', value: 1 },
+      });
+      accountFeatureIds.set(platform, `account:${id}`);
+    }
+
+    const pairs = [
+      ['bluesky', 'mastodon'],
+      ['bluesky', 'twitter'],
+      ['mastodon', 'twitter'],
+    ];
+    const pairFeatureIds: string[] = [];
+    for (const [platformA, platformB] of pairs) {
+      const id = await insertPairFeature(db, {
+        investigationId, platformA, platformB, accountA: account, accountB: account,
+        category: 'stylometric', name: 'fixture_pair_feature', value: { kind: 'numeric', value: 1 },
+      });
+      pairFeatureIds.push(`pair:${id}`);
+      mockTriageResponse({ verdict: 'obviously_not_coordinated', reason: 'synthetic fixture' });
+    }
+
+    const eventRows = [
+      ...Array.from({ length: 501 }, () => ['bluesky', '2026-01-01T00:00:00.000Z']),
+      ['mastodon', '2026-01-02T00:00:00.000Z'],
+      ['twitter', '2026-01-02T00:00:00.000Z'],
+    ];
+    await db.prepare(
+      `INSERT INTO event_features (
+         investigation_id, platform, account_identifier, event_timestamp, event_type,
+         extracted_at, extractor_name, extractor_version
+       ) VALUES ${eventRows.map(() => "(?, ?, ?, ?, 'fixture_event', ?, 'test', '1')").join(', ')}`
+    ).bind(...eventRows.flatMap(([platform, time]) => [investigationId, platform, account, time, time])).run();
+
+    const reasonerEnv = testReasonerEnv();
+    const prepare = vi.spyOn(reasonerEnv.DB, 'prepare');
+    const fetch = vi.spyOn(globalThis, 'fetch');
+    try {
+      const runs = await runAttribution(reasonerEnv, { investigationId, randomizationSeed: 'platform-test' });
+      expect(runs).toHaveLength(3);
+      const persisted = await readAttributionRuns(db, investigationId);
+      expect(persisted.map((run) => `${run.platform_a}:${run.platform_b}`).sort())
+        .toEqual(pairs.map((pair) => pair.join(':')).sort());
+      expect(prepare.mock.calls.filter(([sql]) => sql.includes('FROM account_features af'))).toHaveLength(3);
+      expect(prepare.mock.calls.filter(([sql]) => sql.includes('FROM event_features ef'))).toHaveLength(3);
+
+      const prompts = fetch.mock.calls.map(([, init]) => {
+        const body = JSON.parse(String(init?.body)) as { messages: [{ content: string }] };
+        const [, json] = body.messages[0].content.split('\n\n[', 2);
+        return JSON.parse('[' + json.split('\n\nProduce the JSON verdict')[0]) as PresentedSignal[];
+      });
+
+      for (const [index, signals] of prompts.entries()) {
+        const [left, right] = pairs[index];
+        expect(signals.filter((s) => s.signal_id.startsWith('pair:')).map((s) => s.signal_id))
+          .toEqual([pairFeatureIds[index]]);
+        expect(signals.filter((s) => s.signal_id.startsWith('account:')).map((s) => s.signal_id))
+          .toEqual(expect.arrayContaining([accountFeatureIds.get(left), accountFeatureIds.get(right)]));
+        expect(signals.filter((s) => s.signal_id.startsWith('account:'))).toHaveLength(2);
+        const events = signals.filter((s) => s.signal_id.startsWith('event:'));
+        expect(events).toHaveLength(left === 'bluesky' ? 500 : 2);
+        expect(new Set(events.flatMap((event) => event.scope.type === 'account' ? [event.scope.platform] : [])))
+          .toEqual(new Set([left, right]));
+      }
+    } finally {
+      fetch.mockRestore();
+      prepare.mockRestore();
+    }
   });
 
   it('isolates a per-pair transport failure: the failing pair declines and later pairs still run (#96)', async () => {
