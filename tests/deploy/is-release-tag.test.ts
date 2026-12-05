@@ -89,7 +89,11 @@ describe('deploy.yml wiring', () => {
   });
 
   it('keeps both operator deploy steps under the manual operator job', () => {
-    expect(operator).toContain("if: github.event_name == 'workflow_dispatch' && inputs.deploy_operator == true");
+    expect(operator).toContain(
+      "if: github.event_name == 'workflow_dispatch' && inputs.deploy_operator == true && github.ref == 'refs/heads/main'"
+    );
+    expect(operator).toContain('environment: operator');
+    expect(operator).not.toContain('secrets.CLOUDFLARE_API_TOKEN');
     expect(operator).toContain('Deploy operator backend (common-thread-ops-backend)');
     expect(operator).toContain('Deploy operator web (common-thread-ops-web)');
   });
@@ -105,16 +109,19 @@ describe('deploy.yml wiring', () => {
     );
   });
 
-  it('exposes Cloudflare credentials only in Wrangler deploy steps', () => {
+  it.each([
+    ['production', production, 'CLOUDFLARE_API_TOKEN'],
+    ['operator', operator, 'CLOUDFLARE_OPERATOR_API_TOKEN'],
+  ])('exposes %s credentials only in Wrangler deploy steps', (_name, job, secret) => {
     const token = 'CLOUDFLARE_API_TOKEN:';
     const account = 'CLOUDFLARE_ACCOUNT_ID:';
     expect(verify).not.toContain(token);
     expect(verify).not.toContain(account);
-    const steps = [...production.split(/^      - /m), ...operator.split(/^      - /m)];
+    const steps = job.split(/^      - /m);
     const credentialSteps = steps.filter((step) => step.includes(token) || step.includes(account));
-    expect(credentialSteps).toHaveLength(4);
+    expect(credentialSteps).toHaveLength(2);
     for (const step of credentialSteps) {
-      expect(step).toContain(token);
+      expect(step).toContain(token + ' ${{ secrets.' + secret + ' }}');
       expect(step).toContain(account);
       expect(step).toContain('npx wrangler deploy --env');
     }

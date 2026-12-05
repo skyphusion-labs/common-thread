@@ -16,15 +16,17 @@ name: deploy
 #   deploy the Access-gated operator instance (--env operator):
 #     root wrangler.toml -> common-thread-ops-backend (no public route)
 #     web/wrangler.toml  -> common-thread-ops-web (common-thread-ops.skyphusion.org)
-#   Maintainers with write access can dispatch the operator deploy from any ref
-#   to validate changes on the Access-gated instance. Operator runs skip all
-#   production steps, including when dispatched on a release tag.
+#   Dispatch from main. The operator environment requires approval.
+#   Operator runs skip all production steps.
 #   See fleet-chezmoi system/common-thread/RUNBOOK-ops-instance.md.
 #
-# Required repo secrets:
+# Secrets in each production environment:
 #   CLOUDFLARE_API_TOKEN / CLOUDFLARE_ACCOUNT_ID
 #   COMMON_THREAD_BACKEND_WRANGLER      -- full production backend wrangler.toml (real ids)
 #   COMMON_THREAD_WEB_WRANGLER          -- full production web wrangler.toml
+#
+# Secrets in the operator environment:
+#   CLOUDFLARE_OPERATOR_API_TOKEN / CLOUDFLARE_ACCOUNT_ID
 #   COMMON_THREAD_OPS_BACKEND_WRANGLER  -- full operator backend wrangler.toml (real ids)
 #   COMMON_THREAD_OPS_WEB_WRANGLER      -- full operator web wrangler.toml
 #
@@ -207,9 +209,10 @@ jobs:
   operator:
     name: Deploy operator Workers
     needs: verify
-    if: github.event_name == 'workflow_dispatch' && inputs.deploy_operator == true
+    if: github.event_name == 'workflow_dispatch' && inputs.deploy_operator == true && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    environment: operator
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
@@ -226,11 +229,12 @@ jobs:
       # -----------------------------------------------------------------------
       - name: Deploy operator backend (common-thread-ops-backend)
         env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_OPERATOR_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           COMMON_THREAD_OPS_BACKEND_WRANGLER: ${{ secrets.COMMON_THREAD_OPS_BACKEND_WRANGLER }}
         run: |
           set -euo pipefail
+          : "${CLOUDFLARE_API_TOKEN:?configure the operator environment deploy token}"
           [ -n "${COMMON_THREAD_OPS_BACKEND_WRANGLER:-}" ] || {
             echo "::error::COMMON_THREAD_OPS_BACKEND_WRANGLER secret is unset"
             exit 1
@@ -241,11 +245,12 @@ jobs:
 
       - name: Deploy operator web (common-thread-ops-web)
         env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_OPERATOR_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           COMMON_THREAD_OPS_WEB_WRANGLER: ${{ secrets.COMMON_THREAD_OPS_WEB_WRANGLER }}
         run: |
           set -euo pipefail
+          : "${CLOUDFLARE_API_TOKEN:?configure the operator environment deploy token}"
           [ -n "${COMMON_THREAD_OPS_WEB_WRANGLER:-}" ] || {
             echo "::error::COMMON_THREAD_OPS_WEB_WRANGLER secret is unset"
             exit 1
