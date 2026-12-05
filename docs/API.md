@@ -502,6 +502,8 @@ Requires `AI_GATEWAY_URL` and `ANTHROPIC_API_KEY` on the Worker.
 Requires capability token. Requires `status: active`.
 
 Run attribution for all active seed pairs (or a filtered subset).
+The body limit is 8 MiB. The API and web proxy return
+`413 body_too_large` above this limit.
 
 Requires Anthropic credentials via **server secrets** or **request BYOK**
 (see below).
