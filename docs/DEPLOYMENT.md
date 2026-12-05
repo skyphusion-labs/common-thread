@@ -276,6 +276,17 @@ This is also the default when the variable is unset. Use `active` after the
 release and privacy checks in #395 and fleet-chezmoi#2781. Any other value
 fails the deploy before either production Worker is deployed.
 
+Before using `active`, configure the GitHub Actions environment
+`production-active` with required reviewers. Prevent self-review, disallow administrator bypass,
+and restrict deployment to release tags. Set `COMMON_THREAD_ACTIVE_APPROVAL=1` as a secret
+in that environment only. Do not set it as a repository or organization
+secret. An active job waits for approval and fails before deploying if the
+environment secret is missing. Use a release tag that includes this approval
+gate. An older tag runs its own workflow and does not have this protection.
+
+The workflow supplies the Cloudflare credentials only to the Wrangler deploy
+steps. Dependency installation and tests run without them.
+
 The release workflow sets `HOSTED_MAINTENANCE` to `1` or `0` on both Workers.
 In maintenance mode the UI disables Create and the API returns
 `503 hosted_maintenance` on direct creation requests. To pause again, set

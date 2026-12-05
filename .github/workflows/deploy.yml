@@ -51,8 +51,11 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  deploy:
-    name: Deploy Workers to Cloudflare
+  verify:
+    name: Verify the deploy ref and run tests
+    outputs:
+      release: ${{ steps.ref.outputs.release }}
+      maintenance: ${{ steps.hosted-mode.outputs.maintenance }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     services:
@@ -69,8 +72,6 @@ jobs:
           --health-timeout=5s
           --health-retries=10
     env:
-      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
       TEST_MYSQL_URL: mysql://root@127.0.0.1:3306/common_thread_test
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -118,7 +119,7 @@ jobs:
 
       - name: Resolve production hosting mode
         id: hosted-mode
-        if: steps.ref.outputs.release == 'true' && (github.event_name != 'workflow_dispatch' || inputs.deploy_operator != true)
+        if: steps.ref.outputs.release == 'true' && inputs.deploy_operator != true
         env:
           HOSTED_MODE: ${{ vars.COMMON_THREAD_HOSTED_MODE }}
         run: |
@@ -132,11 +133,38 @@ jobs:
               ;;
           esac
 
-      - name: Deploy backend (common-thread-prod)
-        if: steps.ref.outputs.release == 'true' && inputs.deploy_operator != true
+  production:
+    name: Deploy production Workers
+    needs: verify
+    if: needs.verify.outputs.release == 'true' && inputs.deploy_operator != true
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: ${{ needs.verify.outputs.maintenance == '0' && 'production-active' || 'production-maintenance' }}
+    steps:
+      # An environment that has not been configured must not permit reopening.
+      - name: Require the active environment approval marker
+        if: needs.verify.outputs.maintenance == '0'
         env:
+          ACTIVE_APPROVAL: ${{ secrets.COMMON_THREAD_ACTIVE_APPROVAL }}
+        run: |
+          if [ "$ACTIVE_APPROVAL" != "1" ]; then
+            echo "::error::Configure the protected production-active environment first"
+            exit 1
+          fi
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+
+      - name: Deploy backend (common-thread-prod)
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           COMMON_THREAD_BACKEND_WRANGLER: ${{ secrets.COMMON_THREAD_BACKEND_WRANGLER }}
-          MAINTENANCE: ${{ steps.hosted-mode.outputs.maintenance }}
+          MAINTENANCE: ${{ needs.verify.outputs.maintenance }}
         run: |
           set -euo pipefail
           [ -n "${COMMON_THREAD_BACKEND_WRANGLER:-}" ] || {
@@ -156,10 +184,11 @@ jobs:
           rm -f wrangler.ci.toml
 
       - name: Deploy web (common-thread-web-prod)
-        if: steps.ref.outputs.release == 'true' && inputs.deploy_operator != true
         env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           COMMON_THREAD_WEB_WRANGLER: ${{ secrets.COMMON_THREAD_WEB_WRANGLER }}
-          MAINTENANCE: ${{ steps.hosted-mode.outputs.maintenance }}
+          MAINTENANCE: ${{ needs.verify.outputs.maintenance }}
         run: |
           set -euo pipefail
           [ -n "${COMMON_THREAD_WEB_WRANGLER:-}" ] || {
@@ -175,6 +204,20 @@ jobs:
           npx wrangler deploy --env production -c web/wrangler.ci.toml --var "HOSTED_MAINTENANCE:${MAINTENANCE:?hosting mode is required}"
           rm -f web/wrangler.ci.toml
 
+  operator:
+    name: Deploy operator Workers
+    needs: verify
+    if: github.event_name == 'workflow_dispatch' && inputs.deploy_operator == true
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+
       # -----------------------------------------------------------------------
       # Operator instance -- MANUAL/gated only (workflow_dispatch, deploy_operator=true).
       # Deploy the backend BEFORE the web: the web service binding targets
@@ -182,8 +225,9 @@ jobs:
       # deploy fails on a dangling binding.
       # -----------------------------------------------------------------------
       - name: Deploy operator backend (common-thread-ops-backend)
-        if: github.event_name == 'workflow_dispatch' && inputs.deploy_operator == true
         env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           COMMON_THREAD_OPS_BACKEND_WRANGLER: ${{ secrets.COMMON_THREAD_OPS_BACKEND_WRANGLER }}
         run: |
           set -euo pipefail
@@ -196,8 +240,9 @@ jobs:
           rm -f wrangler.ci.toml
 
       - name: Deploy operator web (common-thread-ops-web)
-        if: github.event_name == 'workflow_dispatch' && inputs.deploy_operator == true
         env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           COMMON_THREAD_OPS_WEB_WRANGLER: ${{ secrets.COMMON_THREAD_OPS_WEB_WRANGLER }}
         run: |
           set -euo pipefail
