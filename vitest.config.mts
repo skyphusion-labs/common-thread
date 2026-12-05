@@ -90,6 +90,7 @@ const nodeSuites = [
   'tests/reasoner/ai-gateway.test.ts',
   'tests/reasoner/reasoner.test.ts',
   'tests/reasoner/runner.test.ts',
+  'tests/reporting/missing-signal-appendix.test.ts',
   // Encryption-at-rest round trip (§3.5): seeds MySQL via the mysql2 helpers,
   // so it belongs to the node-db project, not the workers pool.
   'tests/reasoner/encryption-roundtrip.test.ts',
