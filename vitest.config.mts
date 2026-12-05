@@ -26,6 +26,7 @@
  * bundled as CommonJS (vitest.config.ts without "type": "module").
  */
 
+import { existsSync } from 'node:fs';
 import { defineConfig } from 'vitest/config';
 import { cloudflareTest } from '@cloudflare/vitest-plugin';
 
@@ -124,6 +125,11 @@ const nodeSuites = [
   'tests/sprint/reasoning-reporting.test.ts',
   'tests/sprint/extractor-ops.test.ts',
 ];
+
+const missingNodeSuites = nodeSuites.filter((suite) => !existsSync(suite));
+if (missingNodeSuites.length > 0) {
+  throw new Error(`Missing node-db test files:\n${missingNodeSuites.join('\n')}`);
+}
 
 // Note: the two apify ingest suites read the twitter_scrapes/ phatadvert probe,
 // which is NOT part of the committed synthetic corpus, so their fixture-reading
