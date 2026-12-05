@@ -8,6 +8,7 @@ RUN npm ci
 
 COPY tsconfig.json ./
 COPY implementation ./implementation
+COPY bench/error-codes.ts ./bench/error-codes.ts
 COPY containers/ingest-worker ./containers/ingest-worker
 
 ENV PORT=8080
