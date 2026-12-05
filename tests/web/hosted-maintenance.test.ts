@@ -128,7 +128,7 @@ describe('hosted maintenance', () => {
   it('shows the banner and disables Create when the flag is 1', () => {
     const html = worker.__renderHtml({ HOSTED_MAINTENANCE: '1' });
     const js = worker.__renderAppJs({ HOSTED_MAINTENANCE: '1', PUBLIC_BYOK_ONLY: '1' });
-    expect(html).toContain('The hosted instance is suspended.');
+    expect(html).toContain('New hosted investigations are temporarily unavailable.');
     expect(html).toContain('id="hosted-maintenance-banner" class=" mx-6');
     expect(html).not.toContain('id="hosted-maintenance-banner" class="hidden');
     expect(html).toContain('data-action="createInvestigation" disabled class=');
@@ -139,15 +139,17 @@ describe('hosted maintenance', () => {
   it('does not call the API for health or create while suspended', async () => {
     const app = runApp(worker.__renderAppJs({ HOSTED_MAINTENANCE: 'true' }));
     await app.checkHealth();
-    expect(app.badge.textContent).toBe('Hosted tier suspended');
+    expect(app.badge.textContent).toBe('Hosted creation paused');
     expect(app.calls).toEqual([]);
     await app.createInvestigation();
     expect(app.calls).toEqual([]);
-    expect(app.alert.textContent).toMatch(/Create is unavailable/);
+    expect(app.alert.textContent).toMatch(/New hosted investigations are temporarily unavailable/);
   });
 
-  it('still calls the API when the flag is unset', async () => {
-    const app = runApp(worker.__renderAppJs({}));
+  it('calls the API in active hosted mode and keeps BYOK enabled', async () => {
+    const js = worker.__renderAppJs({ HOSTED_MAINTENANCE: '0', PUBLIC_BYOK_ONLY: '1' });
+    expect(js).toContain('var PUBLIC_BYOK_ONLY = true');
+    const app = runApp(js);
     await app.checkHealth();
     expect(app.badge.textContent).toBe('Backend OK');
     expect(app.calls).toEqual(['/api/proxy/']);

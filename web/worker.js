@@ -282,7 +282,7 @@ async function api(method, path, options) {
 async function checkHealth() {
   var badge = document.getElementById('health-badge');
   if (HOSTED_MAINTENANCE) {
-    badge.textContent = 'Hosted tier suspended';
+    badge.textContent = 'Hosted creation paused';
     badge.className = 'px-2 py-1 rounded-lg text-xs bg-amber-100 text-amber-900';
     return;
   }
@@ -305,7 +305,7 @@ function slugify(text) {
 
 async function createInvestigation() {
   if (HOSTED_MAINTENANCE) {
-    showAlert('The hosted instance is suspended. Create is unavailable. Self-host the reference implementation to run an investigation.', 'error');
+    showAlert('New hosted investigations are temporarily unavailable. You can still run an investigation on a self-hosted instance.', 'error');
     return;
   }
   var raw = document.getElementById('inv-id').value.trim() || ('inv-' + Date.now());
@@ -912,7 +912,7 @@ const HTML = `<!DOCTYPE html>
   </header>
 
   <div id="hosted-maintenance-banner" class="__MAINTENANCE_BANNER_CLASS__ mx-6 mt-4 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
-    The hosted instance is suspended. The database and the container tier are not running. Self-hosting the reference implementation still works.
+    New hosted investigations are temporarily unavailable. You can still run an investigation on a self-hosted instance.
   </div>
 
   <div class="flex">
