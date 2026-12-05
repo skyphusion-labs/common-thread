@@ -256,7 +256,11 @@ Refused when `status` is `sealed` or `archived` (immutable evidence records).
 
 **Policy:**
 
-- Removes all MySQL rows for the investigation (seeds, features, runs, jobs).
+- Removes all MySQL rows for the investigation in one transaction. The
+  transaction blocks sealing while the archive is being deleted.
+- If archive cleanup fails, the database deletion rolls back. Some archive
+  objects may already be gone. Retry DELETE with the same token to finish
+  the purge.
 - Deletes per-investigation R2 manifest and signature sidecars under
   `investigations/{id}/`.
 - **Deletes** encrypted artifacts under `investigations/{id}/artifacts/`.
