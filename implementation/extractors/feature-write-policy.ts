@@ -165,7 +165,7 @@ export async function preparePairFeatureWrite(
 }
 
 export async function prepareEventFeatureWrite(
-  db: DatabaseClient,
+  db: Pick<DatabaseClient, 'prepare'>,
   identity: EventFeatureIdentity,
   options: FeatureWritePolicyOptions = {}
 ): Promise<void> {
