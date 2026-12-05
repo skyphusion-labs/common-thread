@@ -75,6 +75,7 @@ const nodeSuites = [
   'tests/ingest/instagram-reddit-ingest.test.ts',
   'tests/ingest/platform-detect.test.ts',
   'tests/ingest/apify-auto-http.test.ts',
+  'tests/ingest/job-failures.test.ts',
   'tests/ingest/bluesky-ingest.test.ts',
   'tests/ingest/mastodon-ingest.test.ts',
   'tests/ingest/tiktok-ingest.test.ts',
