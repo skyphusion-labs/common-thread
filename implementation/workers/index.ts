@@ -149,6 +149,7 @@ export interface Env {
    * anonymous caller. Credential-less attribution then returns 400 byok_required.
    */
   PUBLIC_BYOK_ONLY?: string;
+  HOSTED_MAINTENANCE?: string;
   SIGNER_PUBLIC_KEY?: string;
   /** In-Worker Ed25519 signing key (base64 seed) for detached evidence-packet
    * signing (§8.1.3). Optional: when unset, packets export unsigned. Provide
@@ -485,6 +486,13 @@ function handleListingDisabled(): Response {
 
 async function handleCreateInvestigation(ctx: RouteContext): Promise<Response> {
   const { env, request } = ctx;
+  if (isTruthyFlag(env.HOSTED_MAINTENANCE)) {
+    // Paper §3.1: reject new investigations before writing any investigation state.
+    return jsonResponse(
+      { error: 'New hosted investigations are temporarily unavailable', code: 'hosted_maintenance' },
+      503
+    );
+  }
   const body = await parseJsonBody<{
     id?: string;
     name?: string;
