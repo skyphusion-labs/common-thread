@@ -421,6 +421,11 @@ Upload an Apify Twitter export. Always archives raw JSON and runs the full
 extractor pipeline (container when `VPC_INGEST`, `INGEST_WORKER_URL`, and
 `INGEST_SECRET` are configured; inline otherwise).
 
+The manifest records uploaded Twitter timelines with `coverage: "partial"`.
+A separate check at the source is needed before treating a missing post as a
+deletion. New attribution runs exclude unverified deletion events from older
+timeline comparisons.
+
 ### `POST /investigations/:id/ingest/apify-instagram`
 
 Same contract as Twitter, forced Instagram parse (official Apify Instagram

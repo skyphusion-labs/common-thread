@@ -161,6 +161,10 @@ export async function archiveAccountTimelines(
     });
 
     const config: Record<string, unknown> = { [itemCountKey]: tweets.length };
+    if (tool === APIFY_TWITTER_TIMELINE_TOOL) {
+      // §5.5.2: an export does not verify whether an omitted post is still at source.
+      config.coverage = 'partial';
+    }
     if (options.timeBounds) {
       config.time_bounds = {
         start: options.timeBounds.start,

@@ -51,10 +51,6 @@ import {
   TWITTER_ENGAGEMENT_PAIR_EXTRACTORS,
 } from './twitter-extractors';
 import { completeIngestJob } from './jobs';
-import {
-  buildPriorTimelineByAccount,
-  runTimelineRecollection,
-} from './recollection';
 import { readTextCell } from '../crypto/feature-cells';
 
 export interface IngestPipelineEnv {
@@ -150,12 +146,6 @@ export async function runTwitterIngestPipeline(
     timelines = applyTimeBoundsToTimelines(timelines, timeBounds);
   }
 
-  const priorPresentEntries = await manifest.list({ status: 'present' });
-  const priorTimelineByAccount = buildPriorTimelineByAccount(
-    priorPresentEntries,
-    timelines.map((t) => t.account)
-  );
-
   const timelineArchive = await archiveAccountTimelines(archiveEnv, {
       investigationId: ctx.investigationId,
       encKey: ctx.encKey ?? null,
@@ -165,14 +155,6 @@ export async function runTwitterIngestPipeline(
       tweetCountRawByAccount,
     }
   );
-
-  const recollection = await runTimelineRecollection(archiveEnv, env.db, {
-    investigationId: ctx.investigationId,
-    encKey: ctx.encKey ?? null,
-    timelines,
-    priorTimelineByAccount,
-    discoveredAt: now,
-  });
 
   const profiles = aggregateProfilesFromParsedTweets(parsedTweets);
   const profileArchive = await archiveAccountProfiles(archiveEnv, {
@@ -226,7 +208,6 @@ export async function runTwitterIngestPipeline(
 
   const manifestHashes = [
     ...timelineArchive.manifestHashes,
-    ...recollection.tombstoneManifestHashes,
     ...profileArchive.manifestHashes,
     ...imageCorpusArchive.manifestHashes,
     ...exifCorpusArchive.manifestHashes,
