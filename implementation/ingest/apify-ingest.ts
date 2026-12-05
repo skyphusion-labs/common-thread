@@ -1,7 +1,10 @@
 // implementation/ingest/apify-ingest.ts
 
 import { openArchiveStore } from '../archive/store';
-import { execute, readCommittedRow, resolveDatabase } from '../db';
+import { execute, readCommittedRow, resolveDatabase, type DatabaseClient } from '../db';
+import { errorCodes } from '../../bench/error-codes';
+import { GENERIC_JOB_ERROR } from '../workers/job-error';
+import type { IngestJobHandoff } from './handoff';
 import { sealInvestigationKeyForVpcHandoff } from '../crypto/investigation-key';
 import { dispatchIngestJob } from './dispatch';
 import {
@@ -28,6 +31,7 @@ import {
   dominantProvider as detectDominant,
   splitApifyPayload,
   type DetectedPlatform,
+  type SplitApifyPayload,
 } from './platform-detect';
 import type { Env } from '../workers/index';
 export {
@@ -55,6 +59,43 @@ export class EncryptedIngestKeyRequiredError extends Error {
       `Investigation ${investigationId} is encrypted at rest; ingest requires the request-scoped encryption key (key-on-dispatch or inline).`
     );
   }
+}
+
+async function prepareVpcKeyMaterial(
+  env: Env,
+  investigationId: string,
+  isEncrypted: boolean,
+  accessToken?: string
+): Promise<string | undefined> {
+  // Paper §3.5: encrypt the handoff before tracking the queued job.
+  if (accessToken && env.INGEST_SECRET) {
+    return sealInvestigationKeyForVpcHandoff(accessToken, investigationId, env.INGEST_SECRET);
+  }
+  if (isEncrypted) throw new EncryptedIngestKeyRequiredError(investigationId);
+  return undefined;
+}
+
+async function recordIngestFailure<T>(
+  db: DatabaseClient,
+  jobId: string,
+  status: 'queued' | 'running',
+  run: () => Promise<T>
+): Promise<T> {
+  try {
+    return await run();
+  } catch (error) {
+    await failIngestJob(db, jobId, GENERIC_JOB_ERROR, status).catch((recordError) => {
+      console.error('Could not record ingest failure:', JSON.stringify(errorCodes(recordError)));
+    });
+    throw error;
+  }
+}
+
+async function dispatchQueuedIngest(env: Env, db: DatabaseClient, handoff: IngestJobHandoff): Promise<void> {
+  await recordIngestFailure(db, handoff.jobId, 'queued', async () => {
+    const response = await dispatchIngestJob(env, handoff);
+    if (!response.ok) throw new Error(`Ingest worker dispatch failed: ${response.status}`);
+  });
 }
 
 /**
@@ -105,15 +146,17 @@ export async function ingestApifyTwitter(
     throw new EncryptedIngestKeyRequiredError(investigationId);
   }
 
+  const useVpc = vpcIngestEnabled(env);
+  const encryptionKeyMaterial = useVpc
+    ? await prepareVpcKeyMaterial(env, investigationId, isEncrypted, accessToken)
+    : undefined;
+  const db = resolveDatabase(env.DB);
   const archive = openArchiveStore(env.ARCHIVE, investigationId, encKey);
   const rawBytes = new TextEncoder().encode(JSON.stringify(payload, null, 2));
   const { hash: rawHash } = await archive.put(rawBytes, {
     mimeType: 'application/json',
     extension: 'json',
   });
-
-  // VPC when bound. Encrypted jobs carry key material in the handoff (#246).
-  const useVpc = vpcIngestEnabled(env);
 
   await execute(
     env.DB,
@@ -132,20 +175,7 @@ export async function ingestApifyTwitter(
   );
 
   if (useVpc) {
-    let encryptionKeyMaterial: string | undefined;
-    // Prefer sealing whenever the capability token is present: container
-    // ignores material on legacy plaintext rows, and Hyperdrive lag must not
-    // strip material from an encrypted inv (container fail-closed message).
-    if (accessToken && env.INGEST_SECRET) {
-      encryptionKeyMaterial = await sealInvestigationKeyForVpcHandoff(
-        accessToken,
-        investigationId,
-        env.INGEST_SECRET
-      );
-    } else if (isEncrypted) {
-      throw new EncryptedIngestKeyRequiredError(investigationId);
-    }
-    const dispatchResponse = await dispatchIngestJob(env, {
+    await dispatchQueuedIngest(env, db, {
       jobId,
       investigationId,
       provider: 'twitter',
@@ -157,16 +187,6 @@ export async function ingestApifyTwitter(
         : undefined,
       encryptionKeyMaterial,
     });
-
-    if (!dispatchResponse.ok) {
-      const detail = await dispatchResponse.text();
-      await failIngestJob(
-        resolveDatabase(env.DB),
-        jobId,
-        `Ingest worker dispatch failed: ${dispatchResponse.status} ${detail}`
-      );
-      throw new Error(`Ingest worker dispatch failed: ${dispatchResponse.status}`);
-    }
 
     return {
       investigationId,
@@ -181,8 +201,7 @@ export async function ingestApifyTwitter(
     };
   }
 
-  const db = resolveDatabase(env.DB);
-  const result = await runTwitterIngestPipeline(
+  const result = await recordIngestFailure(db, jobId, 'running', () => runTwitterIngestPipeline(
     { db, archive: env.ARCHIVE, manifestCoordinator: env.MANIFEST_COORDINATOR },
     {
       investigationId,
@@ -194,7 +213,7 @@ export async function ingestApifyTwitter(
       now,
       encKey,
     }
-  );
+  ));
 
   return { ...result, delegatedToContainer: false };
 }
@@ -367,14 +386,17 @@ async function ingestApifyExport(
     throw new EncryptedIngestKeyRequiredError(investigationId);
   }
 
+  const useVpc = vpcIngestEnabled(env);
+  const encryptionKeyMaterial = useVpc
+    ? await prepareVpcKeyMaterial(env, investigationId, isEncrypted, accessToken)
+    : undefined;
+  const db = resolveDatabase(env.DB);
   const archive = openArchiveStore(env.ARCHIVE, investigationId, encKey);
   const rawBytes = new TextEncoder().encode(JSON.stringify(payload, null, 2));
   const { hash: rawHash } = await archive.put(rawBytes, {
     mimeType: 'application/json',
     extension: 'json',
   });
-
-  const useVpc = vpcIngestEnabled(env);
 
   await execute(
     env.DB,
@@ -394,17 +416,7 @@ async function ingestApifyExport(
   );
 
   if (useVpc) {
-    let encryptionKeyMaterial: string | undefined;
-    if (accessToken && env.INGEST_SECRET) {
-      encryptionKeyMaterial = await sealInvestigationKeyForVpcHandoff(
-        accessToken,
-        investigationId,
-        env.INGEST_SECRET
-      );
-    } else if (isEncrypted) {
-      throw new EncryptedIngestKeyRequiredError(investigationId);
-    }
-    const dispatchResponse = await dispatchIngestJob(env, {
+    await dispatchQueuedIngest(env, db, {
       jobId,
       investigationId,
       provider,
@@ -416,16 +428,6 @@ async function ingestApifyExport(
         : undefined,
       encryptionKeyMaterial,
     });
-
-    if (!dispatchResponse.ok) {
-      const detail = await dispatchResponse.text();
-      await failIngestJob(
-        resolveDatabase(env.DB),
-        jobId,
-        `Ingest worker dispatch failed: ${dispatchResponse.status} ${detail}`
-      );
-      throw new Error(`Ingest worker dispatch failed: ${dispatchResponse.status}`);
-    }
 
     return {
       investigationId,
@@ -440,7 +442,22 @@ async function ingestApifyExport(
     };
   }
 
-  const db = resolveDatabase(env.DB);
+  return recordIngestFailure(db, jobId, 'running', () => runInlineApifyExport({
+    env, db, investigationId, split, rawHash, jobId, now, encKey,
+  }));
+}
+
+async function runInlineApifyExport(options: {
+  env: Env;
+  db: DatabaseClient;
+  investigationId: string;
+  split: SplitApifyPayload;
+  rawHash: string;
+  jobId: string;
+  now: string;
+  encKey: CryptoKey | null;
+}): Promise<ApifyIngestResult> {
+  const { env, db, investigationId, split, rawHash, jobId, now, encKey } = options;
   const pipelineEnv = {
     db,
     archive: env.ARCHIVE,
