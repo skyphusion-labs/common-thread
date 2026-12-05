@@ -3,7 +3,7 @@
 Migrations **0001 through 0006** are folded into the base schema at
 [`mysql-schema.sql`](../mysql-schema.sql). Fresh installs via
 `npm run db:migrate` or the docker-entrypoint init hook already include
-everything through schema version **0011**.
+everything through schema version **0014**.
 
 `npm run db:migrate` applies the squashed schema, then runs any pending
 incremental scripts (same pattern as vivijure's `wrangler d1 migrations apply`:
@@ -19,6 +19,9 @@ databases that were created before those columns landed:
 | `0009_attribution_jobs.sql` | Async attribution job queue (`attribution_jobs`, #69) |
 | `0010_attribution_reproducibility.sql` | `prompt_sha256` + `randomization_seed` on `attribution_runs` (#125) |
 | `0011_same_identifier_cross_platform_pairs.sql` | Tuple CHECK so same-handle cross-platform pairs insert (#153) |
+| `0012_widen_feature_value_columns.sql` | Increase feature-value column capacity |
+| `0013_investigation_encryption.sql` | Store the encryption scheme and key check |
+| `0014_platformed_event_signal_lookup.sql` | Index for bounded event reads by platform and account (§7.4.1) |
 
 Apply in order against an existing database (or use `npm run db:migrate`):
 
@@ -28,6 +31,9 @@ mysql -h HOST -u USER -p common_thread < mysql-migrations/0008_investigation_acc
 mysql -h HOST -u USER -p common_thread < mysql-migrations/0009_attribution_jobs.sql
 mysql -h HOST -u USER -p common_thread < mysql-migrations/0010_attribution_reproducibility.sql
 mysql -h HOST -u USER -p common_thread < mysql-migrations/0011_same_identifier_cross_platform_pairs.sql
+mysql -h HOST -u USER -p common_thread < mysql-migrations/0012_widen_feature_value_columns.sql
+mysql -h HOST -u USER -p common_thread < mysql-migrations/0013_investigation_encryption.sql
+mysql -h HOST -u USER -p common_thread < mysql-migrations/0014_platformed_event_signal_lookup.sql
 ```
 
 Verify:

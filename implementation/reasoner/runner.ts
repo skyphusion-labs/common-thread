@@ -200,6 +200,20 @@ export async function runAttribution(
     controlAccounts.map((c) => `${c.platform}:${c.account}`)
   );
 
+  const accountContexts = new Map<string, Promise<AccountSignalContext>>();
+  const loadAccountContext = (identity: AccountIdentity): Promise<AccountSignalContext> => {
+    const key = JSON.stringify([identity.platform, identity.account]);
+    let context = accountContexts.get(key);
+    if (!context) {
+      context = Promise.all([
+        loadAccountSignals(env.DB, options.investigationId, identity, encKey),
+        loadEventSignals(env.DB, options.investigationId, identity, encKey),
+      ]);
+      accountContexts.set(key, context);
+    }
+    return context;
+  };
+
   const summaries: AttributionRunSummary[] = [];
 
   for (let i = 0; i < candidates.length - 1; i++) {
@@ -218,8 +232,10 @@ export async function runAttribution(
           platform_a: left.platform,
           platform_b: right.platform,
         },
+        loadAccountContext,
         basisStatementsForPair: basisStatements.filter(
-          b => b.account === left.account || b.account === right.account
+          b => (b.account === left.account && b.platform === left.platform) ||
+            (b.account === right.account && b.platform === right.platform)
         ),
         timeBounds,
         controlAccounts,
@@ -610,6 +626,11 @@ function buildReasoningSummary(
 // Signal table assembly per §7.4.1
 // ---------------------------------------------------------------------------
 
+type AccountIdentity = { account: string; platform: string };
+type AccountSignalContext = [accountSignals: PresentedSignal[], eventSignals: PresentedSignal[]];
+
+const MAX_PAIR_EVENT_SIGNALS = 500;
+
 interface BuildSignalTableArgs {
   investigationId: string;
   pair: {
@@ -618,6 +639,7 @@ interface BuildSignalTableArgs {
     platform_a: string;
     platform_b: string;
   };
+  loadAccountContext(identity: AccountIdentity): Promise<AccountSignalContext>;
   basisStatementsForPair: Array<{ account: string; platform: string; statement: string }>;
   timeBounds?: { start: string; end: string };
   controlAccounts?: Array<{ account: string; platform: string }>;
@@ -630,22 +652,25 @@ async function buildSignalTable(
   db: DatabaseClient,
   args: BuildSignalTableArgs
 ): Promise<SignalTable> {
-  const encKey = args.encKey ?? null;
-  const pairSignals = await loadPairSignals(db, args.investigationId, args.pair, encKey);
-  const accountSignals = await loadAccountSignals(
-    db,
-    args.investigationId,
-    [args.pair.account_a, args.pair.account_b],
-    encKey
-  );
-  const eventSignals = await loadEventSignals(
-    db,
-    args.investigationId,
-    [args.pair.account_a, args.pair.account_b],
-    encKey
-  );
+  const { pair } = args;
+  const [pairSignals, [leftSignals, leftEvents], [rightSignals, rightEvents]] = await Promise.all([
+    loadPairSignals(db, args.investigationId, pair, args.encKey ?? null),
+    args.loadAccountContext({ account: pair.account_a, platform: pair.platform_a }),
+    args.loadAccountContext({ account: pair.account_b, platform: pair.platform_b }),
+  ]);
 
-  const all = [...pairSignals, ...accountSignals, ...eventSignals];
+  // Paper §7.4.1: keep both accounts represented within the existing prompt budget.
+  // When one account needs less than half, let the other use the spare capacity.
+  const half = MAX_PAIR_EVENT_SIGNALS / 2;
+  const leftLimit = MAX_PAIR_EVENT_SIGNALS - Math.min(half, rightEvents.length);
+  const rightLimit = MAX_PAIR_EVENT_SIGNALS - Math.min(half, leftEvents.length);
+  const all = [
+    ...pairSignals,
+    ...leftSignals,
+    ...rightSignals,
+    ...leftEvents.slice(0, leftLimit),
+    ...rightEvents.slice(0, rightLimit),
+  ];
   const ordered = seededShuffle(all, args.randomizationSeed);
 
   return {
@@ -681,7 +706,7 @@ interface PairSignalRow {
 async function loadPairSignals(
   db: DatabaseClient,
   investigationId: string,
-  pair: { account_a: string; account_b: string },
+  pair: BuildSignalTableArgs['pair'],
   encKey: CryptoKey | null = null
 ): Promise<PresentedSignal[]> {
   const sql = `
@@ -702,13 +727,13 @@ async function loadPairSignals(
     FROM pair_features pf
     LEFT JOIN extractor_runs er ON er.id = pf.extractor_run_id
     WHERE pf.investigation_id = ?
-      AND pf.account_a = ?
-      AND pf.account_b = ?
-    ORDER BY pf.feature_category, pf.feature_name
+      AND pf.platform_a = ? AND pf.account_a = ?
+      AND pf.platform_b = ? AND pf.account_b = ?
+    ORDER BY pf.feature_category, pf.feature_name, pf.id
   `;
   const res = await db
     .prepare(sql)
-    .bind(investigationId, pair.account_a, pair.account_b)
+    .bind(investigationId, pair.platform_a, pair.account_a, pair.platform_b, pair.account_b)
     .all<PairSignalRow>();
   const rows = res.results ?? [];
   if (rows.length === 0) return [];
@@ -774,11 +799,9 @@ interface AccountSignalRow {
 async function loadAccountSignals(
   db: DatabaseClient,
   investigationId: string,
-  accounts: string[],
+  identity: AccountIdentity,
   encKey: CryptoKey | null = null
 ): Promise<PresentedSignal[]> {
-  if (accounts.length === 0) return [];
-  const placeholders = accounts.map(() => '?').join(', ');
   const sql = `
     SELECT
       af.id,
@@ -795,12 +818,12 @@ async function loadAccountSignals(
     FROM account_features af
     LEFT JOIN extractor_runs er ON er.id = af.extractor_run_id
     WHERE af.investigation_id = ?
-      AND af.account_identifier IN (${placeholders})
-    ORDER BY af.account_identifier, af.feature_category, af.feature_name
+      AND af.platform = ? AND af.account_identifier = ?
+    ORDER BY af.feature_category, af.feature_name, af.id
   `;
   const res = await db
     .prepare(sql)
-    .bind(investigationId, ...accounts)
+    .bind(investigationId, identity.platform, identity.account)
     .all<AccountSignalRow>();
   const rows = res.results ?? [];
   if (rows.length === 0) return [];
@@ -862,11 +885,9 @@ interface EventSignalRow {
 async function loadEventSignals(
   db: DatabaseClient,
   investigationId: string,
-  accounts: string[],
+  identity: AccountIdentity,
   encKey: CryptoKey | null = null
 ): Promise<PresentedSignal[]> {
-  if (accounts.length === 0) return [];
-  const placeholders = accounts.map(() => '?').join(', ');
   const sql = `
     SELECT
       ef.id,
@@ -881,13 +902,13 @@ async function loadEventSignals(
     FROM event_features ef
     LEFT JOIN extractor_runs er ON er.id = ef.extractor_run_id
     WHERE ef.investigation_id = ?
-      AND ef.account_identifier IN (${placeholders})
-    ORDER BY ef.account_identifier, ef.event_timestamp, ef.event_type
-    LIMIT 500
+      AND ef.platform = ? AND ef.account_identifier = ?
+    ORDER BY ef.event_timestamp, ef.event_type, ef.id
+    LIMIT ${MAX_PAIR_EVENT_SIGNALS}
   `;
   const res = await db
     .prepare(sql)
-    .bind(investigationId, ...accounts)
+    .bind(investigationId, identity.platform, identity.account)
     .all<EventSignalRow>();
   const rows = res.results ?? [];
   if (rows.length === 0) return [];
@@ -1178,14 +1199,11 @@ async function writeAttributionRun(
   encKey: CryptoKey | null,
   row: NewAttributionRun
 ): Promise<number> {
-  // Canonicalize accounts + platforms (mirrors NewPairFeature handling
-  // in pair-runner.ts).
-  const [a, b] = row.accounts[0] < row.accounts[1]
-    ? [row.accounts[0], row.accounts[1]]
-    : [row.accounts[1], row.accounts[0]];
-  const [pa, pb] = row.accounts[0] < row.accounts[1]
-    ? [row.platforms[0], row.platforms[1]]
-    : [row.platforms[1], row.platforms[0]];
+  // Use the same platform-aware ordering as the features and the SQL constraint.
+  const [left, right] = canonicalPlatformedPair(
+    { account: row.accounts[0], platform: row.platforms[0] },
+    { account: row.accounts[1], platform: row.platforms[1] }
+  );
 
   // Encryption at rest (§3.5): the analytic conclusion (summary + full output
   // JSON) is the sensitive payload. Encrypt it under the investigation key when
@@ -1212,10 +1230,10 @@ async function writeAttributionRun(
     )
     .bind(
       row.investigation_id,
-      a,
-      b,
-      pa,
-      pb,
+      left.account,
+      right.account,
+      left.platform,
+      right.platform,
       row.model_name,
       row.model_version,
       row.reasoning_prompt_version,

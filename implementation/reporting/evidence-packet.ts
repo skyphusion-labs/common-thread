@@ -212,6 +212,22 @@ async function loadSignalAppendixRow(
   };
 }
 
+/** Paper §8.1: name cited signals whose rows are no longer available. */
+async function loadSignalAppendix(
+  db: ReturnType<typeof resolveDatabase>,
+  investigationId: string,
+  citedIds: Set<string>
+): Promise<{ signalAppendix: SignalAppendixRow[]; missingSignalIds: string[] }> {
+  const signalAppendix: SignalAppendixRow[] = [];
+  const missingSignalIds: string[] = [];
+  for (const signalId of [...citedIds].sort()) {
+    const row = await loadSignalAppendixRow(db, investigationId, signalId);
+    if (row) signalAppendix.push(row);
+    else missingSignalIds.push(signalId);
+  }
+  return { signalAppendix, missingSignalIds };
+}
+
 export async function buildEvidencePacket(
   db: Hyperdrive,
   archive: R2Bucket,
@@ -255,11 +271,7 @@ export async function buildEvidencePacket(
   const generatedAt = new Date().toISOString();
   const citedIds = collectCitedSignalIds(run.output);
   const client = resolveDatabase(db);
-  const signalAppendix: SignalAppendixRow[] = [];
-  for (const signalId of [...citedIds].sort()) {
-    const row = await loadSignalAppendixRow(client, investigationId, signalId);
-    if (row) signalAppendix.push(row);
-  }
+  const { signalAppendix, missingSignalIds } = await loadSignalAppendix(client, investigationId, citedIds);
 
   const artifactHashes = new Set<string>();
   for (const row of signalAppendix) {
@@ -321,6 +333,7 @@ export async function buildEvidencePacket(
     cover,
     narrative,
     signal_appendix: signalAppendix,
+    missing_signal_ids: missingSignalIds,
     manifest_extract: manifestExtract,
     manifest_signature_status: {
       total_signatures: signatureResults.length,
@@ -458,11 +471,7 @@ export async function buildInvestigationEvidencePacket(
     });
   }
 
-  const signalAppendix: SignalAppendixRow[] = [];
-  for (const signalId of [...citedIds].sort()) {
-    const row = await loadSignalAppendixRow(client, investigationId, signalId);
-    if (row) signalAppendix.push(row);
-  }
+  const { signalAppendix, missingSignalIds } = await loadSignalAppendix(client, investigationId, citedIds);
 
   const artifactHashes = new Set<string>();
   for (const row of signalAppendix) {
@@ -516,6 +525,7 @@ export async function buildInvestigationEvidencePacket(
     cover,
     narrative,
     signal_appendix: signalAppendix,
+    missing_signal_ids: missingSignalIds,
     manifest_extract: manifestExtract,
     manifest_signature_status: {
       total_signatures: signatureResults.length,

@@ -46,6 +46,9 @@ is listed in the Worker's `CORS_ALLOWED_ORIGINS` var
 | Web UI via service binding | No,  Worker-to-Worker, not browser CORS |
 | Browser app on another domain | Yes,  origin must be allowlisted |
 
+Allowlisted browser clients can send `PATCH` and use the capability token in
+an authorization header. The API does not allow cross-origin cookies.
+
 Unknown browser origins receive `403` with `code: cors_forbidden`. Approved
 origins are added to `CORS_ALLOWED_ORIGINS` in production `wrangler.toml` after
 you have been in touch (see [contact.md](contact.md)).
@@ -133,6 +136,9 @@ Do not put the token in the query string. Query tokens leak via logs, Referer, a
 | `403` | `read_only` | Investigation is `sealed` (or `archived`); mutating routes rejected |
 | `404` | `not_found` | A job or run id does not exist (investigation misses are `invalid_token`) |
 | `429` | `create_cap_exceeded` | Too many `POST /investigations` from this client |
+
+The Worker create counter runs per Cloudflare location. Its read and update
+are separate, so concurrent requests can pass the same counter check.
 
 **Status and writes**
 
@@ -451,7 +457,11 @@ session cookies, likes, friends lists, and emails are out of scope.
 **Content types**
 
 - `application/json`,  array of items, or `{ "items": [...] }` / `{ "data": [...] }`
-- `multipart/form-data`,  one or more `file` fields containing JSON
+- `multipart/form-data`, up to 16 `file` fields containing JSON
+
+The request body limit is 8 MiB, including multipart boundaries and fields.
+The API returns `413 body_too_large` above that limit and
+`413 too_many_files` above the file count limit.
 
 **Response `400` `ingest_cap_exceeded`**: item count exceeds `MAX_INGEST_ITEMS`
 (default 5000 per request; wrangler var). Split the upload.
@@ -589,6 +599,8 @@ Build an evidence packet for one attribution run.
 The hosted container tier is suspended, so `format=pdf` on the hosted API is not available. A self-hosted deploy still returns 503 when its own PDF container is not configured.
 
 The `markdown` field is the canonical form of the packet; PDF is a derived view.
+Pair and investigation packets list cited signals whose rows could not be
+loaded in `missing_signal_ids` and in the Markdown appendix.
 Per §8.1.3, when a signing key (`SIGNER_PRIVATE_KEY`) is configured the default
 JSON packet also carries a **detached Ed25519 signature** over that canonical
 Markdown in `packet_signature` (`{ algorithm, publicKey, packetSha256, signedAt,
