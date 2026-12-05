@@ -57,7 +57,6 @@ import {
 import {
   DEFAULT_MAX_JSON_BODY_BYTES,
   flattenIngestItems,
-  jsonBodyTooLarge,
 } from '../ingest/collect-limit';
 import { isValidInvestigationId, packetPdfFilename } from '../archive/paths';
 import { checkInvestigationCreateCap } from './create-cap';
@@ -1523,38 +1522,43 @@ function mapIngestError(err: unknown): Response {
   throw err;
 }
 
+const MAX_INGEST_FILES = 16;
+
 async function parseIngestItems(request: Request): Promise<unknown[] | Response> {
   const contentType = request.headers.get('content-type') || '';
-  const allItems: unknown[] = [];
+  if (contentType.toLowerCase().includes('multipart/form-data')) {
+    const bytes = await readRequestBytes(request);
+    if (bytes instanceof Response) return bytes;
 
-  if (contentType.includes('multipart/form-data')) {
-    const formData = await request.formData();
-    const fileEntries = formData.getAll('file');
+    let formData: FormData;
+    try {
+      formData = await new Response(bytes, {
+        headers: { 'Content-Type': contentType },
+      }).formData();
+    } catch {
+      return jsonResponse({ error: 'Request body must be valid multipart form data', code: 'invalid_multipart_body' }, 400);
+    }
 
-    for (const entry of fileEntries) {
-      if (entry && typeof entry !== 'string' && 'text' in entry) {
-        const file = entry as File;
-        if (typeof file.size === 'number' && jsonBodyTooLarge(file.size)) {
-          return jsonResponse(
-            {
-              error: 'Request body exceeds the ingest size limit',
-              code: 'body_too_large',
-              limit: DEFAULT_MAX_JSON_BODY_BYTES,
-              attempted: file.size,
-            },
-            413
-          );
-        }
-        try {
-          const text = await file.text();
-          const parsed = JSON.parse(text);
-          if (Array.isArray(parsed)) allItems.push(...parsed);
-          else if (Array.isArray(parsed?.items)) allItems.push(...parsed.items);
-          else if (Array.isArray(parsed?.data)) allItems.push(...parsed.data);
-          else allItems.push(parsed);
-        } catch {
-          return jsonResponse({ error: 'Invalid JSON in uploaded file' }, 400);
-        }
+    const fileEntries = formData.getAll('file').filter((entry): entry is File => typeof entry !== 'string');
+    if (fileEntries.length > MAX_INGEST_FILES) {
+      return jsonResponse(
+        {
+          error: 'Upload exceeds the ingest file count limit',
+          code: 'too_many_files',
+          limit: MAX_INGEST_FILES,
+          attempted: fileEntries.length,
+        },
+        413
+      );
+    }
+
+    const allItems: unknown[] = [];
+    for (const file of fileEntries) {
+      try {
+        const parsed: unknown = JSON.parse(await file.text());
+        for (const item of unwrapIngestItems(parsed)) allItems.push(item);
+      } catch {
+        return jsonResponse({ error: 'Invalid JSON in uploaded file' }, 400);
       }
     }
 
@@ -1562,16 +1566,19 @@ async function parseIngestItems(request: Request): Promise<unknown[] | Response>
     return allItems;
   }
 
-  const parsedBody = await parseJsonBody<unknown>(request);
-  if (parsedBody instanceof Response) return parsedBody;
-  const body = parsedBody as { items?: unknown[]; data?: unknown[] };
-  return Array.isArray(parsedBody)
-    ? parsedBody
+  const parsed = await parseJsonBody<unknown>(request);
+  return parsed instanceof Response ? parsed : unwrapIngestItems(parsed);
+}
+
+function unwrapIngestItems(payload: unknown): unknown[] {
+  const body = payload as { items?: unknown[]; data?: unknown[] } | null;
+  return Array.isArray(payload)
+    ? payload
     : Array.isArray(body?.items)
       ? body.items
       : Array.isArray(body?.data)
         ? body.data
-        : [parsedBody];
+        : [payload];
 }
 
 async function handleIngestJobStatus(ctx: RouteContext): Promise<Response> {
@@ -1681,19 +1688,48 @@ function readOnlyResponse(): Response {
  * Parse a JSON request body, returning a 400 with a typed error code rather
  * than letting a malformed body bubble up as a generic 500 (#67).
  */
-async function parseJsonBody<T>(request: Request): Promise<T | Response> {
-  const buf = await request.arrayBuffer();
-  if (jsonBodyTooLarge(buf.byteLength)) {
-    return jsonResponse(
-      {
-        error: 'Request body exceeds the ingest size limit',
-        code: 'body_too_large',
-        limit: DEFAULT_MAX_JSON_BODY_BYTES,
-        attempted: buf.byteLength,
-      },
-      413
-    );
+async function readRequestBytes(request: Request): Promise<ArrayBuffer | Response> {
+  const limit = DEFAULT_MAX_JSON_BODY_BYTES;
+  const oversized = (attempted: number) => jsonResponse(
+    { error: 'Request body exceeds the ingest size limit', code: 'body_too_large', limit, attempted },
+    413
+  );
+
+  const declared = Number(request.headers.get('content-length'));
+  if (declared > limit) return oversized(declared);
+  if (!request.body) return new ArrayBuffer(0);
+
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value.byteLength === 0) continue;
+      size += value.byteLength;
+      if (size > limit) {
+        void reader.cancel().catch(() => {});
+        return oversized(size);
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
   }
+
+  const bytes = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return bytes.buffer;
+}
+
+async function parseJsonBody<T>(request: Request): Promise<T | Response> {
+  const buf = await readRequestBytes(request);
+  if (buf instanceof Response) return buf;
   try {
     return JSON.parse(new TextDecoder().decode(buf)) as T;
   } catch {

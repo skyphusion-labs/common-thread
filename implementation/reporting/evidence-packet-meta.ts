@@ -47,6 +47,8 @@ export interface EvidencePacket {
   cover: Record<string, unknown>;
   narrative: Record<string, unknown>;
   signal_appendix: SignalAppendixRow[];
+  /** Cited signal IDs whose rows could not be loaded. Older packets omit this field. */
+  missing_signal_ids?: string[];
   manifest_extract: ManifestEntry[];
   manifest_signature_status: {
     total_signatures: number;
@@ -180,7 +182,7 @@ export function renderMarkdown(packet: Omit<EvidencePacket, 'markdown' | 'packet
   lines.push('## Signal appendix');
   lines.push('');
   if (packet.signal_appendix.length === 0) {
-    lines.push('_No cited signals._');
+    lines.push(packet.missing_signal_ids?.length ? '_No cited signal rows are available._' : '_No cited signals._');
   } else {
     for (const row of packet.signal_appendix) {
       lines.push(`### ${row.signal_id}: ${row.feature_name}`);
@@ -196,6 +198,18 @@ export function renderMarkdown(packet: Omit<EvidencePacket, 'markdown' | 'packet
       lines.push('```');
       lines.push('');
     }
+  }
+
+  if (packet.missing_signal_ids?.length) {
+    lines.push('');
+    lines.push('### Cited signals missing from the appendix');
+    lines.push('');
+    lines.push('The stored attribution cites these signals, but their rows are unavailable.');
+    lines.push('');
+    lines.push('~~~json');
+    lines.push(JSON.stringify(packet.missing_signal_ids, null, 2));
+    lines.push('~~~');
+    lines.push('');
   }
 
   lines.push('## Manifest extract');

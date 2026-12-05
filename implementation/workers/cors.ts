@@ -15,7 +15,7 @@ export interface CorsEnv {
   CORS_ALLOWED_ORIGINS?: string;
 }
 
-const ALLOWED_METHODS = 'GET, HEAD, POST, DELETE, OPTIONS';
+const ALLOWED_METHODS = 'GET, HEAD, POST, PATCH, DELETE, OPTIONS';
 const ALLOWED_HEADERS =
   'Authorization, Content-Type, X-Investigation-Token, X-AI-Gateway-Url, X-Anthropic-Api-Key, X-CF-AIG-Token';
 const MAX_AGE = '86400';
@@ -102,7 +102,6 @@ export function withCors(response: Response, request: Request, env: CorsEnv): Re
 function corsHeaders(origin: string): Headers {
   const headers = new Headers();
   headers.set('Access-Control-Allow-Origin', origin);
-  headers.set('Access-Control-Allow-Credentials', 'true');
   headers.set('Access-Control-Allow-Methods', ALLOWED_METHODS);
   headers.set('Access-Control-Allow-Headers', ALLOWED_HEADERS);
   headers.set('Access-Control-Max-Age', MAX_AGE);
