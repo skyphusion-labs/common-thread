@@ -318,7 +318,7 @@ const server = http.createServer(async (req, res) => {
   const jobId = handoff.jobId;
   processJob(handoff).catch((err) => {
     // Do not keep the handoff or raw failure detail in logs or job rows.
-    console.error('[ingest] job %s failed: %s', jobId, JSON.stringify(errorCodes(err)));
+    console.error('[ingest] job failed: %s', JSON.stringify(errorCodes(err)));
   });
 
   res.writeHead(202, { 'Content-Type': 'application/json' });
