@@ -76,8 +76,8 @@ describe('deploy.yml wiring', () => {
     expect(gates).toEqual([]);
   });
 
-  it('the three prod steps gate on the classified ref', () => {
-    const gated = yml.split('\n').filter((l) => /^\s*if: steps\.ref\.outputs\.release == 'true'$/.test(l));
+  it('the three prod steps require a release ref and exclude operator dispatches', () => {
+    const gated = yml.split('\n').filter((l) => /^\s*if: steps\.ref\.outputs\.release == 'true' && inputs\.deploy_operator != true$/.test(l));
     expect(gated).toHaveLength(3);
   });
 });

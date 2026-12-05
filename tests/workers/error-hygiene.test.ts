@@ -26,6 +26,20 @@ function baseEnv(overrides: Partial<Env> = {}): Env {
 }
 
 describe('worker error hygiene (#67)', () => {
+  it('blocks direct API creation in hosted maintenance mode', async () => {
+    const res = await worker.fetch(
+      new Request('http://localhost/investigations', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: 'maintenance-check', name: 'Synthetic check' }),
+      }),
+      baseEnv({ HOSTED_MAINTENANCE: '1', PUBLIC_BYOK_ONLY: '1' })
+    );
+
+    expect(res.status).toBe(503);
+    expect(await res.json()).toMatchObject({ code: 'hosted_maintenance' });
+  });
+
   it('returns 400 invalid_json_body on a malformed JSON body (not a 500)', async () => {
     // POST /investigations parses the body before any DB work, so a malformed
     // body is rejected without touching env.DB.

@@ -267,15 +267,26 @@ DEFAULT_BACKEND_URL = "http://127.0.0.1:8787"
 
 - Backend needs `VPC_PDF`, `PDF_WORKER_URL`, and `PDF_SECRET`. PDF is rendered
   on the VPC container, not in the browser.
-- The hosted container tier is suspended. The public web worker sets
-  `HOSTED_MAINTENANCE=1` under `[env.production.vars]` only. Self-host and
-  `env.operator` leave it unset. A tag deploy of the public web worker
-  refuses to ship unless `COMMON_THREAD_WEB_WRANGLER` sets that var.
+### Hosted launch mode
 
-**Escrow flag gates (`.github/scripts/require-wrangler-flag.sh`)**
+Production tag deploys read the GitHub Actions repository variable
+`COMMON_THREAD_HOSTED_MODE`. Use `maintenance` to pause new investigations.
+This is also the default when the variable is unset. Use `active` after the
+release and privacy checks in #395 and fleet-chezmoi#2781. Any other value
+fails the deploy before either production Worker is deployed.
 
-`PUBLIC_BYOK_ONLY` and `HOSTED_MAINTENANCE` are both required to be truthy at
-tag-deploy time. One script checks both, for the backend and the web worker:
+The release workflow sets `HOSTED_MAINTENANCE` to `1` or `0` on both Workers.
+In maintenance mode the UI disables Create and the API returns
+`503 hosted_maintenance` on direct creation requests. To pause again, set
+`COMMON_THREAD_HOSTED_MODE` to `maintenance` and dispatch the deploy workflow
+at the current release tag. Direct deployments must set the same
+`HOSTED_MAINTENANCE` value on both Workers. Leave it unset for self-hosted and
+operator deployments.
+
+### Escrow flag gate
+
+Both production Wrangler configurations require a truthy `PUBLIC_BYOK_ONLY`
+at tag-deploy time. This check applies in either hosted launch mode.
 
 ```
 .github/scripts/require-wrangler-flag.sh <toml> <env> <KEY> <SECRET_NAME>

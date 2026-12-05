@@ -161,7 +161,8 @@ not enumerable.
 
 ### `POST /investigations`
 
-Create an investigation. Does not require a token.
+Create an investigation. Does not require a token. When hosted creation is
+paused, this endpoint returns `503 hosted_maintenance`.
 
 `id` must match `^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$` (1-64 chars). Quote, slash,
 and control characters are rejected (`400 invalid_investigation_id`). Creates
