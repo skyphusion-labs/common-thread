@@ -100,7 +100,7 @@ export function inferPlatform(entry: ManifestEntry): InferredPlatform {
     platform?: string;
   };
   const explicit = method.platform?.toLowerCase();
-  if (explicit && isInferredPlatform(explicit)) return explicit;
+  if (explicit && isExtractorPlatform(explicit)) return explicit;
 
   const tool = method.tool.toLowerCase();
   const source = entry.source;
@@ -120,7 +120,7 @@ export function inferPlatform(entry: ManifestEntry): InferredPlatform {
   return 'unknown';
 }
 
-function isInferredPlatform(value: string): value is InferredPlatform {
+export function isExtractorPlatform(value: string): value is Exclude<InferredPlatform, 'unknown'> {
   return (
     value === 'twitter' ||
     value === 'reddit' ||

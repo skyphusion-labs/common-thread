@@ -63,3 +63,31 @@ it('returns existing seed metadata when an active seed is submitted again', asyn
     is_control: true,
   });
 });
+
+it('rejects unsupported seed platforms and stores supported ones in canonical form', async () => {
+  const db = testDb();
+  const { id, accessToken } = await createInvestigation(db, { id: `seed-platform-${crypto.randomUUID()}` });
+  const add = (platform: string) => worker.fetch(
+    new Request(`http://localhost/investigations/${id}/seeds`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ platform, account: 'alpha_synth' }),
+    }),
+    env
+  );
+
+  for (const platform of ['x', 'unknown', 'unrecognized']) {
+    const response = await add(platform);
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ code: 'unsupported_seed_platform' });
+  }
+  const normalized = await add(' Twitter ');
+  expect(normalized.status).toBe(201);
+  expect(await normalized.json()).toMatchObject({ platform: 'twitter' });
+  const repeated = await add('twitter');
+  expect(repeated.status).toBe(200);
+  expect(await repeated.json()).toMatchObject({ already_present: true });
+});
