@@ -1,6 +1,6 @@
-import { readFileSync } from 'node:fs';
 import { createContext, runInContext } from 'node:vm';
 import { describe, expect, it } from 'vitest';
+import worker from '../../web/worker.js';
 
 /**
  * Hosted maintenance is a web-worker flag. The public page must not offer
@@ -8,30 +8,9 @@ import { describe, expect, it } from 'vitest';
  * Self-host leaves the flag unset.
  */
 
-const source = readFileSync(new URL('../../web/worker.js', import.meta.url), 'utf8');
-const workerScript = source.replace(
-  'export default {',
-  'globalThis.__renderHtml = renderHtml; globalThis.__renderAppJs = renderAppJs; const __workerExport = {'
-);
-
-function loadWorker(): {
-  __renderHtml: (env: Record<string, string | undefined>) => string;
-  __renderAppJs: (env: Record<string, string | undefined>) => string;
-} {
-  const context = {
-    console,
-    URL,
-    Response,
-    fetch() {
-      throw new Error('worker fetch');
-    },
-  };
-  createContext(context);
-  runInContext(workerScript, context, { filename: 'web/worker.js' });
-  return context as {
-    __renderHtml: (env: Record<string, string | undefined>) => string;
-    __renderAppJs: (env: Record<string, string | undefined>) => string;
-  };
+async function readAsset(path: string, env: Record<string, string | undefined>): Promise<string> {
+  const response = await worker.fetch(new Request(new URL(path, 'http://localhost')), env);
+  return response.text();
 }
 
 function runApp(js: string): {
@@ -111,11 +90,9 @@ function runApp(js: string): {
 }
 
 describe('hosted maintenance', () => {
-  const worker = loadWorker();
-
-  it('hides the banner and leaves Create enabled when the flag is unset', () => {
-    const html = worker.__renderHtml({});
-    const js = worker.__renderAppJs({});
+  it('hides the banner and leaves Create enabled when the flag is unset', async () => {
+    const html = await readAsset('/', {});
+    const js = await readAsset('/app.js', {});
     expect(html).toContain('id="hosted-maintenance-banner" class="hidden mx-6');
     expect(html).toContain('data-action="createInvestigation"  class=');
     expect(html).not.toContain('__CREATE_DISABLED__');
@@ -125,9 +102,9 @@ describe('hosted maintenance', () => {
     expect(js).not.toContain('__HOSTED_MAINTENANCE__');
   });
 
-  it('shows the banner and disables Create when the flag is 1', () => {
-    const html = worker.__renderHtml({ HOSTED_MAINTENANCE: '1' });
-    const js = worker.__renderAppJs({ HOSTED_MAINTENANCE: '1', PUBLIC_BYOK_ONLY: '1' });
+  it('shows the banner and disables Create when the flag is 1', async () => {
+    const html = await readAsset('/', { HOSTED_MAINTENANCE: '1' });
+    const js = await readAsset('/app.js', { HOSTED_MAINTENANCE: '1', PUBLIC_BYOK_ONLY: '1' });
     expect(html).toContain('New hosted investigations are temporarily unavailable.');
     expect(html).toContain('id="hosted-maintenance-banner" class=" mx-6');
     expect(html).not.toContain('id="hosted-maintenance-banner" class="hidden');
@@ -137,7 +114,7 @@ describe('hosted maintenance', () => {
   });
 
   it('does not call the API for health or create while suspended', async () => {
-    const app = runApp(worker.__renderAppJs({ HOSTED_MAINTENANCE: 'true' }));
+    const app = runApp(await readAsset('/app.js', { HOSTED_MAINTENANCE: 'true' }));
     await app.checkHealth();
     expect(app.badge.textContent).toBe('Hosted creation paused');
     expect(app.calls).toEqual([]);
@@ -147,7 +124,7 @@ describe('hosted maintenance', () => {
   });
 
   it('calls the API in active hosted mode and keeps BYOK enabled', async () => {
-    const js = worker.__renderAppJs({ HOSTED_MAINTENANCE: '0', PUBLIC_BYOK_ONLY: '1' });
+    const js = await readAsset('/app.js', { HOSTED_MAINTENANCE: '0', PUBLIC_BYOK_ONLY: '1' });
     expect(js).toContain('var PUBLIC_BYOK_ONLY = true');
     const app = runApp(js);
     await app.checkHealth();
