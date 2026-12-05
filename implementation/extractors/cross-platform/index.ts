@@ -30,13 +30,14 @@ import { HandleReuseExtractor } from './handle-reuse';
 import { BioLinkOverlapExtractor } from './bio-link-overlap';
 import { BioTextRarityOverlapExtractor } from './bio-text-rarity-overlap';
 import { ExternalLinkOverlapExtractor } from './external-link-overlap';
+import { registerExtractor, type RegisteredExtractor } from '../ingest-platforms';
 import type { PairFeatureExtractor } from '../pair-types';
 
-export const CROSS_PLATFORM_PAIR_EXTRACTORS: PairFeatureExtractor[] = [
-  new HandleReuseExtractor(),         // §4.6.1
-  new BioLinkOverlapExtractor(),      // §4.6.2
-  new BioTextRarityOverlapExtractor(), // §6.2.6 bio text rarity
-  new ExternalLinkOverlapExtractor(), // §4.6.3
+export const CROSS_PLATFORM_PAIR_EXTRACTORS: RegisteredExtractor<PairFeatureExtractor>[] = [
+  registerExtractor(new HandleReuseExtractor(), 'any'),         // §4.6.1
+  registerExtractor(new BioLinkOverlapExtractor(), 'any'),      // §4.6.2
+  registerExtractor(new BioTextRarityOverlapExtractor(), 'any'), // §6.2.6 bio text rarity
+  registerExtractor(new ExternalLinkOverlapExtractor(), 'any'), // §4.6.3
 ];
 
 export { HandleReuseExtractor } from './handle-reuse';

@@ -65,19 +65,20 @@ import { TweetLanguageOverlapExtractor } from './language-overlap';
 import { ProfileLangOverlapExtractor } from './profile-lang-overlap';
 import { ShortenerFingerprintOverlapExtractor } from './shortener-fingerprint-overlap';
 import { ExifOverlapExtractor } from '../visual/exif-overlap';
+import { registerExtractor, type RegisteredExtractor } from '../ingest-platforms';
 import type { AccountFeatureExtractor } from '../types';
 import type { PairFeatureExtractor } from '../pair-types';
 
-export const METADATA_LEAKAGE_EXTRACTORS: AccountFeatureExtractor[] = [
-  new TwitterMetadataLeakageExtractor(),
+export const METADATA_LEAKAGE_EXTRACTORS: RegisteredExtractor<AccountFeatureExtractor>[] = [
+  registerExtractor(new TwitterMetadataLeakageExtractor(), ['twitter']),
 ];
 
-export const METADATA_LEAKAGE_PAIR_EXTRACTORS: PairFeatureExtractor[] = [
-  new ClientAppOverlapExtractor(),
-  new TweetLanguageOverlapExtractor(),
-  new ProfileLangOverlapExtractor(),
-  new ShortenerFingerprintOverlapExtractor(),
-  new ExifOverlapExtractor(),  // §4.7.1; source in extractors/visual/
+export const METADATA_LEAKAGE_PAIR_EXTRACTORS: RegisteredExtractor<PairFeatureExtractor>[] = [
+  registerExtractor(new ClientAppOverlapExtractor(), ['twitter']),
+  registerExtractor(new TweetLanguageOverlapExtractor(), ['twitter']),
+  registerExtractor(new ProfileLangOverlapExtractor(), ['twitter']),
+  registerExtractor(new ShortenerFingerprintOverlapExtractor(), 'any'),
+  registerExtractor(new ExifOverlapExtractor(), ['twitter']),  // §4.7.1; source in extractors/visual/
 ];
 
 export { TwitterMetadataLeakageExtractor } from './twitter';

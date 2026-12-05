@@ -30,26 +30,27 @@ import { CadenceJsdExtractor } from './cadence-jsd';
 import { ActiveHourJsdExtractor } from './active-hour-jsd';
 import { QuietPeriodOverlapExtractor } from './quiet-period-overlap';
 import { ResponseLatencyPairExtractor } from './response-latency';
+import { registerExtractor, type RegisteredExtractor } from '../ingest-platforms';
 import type { AccountFeatureExtractor } from '../types';
 import type { PairFeatureExtractor } from '../pair-types';
 
-export const TEMPORAL_EXTRACTORS: AccountFeatureExtractor[] = [
-  new TwitterTemporalExtractor(),
-  new RedditTemporalExtractor(),
-  new InstagramTemporalExtractor(),
-  new BlueskyTemporalExtractor(),
-  new MastodonTemporalExtractor(),
-  new TikTokTemporalExtractor(),
-  new YouTubeTemporalExtractor(),
-  new FacebookTemporalExtractor(),
+export const TEMPORAL_EXTRACTORS: RegisteredExtractor<AccountFeatureExtractor>[] = [
+  registerExtractor(new TwitterTemporalExtractor(), ['twitter']),
+  registerExtractor(new RedditTemporalExtractor(), ['reddit']),
+  registerExtractor(new InstagramTemporalExtractor(), ['instagram']),
+  registerExtractor(new BlueskyTemporalExtractor(), ['bluesky']),
+  registerExtractor(new MastodonTemporalExtractor(), ['mastodon']),
+  registerExtractor(new TikTokTemporalExtractor(), ['tiktok']),
+  registerExtractor(new YouTubeTemporalExtractor(), ['youtube']),
+  registerExtractor(new FacebookTemporalExtractor(), ['facebook']),
 ];
 
-export const TEMPORAL_PAIR_EXTRACTORS: PairFeatureExtractor[] = [
-  new BurstOverlapExtractor(),       // §4.2.5 burst-overlap on burst windows
-  new CadenceJsdExtractor(),         // §4.2.1 JSD on 168-bin hour-dow joint
-  new ActiveHourJsdExtractor(),      // §4.2.3 JSD on 24-bin hour marginal
-  new QuietPeriodOverlapExtractor(), // §4.2.4 silence-period overlap
-  new ResponseLatencyPairExtractor(), // §4.2.2 response latency correlation
+export const TEMPORAL_PAIR_EXTRACTORS: RegisteredExtractor<PairFeatureExtractor>[] = [
+  registerExtractor(new BurstOverlapExtractor(), 'any'),       // §4.2.5 burst-overlap on burst windows
+  registerExtractor(new CadenceJsdExtractor(), 'any'),         // §4.2.1 JSD on 168-bin hour-dow joint
+  registerExtractor(new ActiveHourJsdExtractor(), 'any'),      // §4.2.3 JSD on 24-bin hour marginal
+  registerExtractor(new QuietPeriodOverlapExtractor(), 'any'), // §4.2.4 silence-period overlap
+  registerExtractor(new ResponseLatencyPairExtractor(), ['twitter']), // §4.2.2 response latency correlation
 ];
 
 export { TwitterTemporalExtractor } from './twitter';
