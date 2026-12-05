@@ -5,7 +5,7 @@
  * bindings, and asserts feature rows land in the schema with provenance.
  */
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { env } from '../helpers/test-env';
 import { collectArtifact } from '../../implementation/archive/example';
 import { TwitterAccountMetadataExtractor } from '../../implementation/extractors/account-metadata/twitter';
@@ -14,6 +14,10 @@ import { ImageHashExtractor } from '../../implementation/extractors/visual/image
 import { HandleReuseExtractor } from '../../implementation/extractors/cross-platform/handle-reuse';
 import { runAccountExtractors } from '../../implementation/extractors/runner';
 import { runPairExtractors } from '../../implementation/extractors/pair-runner';
+import { runEventExtractors } from '../../implementation/extractors/event-runner';
+import { runEngagementPairExtractors } from '../../implementation/extractors/engagement-pair-runner';
+import { TwitterEngagementEventExtractor } from '../../implementation/extractors/network/engagement-events';
+import { CoEngagementTimingExtractor } from '../../implementation/extractors/network/co-engagement-timing';
 import { dhash, dhashToHex } from '../../implementation/extractors/visual/dhash';
 import { phash, phashToHex } from '../../implementation/extractors/visual/phash';
 import {
@@ -255,6 +259,96 @@ describe('runPairExtractors', () => {
     expect(pairRow!.platform_a).toBe('twitter');
     expect(pairRow!.platform_b).toBe('twitter');
     expect(pairRow!.feature_value_text).toBe('year_suffix');
+  });
+
+  it('loads provenance in one batch per extractor and records only the sources for each pair', async () => {
+    const investigationId = `pair-provenance-${crypto.randomUUID()}`;
+    const db = testDb();
+    await createInvestigation(db, { id: investigationId });
+    const artifacts = new Map<string, { profile: string; timeline: string }>();
+    for (const [index, account] of ['alice', 'bob', 'carol'].entries()) {
+      await addSeedAccount(db, { investigationId, platform: 'twitter', account });
+      const meta = {
+        investigationId,
+        account,
+        toolVersion: '1.0.0',
+        mimeType: 'application/json',
+      };
+      const profile = await collectArtifact(env, new TextEncoder().encode(JSON.stringify({
+        ...SAMPLE_PROFILE,
+        username: account,
+      })), { ...meta, source: `https://twitter.com/${account}/profile`, tool: 'twitter-scraper' });
+      const timeline = await collectArtifact(env, new TextEncoder().encode(JSON.stringify([{
+        id: `post-${account}`,
+        createdAt: new Date(Date.UTC(2026, 0, 1, 12, index)).toISOString(),
+        inReplyToId: 'shared-post',
+        inReplyToUsername: 'news_outlet',
+        text: 'Fixture reply',
+      }])), { ...meta, source: `https://twitter.com/${account}/timeline`, tool: 'apify-twitter-timeline' });
+      artifacts.set(account, { profile: profile.hash, timeline: timeline.hash });
+    }
+    const runnerEnv = { DB: db, ARCHIVE: env.ARCHIVE };
+    await runAccountExtractors(runnerEnv, {
+      investigationId,
+      extractors: [new TwitterAccountMetadataExtractor()],
+    });
+    await runEventExtractors(runnerEnv, {
+      investigationId,
+      extractors: [new TwitterEngagementEventExtractor()],
+    });
+
+    const prepare = vi.spyOn(db, 'prepare');
+    try {
+      const [accountRun] = await runPairExtractors(runnerEnv, {
+        investigationId,
+        extractors: [new HandleReuseExtractor()],
+      });
+      const [eventRun] = await runEngagementPairExtractors(runnerEnv, {
+        investigationId,
+        extractors: [new CoEngagementTimingExtractor()],
+      });
+      expect(accountRun.pairCount).toBe(3);
+      expect(eventRun.pairCount).toBe(3);
+      expect(prepare.mock.calls.filter(([sql]) => sql.includes('FROM account_feature_provenance'))).toHaveLength(1);
+      expect(prepare.mock.calls.filter(([sql]) => sql.includes('FROM event_feature_provenance'))).toHaveLength(1);
+    } finally {
+      prepare.mockRestore();
+    }
+
+    const { results } = await db.prepare(
+      `SELECT f.feature_name, f.account_a, f.account_b, p.artifact_hash, p.manifest_entry_hash
+       FROM pair_features f
+       JOIN pair_feature_provenance p ON f.id = p.pair_feature_id
+       WHERE f.investigation_id = ?
+         AND f.feature_name IN ('handle_match_variant', 'co_engagement_delta_min_ms')`
+    ).bind(investigationId).all<{
+      feature_name: string;
+      account_a: string;
+      account_b: string;
+      artifact_hash: string;
+      manifest_entry_hash: string;
+    }>();
+    expect(results).toHaveLength(12);
+    for (const [a, b] of [['alice', 'bob'], ['alice', 'carol'], ['bob', 'carol']]) {
+      const pair = results?.filter(row => row.account_a === a && row.account_b === b);
+      expect(pair).toEqual(expect.arrayContaining(
+        [a, b].flatMap(account => {
+          const { profile, timeline } = artifacts.get(account)!;
+          return [
+            expect.objectContaining({
+              feature_name: 'handle_match_variant',
+              artifact_hash: profile,
+              manifest_entry_hash: profile,
+            }),
+            expect.objectContaining({
+              feature_name: 'co_engagement_delta_min_ms',
+              artifact_hash: timeline,
+              manifest_entry_hash: timeline,
+            }),
+          ];
+        })
+      ));
+    }
   });
 
   it('writes platform columns for cross-platform pairs', async () => {
