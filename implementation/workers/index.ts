@@ -708,9 +708,9 @@ async function handleInternalManifestAppend(ctx: RouteContext): Promise<Response
     }
     try {
       await manifest.writeLine(body.line);
-    } catch (err) {
-      const message = err instanceof Error ? err.message : 'bad manifest line';
-      return jsonResponse({ error: message, code: 'bad_manifest_line' }, 400);
+    } catch {
+      // Paper §5.4.3: keep manifest write failures at the archive boundary.
+      return jsonResponse({ error: 'Could not write manifest line', code: 'bad_manifest_line' }, 400);
     }
     return new Response(null, { status: 204 });
   }

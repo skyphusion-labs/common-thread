@@ -344,6 +344,32 @@ describe('sealed investigation refuses every guarded mutation end-to-end', () =>
     expect(await planted?.text()).toBe('{"hash":"planted"}\n');
   });
 
+  it('returns a fixed error when the archive rejects a prepared manifest line', async () => {
+    const id = uid('manifest-write-error');
+    await createInvestigation(testDb(), { id, status: 'active' });
+    const archive = {
+      get: async () => {
+        throw new Error('Synthetic storage error with internal detail');
+      },
+    } as unknown as R2Bucket;
+    const res = await worker.fetch(
+      new Request(`http://localhost/internal/manifest/${id}/append`, {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer test-ingest-secret',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ line: '{"hash":"test"}\n' }),
+      }),
+      { ...env, ARCHIVE: archive, INGEST_SECRET: 'test-ingest-secret' }
+    );
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({
+      error: 'Could not write manifest line',
+      code: 'bad_manifest_line',
+    });
+  });
+
   it('POST /internal/manifest/:id/append rejects an oversized entry', async () => {
     const id = uid('seal-manifest-cap');
     await createInvestigation(testDb(), { id, status: 'active' });
