@@ -10,7 +10,7 @@
  * that is exactly the situation where the (stale) guard read admitted the
  * request, so the write layer must be the backstop.
  */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { env, testDb } from '../helpers/test-env';
 import worker from '../../implementation/workers/index';
 import { createInvestigation, addSeedAccount } from '../helpers/db';
@@ -344,30 +344,61 @@ describe('sealed investigation refuses every guarded mutation end-to-end', () =>
     expect(await planted?.text()).toBe('{"hash":"planted"}\n');
   });
 
-  it('returns a fixed error when the archive rejects a prepared manifest line', async () => {
+  it.each([
+    {
+      caseName: 'rejects a malformed line before storage',
+      line: '{"hash":"test"}',
+      status: 400,
+      error: 'Invalid manifest line',
+      code: 'bad_manifest_line',
+    },
+    {
+      caseName: 'reports a storage failure as a server error and logs only codes',
+      line: '{"hash":"test"}\n',
+      status: 500,
+      error: 'Could not write manifest line',
+      code: 'manifest_write_failed',
+    },
+  ])('$caseName', async ({ line, status, error, code }) => {
     const id = uid('manifest-write-error');
     await createInvestigation(testDb(), { id, status: 'active' });
-    const archive = {
-      get: async () => {
-        throw new Error('Synthetic storage error with internal detail');
-      },
-    } as unknown as R2Bucket;
-    const res = await worker.fetch(
-      new Request(`http://localhost/internal/manifest/${id}/append`, {
-        method: 'POST',
-        headers: {
-          Authorization: 'Bearer test-ingest-secret',
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({ line: '{"hash":"test"}\n' }),
-      }),
-      { ...env, ARCHIVE: archive, INGEST_SECRET: 'test-ingest-secret' }
-    );
-    expect(res.status).toBe(400);
-    expect(await res.json()).toEqual({
-      error: 'Could not write manifest line',
-      code: 'bad_manifest_line',
+    const get = vi.fn(async () => {
+      throw Object.assign(new Error('Synthetic storage error with internal detail'), {
+        code: 'ETIMEDOUT',
+      });
     });
+    const archive = { get } as unknown as R2Bucket;
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    try {
+      const res = await worker.fetch(
+        new Request(`http://localhost/internal/manifest/${id}/append`, {
+          method: 'POST',
+          headers: {
+            Authorization: 'Bearer test-ingest-secret',
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ line }),
+        }),
+        { ...env, ARCHIVE: archive, INGEST_SECRET: 'test-ingest-secret' }
+      );
+      expect(res.status).toBe(status);
+      expect(await res.json()).toEqual({ error, code });
+      if (status === 400) {
+        expect(get).not.toHaveBeenCalled();
+        expect(log).not.toHaveBeenCalled();
+      } else {
+        expect(get).toHaveBeenCalledOnce();
+        expect(log.mock.calls).toEqual([
+          [
+            'Prepared manifest append failed:',
+            JSON.stringify({ code: 'ETIMEDOUT', errno: null, sqlState: null }),
+          ],
+        ]);
+      }
+    } finally {
+      log.mockRestore();
+    }
   });
 
   it('POST /internal/manifest/:id/append rejects an oversized entry', async () => {
