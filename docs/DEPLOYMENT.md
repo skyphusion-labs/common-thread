@@ -259,8 +259,9 @@ DEFAULT_BACKEND_URL = "http://127.0.0.1:8787"
 **Tag-gated production deploy**
 
 - Pushing a SemVer tag `v[0-9]*` (e.g. `v0.3.0`) runs `deploy.yml` (Workers)
-  and image workflows (ingest / attribution / pdf + fleet roll). Bare merges to
-  `main` do not redeploy prod. Tag deploy fails closed if wrangler escrow lacks
+  and publishes ingest, attribution, and PDF images. Fleet rollout is paused
+  while the container host and dispatch handler are unavailable. Bare merges
+  to `main` do not redeploy prod. Tag deploy fails closed if wrangler escrow lacks
   `PUBLIC_BYOK_ONLY=1` (#248).
 
 **PDF 503**

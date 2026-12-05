@@ -2,9 +2,7 @@ name: attribution-image
 
 # Build the attribution executor container and push it to GHCR.
 #
-# After a green publish (version tag or manual dispatch), dispatches fleet-chezmoi `common-thread-containers-roll` to pin
-# the image on biafra and redeploy `common-thread-containers` (requires org secret
-# FLEET_DISPATCH_TOKEN).
+# Fleet roll dispatch is paused until a container host and handler are restored.
 #
 # Triggers:
 #   - push to main that touches attribution paths (or this workflow)
@@ -20,7 +18,6 @@ on:
       - 'package-lock.json'
       - 'tsconfig.json'
       - '.github/workflows/attribution-image.yml'
-      - '.github/scripts/dispatch-fleet-common-thread-containers-roll.sh'
     tags:
       - 'v*'
   workflow_dispatch: {}
@@ -107,26 +104,3 @@ jobs:
           platforms: linux/amd64
           cache-from: type=gha
           cache-to: type=gha,mode=max
-
-  dispatch-roll:
-    name: dispatch-roll (attribution)
-    needs: build
-    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          fetch-depth: 0
-      - name: Assert built commit is on main (no publish/roll of an unmerged commit)
-        run: |
-          set -euo pipefail
-          git fetch --no-tags origin main
-          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
-            echo "::error::commit $GITHUB_SHA is not on origin/main; refusing to publish/roll an unreviewed image"
-            exit 1
-          fi
-      - name: Dispatch common-thread-attribution roll to fleet-chezmoi
-        env:
-          FLEET_DISPATCH_TOKEN: ${{ secrets.FLEET_DISPATCH_TOKEN }}
-        run: bash .github/scripts/dispatch-fleet-common-thread-containers-roll.sh attribution skyphusion-labs/common-thread-attribution

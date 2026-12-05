@@ -1,5 +1,34 @@
 # Changelog
 
+## v0.6.0
+
+- Add explicit production launch modes for the API and web Workers. Maintenance
+  is the default and pauses new investigations. Both modes require BYOK for
+  public attribution.
+- Keep operator dispatches separate from production. Require a SemVer release
+  tag for production and keep driver details out of manifest write errors.
+- Reject uploads with a detected foreign platform on named Apify ingest routes.
+  Add Bluesky pipeline coverage and check that listed test files exist.
+- Encrypt archived artifacts for encrypted investigations. Keep older plaintext
+  artifacts readable.
+- Document PlanetScale MySQL via Hyperdrive and add private vulnerability
+  reporting instructions.
+- Limit attribution attempts (#324), apply the pair cap after resolving the
+  account filter (#325), and accept the documented Anthropic gateway host
+  (#337).
+- Update sharp (GHSA-rgj7-g3m4-5g8c, #312 and #341), zod
+  (GHSA-mrhx-c7xc-m3w5, #350), and ws (GHSA-37g9-w4hg-h9qr, #368).
+- Draft hosted terms and privacy disclosures (#319 and #320), then update the
+  policy docs to reflect the end of hosting (#349 and #352).
+- Use npm trusted publishing for the verifier (#334), add the Hyperdrive ingest
+  benchmark (#369), and add the contributor guide in `AGENTS.md` (#363).
+
+The hosted instance stays paused for this release. Issue #395 tracks the
+terms and privacy updates before public creation resumes.
+
+The `v0.6.0` tag deploys the Workers and publishes container images. Fleet
+container rollout remains paused until a host and dispatch handler are restored.
+
 ## v0.5.0
 
 MINOR (attribution-ready Apify ingest for five more platforms + audit fixes):
