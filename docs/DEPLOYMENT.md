@@ -276,6 +276,29 @@ This is also the default when the variable is unset. Use `active` after the
 release and privacy checks in #395 and fleet-chezmoi#2781. Any other value
 fails the deploy before either production Worker is deployed.
 
+Create the GitHub Actions environments `production-maintenance` and
+`production-active`. Allow only tags that match `v*` in both environments.
+Require reviewers for `production-active`. Prevent self-review and
+administrator bypass.
+
+Set these secrets in both production environments:
+
+- `CLOUDFLARE_API_TOKEN`
+- `CLOUDFLARE_ACCOUNT_ID`
+- `COMMON_THREAD_BACKEND_WRANGLER`
+- `COMMON_THREAD_WEB_WRANGLER`
+
+Set `COMMON_THREAD_ACTIVE_APPROVAL=1` only in `production-active`.
+The environment reviewers authorize active deploys. The marker makes the
+workflow fail if the environment has no marker. Remove the repository copies
+of the deploy secrets after setting the environment copies. Keep these
+secrets out of organization secrets that this repository can access.
+Use a release tag that includes the environment gate. Older tags use
+their original workflow and cannot deploy after the secret move.
+
+The workflow supplies the Cloudflare credentials only to the Wrangler deploy
+steps. Dependency installation and tests run without them.
+
 The release workflow sets `HOSTED_MAINTENANCE` to `1` or `0` on both Workers.
 In maintenance mode the UI disables Create and the API returns
 `503 hosted_maintenance` on direct creation requests. To pause again, set
@@ -359,9 +382,14 @@ common-thread-ops.skyphusion.org   OPS web (env.operator), behind CF Access (own
   with `PUBLIC_BYOK_ONLY` unset the BYOK gate is dormant and the backend
   resolves the keyless server path (`source: "environment"`,
   `implementation/reasoner/credentials.ts`, #111).
-- Deploy is **manual and gated**: run the `deploy` workflow via
-  `workflow_dispatch` with `deploy_operator = true` (a push to main NEVER
-  deploys the operator env). Backend deploys before web (service-binding order).
+- Dispatch the `deploy` workflow from `main` with `deploy_operator = true`.
+  Configure the `operator` environment to allow only the `main` branch.
+  Require reviewers and prevent self-review and administrator bypass.
+  Set `CLOUDFLARE_OPERATOR_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`,
+  `COMMON_THREAD_OPS_BACKEND_WRANGLER`, and
+  `COMMON_THREAD_OPS_WEB_WRANGLER` in that environment. Give the token
+  Editor access to the two operator Workers. Remove any repository copies
+  of the operator configuration secrets. The backend deploys before the web.
 - Cloudflare Access gates the operator host.
   The procedure for Access and operator secrets is not in this public repository.
   This public doc keeps the config shape and the gated `workflow_dispatch` path above.

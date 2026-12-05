@@ -29,6 +29,42 @@ async function archiveTweet(
 }
 
 describe('engagement event pipeline', () => {
+  it('keeps distinct same-second reposts without duplicating overlapping posts or reruns', async () => {
+    const investigationId = `same-second-engagement-${crypto.randomUUID()}`;
+    const db = testDb();
+    await createInvestigation(db, { id: investigationId });
+    const createdAt = '2026-01-05T10:00:00.000Z';
+    const reposts = ['1', '2'].map((number) => ({
+      id: `repost-${number}`,
+      createdAt,
+      text: 'Synthetic repost',
+      retweet: { id: `target-${number}`, author: { userName: 'bravo_synth' } },
+    }));
+    for (const repost of reposts) {
+      await archiveTweet(investigationId, 'alpha_synth', repost);
+    }
+    await archiveTweet(investigationId, 'alpha_synth', { ...reposts[0], text: 'Same repost in another export' });
+
+    const runnerEnv = { DB: db, ARCHIVE: env.ARCHIVE };
+    const options = { investigationId, extractors: [new TwitterEngagementEventExtractor()] };
+    const [first] = await runEventExtractors(runnerEnv, options);
+    expect(first.outputEventCount).toBe(2);
+
+    await Promise.all([
+      runEventExtractors(runnerEnv, options),
+      runEventExtractors(runnerEnv, options),
+    ]);
+
+    const { results } = await db.prepare(
+      `SELECT JSON_UNQUOTE(JSON_EXTRACT(e.event_data_json, '$.target_post_id')) AS target
+       FROM event_features e
+       JOIN event_feature_provenance p ON p.event_feature_id = e.id
+       WHERE e.investigation_id = ? AND e.event_type = 'repost' AND e.event_timestamp = ?
+       ORDER BY target`
+    ).bind(investigationId, createdAt).all<{ target: string }>();
+    expect(results).toEqual([{ target: 'target-1' }, { target: 'target-2' }]);
+  });
+
   it('writes event_features and pair_features for co-engagement and amplification', async () => {
     const investigationId = `engagement-${Date.now()}`;
     await createInvestigation(testDb(), { id: investigationId });

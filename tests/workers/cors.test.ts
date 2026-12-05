@@ -23,18 +23,20 @@ describe('CORS allowlist', () => {
     expect(assertBrowserOriginAllowed(req, env)).toBeNull();
   });
 
-  it('allows preflight from an allowlisted origin', () => {
+  it('allows PATCH with an authorization header and without cookies', () => {
     const req = new Request('http://localhost/investigations', {
       method: 'OPTIONS',
       headers: {
         Origin: 'https://app.example.com',
-        'Access-Control-Request-Method': 'POST',
+        'Access-Control-Request-Method': 'PATCH',
         'Access-Control-Request-Headers': 'Authorization',
       },
     });
     const res = corsPreflightResponse(req, env);
     expect(res?.status).toBe(204);
     expect(res?.headers.get('Access-Control-Allow-Origin')).toBe('https://app.example.com');
+    expect(res?.headers.get('Access-Control-Allow-Methods')).toContain('PATCH');
+    expect(res?.headers.has('Access-Control-Allow-Credentials')).toBe(false);
     expect(res?.headers.get('Access-Control-Allow-Headers')).toContain('Authorization');
     expect(res?.headers.get('Access-Control-Allow-Headers')).toContain('X-CF-AIG-Token');
   });

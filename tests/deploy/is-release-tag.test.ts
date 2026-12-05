@@ -76,8 +76,63 @@ describe('deploy.yml wiring', () => {
     expect(gates).toEqual([]);
   });
 
-  it('the three prod steps require a release ref and exclude operator dispatches', () => {
-    const gated = yml.split('\n').filter((l) => /^\s*if: steps\.ref\.outputs\.release == 'true' && inputs\.deploy_operator != true$/.test(l));
-    expect(gated).toHaveLength(3);
+  const [verify, production, operator] = yml
+    .split(/^  (?:verify|production|operator):$/m)
+    .slice(1);
+
+  it('applies the production ref and operator checks before deploy', () => {
+    const productionCheck = "if: steps.ref.outputs.release == 'true' && inputs.deploy_operator != true";
+    expect(verify.split('\n').filter((line) => line.trim() === productionCheck)).toHaveLength(2);
+    expect(production).toContain("if: needs.verify.outputs.release == 'true' && inputs.deploy_operator != true");
+    expect(production).toContain('Deploy backend (common-thread-prod)');
+    expect(production).toContain('Deploy web (common-thread-web-prod)');
+  });
+
+  it('keeps both operator deploy steps under the manual operator job', () => {
+    expect(operator).toContain(
+      "if: github.event_name == 'workflow_dispatch' && inputs.deploy_operator == true && github.ref == 'refs/heads/main'"
+    );
+    expect(operator).toContain('environment: operator');
+    expect(operator).not.toContain('secrets.CLOUDFLARE_API_TOKEN');
+    expect(operator).toContain('Deploy operator backend (common-thread-ops-backend)');
+    expect(operator).toContain('Deploy operator web (common-thread-ops-web)');
+  });
+
+  it('requires the active approval environment and its marker before deploying', () => {
+    expect(production).toContain(
+      "environment: ${{ needs.verify.outputs.maintenance == '0' && 'production-active' || 'production-maintenance' }}"
+    );
+    expect(production).toContain('ACTIVE_APPROVAL: ${{ secrets.COMMON_THREAD_ACTIVE_APPROVAL }}');
+    expect(production).toContain('if [ "$ACTIVE_APPROVAL" != "1" ]; then');
+    expect(production.indexOf('Require the active environment approval marker')).toBeLessThan(
+      production.indexOf('Deploy backend (common-thread-prod)')
+    );
+  });
+
+  it.each([
+    ['production', production, 'CLOUDFLARE_API_TOKEN'],
+    ['operator', operator, 'CLOUDFLARE_OPERATOR_API_TOKEN'],
+  ])('exposes %s credentials only in Wrangler deploy steps', (_name, job, secret) => {
+    const token = 'CLOUDFLARE_API_TOKEN:';
+    const account = 'CLOUDFLARE_ACCOUNT_ID:';
+    expect(verify).not.toContain(token);
+    expect(verify).not.toContain(account);
+    const steps = job.split(/^      - /m);
+    const credentialSteps = steps.filter((step) => step.includes(token) || step.includes(account));
+    expect(credentialSteps).toHaveLength(2);
+    for (const step of credentialSteps) {
+      expect(step).toContain(token + ' ${{ secrets.' + secret + ' }}');
+      expect(step).toContain(account);
+      expect(step).toContain('npx wrangler deploy --env');
+    }
+  });
+
+  it('pauses creation on both production Worker templates', () => {
+    for (const config of ['wrangler.toml.example', 'web/wrangler.toml.example']) {
+      const productionVars = readFileSync(config, 'utf8')
+        .split(/^\[env\.production\.vars\]$/m)[1]
+        .split(/^\[/m)[0];
+      expect(productionVars).toMatch(/^HOSTED_MAINTENANCE = "1"$/m);
+    }
   });
 });
