@@ -24,7 +24,11 @@ import { extractMastodonHandles } from './mastodon-parser';
 import { extractTikTokHandles } from './tiktok-parser';
 import { extractYouTubeHandles } from './youtube-parser';
 import { extractFacebookHandles } from './facebook-parser';
-import { dominantProvider as detectDominant, splitApifyPayload } from './platform-detect';
+import {
+  dominantProvider as detectDominant,
+  splitApifyPayload,
+  type DetectedPlatform,
+} from './platform-detect';
 import type { Env } from '../workers/index';
 export {
   TWITTER_ACCOUNT_EXTRACTORS,
@@ -78,6 +82,8 @@ export async function ingestApifyTwitter(
 ): Promise<ApifyIngestResult> {
   const encKey = options?.encKey ?? null;
   const accessToken = options?.accessToken;
+  const detected = detectDominant(splitApifyPayload(payload));
+  if (detected && detected !== 'twitter') throw new ApifyPlatformMismatchError('twitter');
   const parsedTweets = parseApifyTwitterItems(payload);
   const handles = extractAllHandlesFromApifyTwitter(payload);
   const now = new Date().toISOString();
@@ -200,6 +206,13 @@ export class EmptyApifyIngestError extends Error {
   }
 }
 
+export class ApifyPlatformMismatchError extends Error {
+  override name = 'ApifyPlatformMismatchError';
+  constructor(platform: DetectedPlatform) {
+    super(`This route accepts only ${platform} exports. Use /ingest/apify to auto-detect platforms.`);
+  }
+}
+
 export async function ingestApify(
   env: Env,
   investigationId: string,
@@ -306,7 +319,7 @@ async function ingestApifyExport(
   env: Env,
   investigationId: string,
   payload: unknown,
-  provider: 'instagram' | 'reddit' | 'bluesky' | 'mastodon' | 'tiktok' | 'youtube' | 'facebook' | 'mixed',
+  provider: Exclude<DetectedPlatform, 'twitter'> | 'mixed',
   options?: {
     encKey?: CryptoKey | null;
     accessToken?: string;
@@ -315,6 +328,13 @@ async function ingestApifyExport(
   const encKey = options?.encKey ?? null;
   const accessToken = options?.accessToken;
   const split = splitApifyPayload(payload);
+  const detected = detectDominant(split);
+  if (!detected) throw new EmptyApifyIngestError();
+  // Paper §5.3 and §5.4.3: validate the platform before archiving or assigning
+  // platform-specific collection metadata.
+  if (provider !== 'mixed' && detected !== provider) {
+    throw new ApifyPlatformMismatchError(provider);
+  }
   const handles = [
     ...extractAllHandlesFromApifyTwitter(split.twitter),
     ...extractInstagramHandles(split.instagram),
@@ -426,7 +446,8 @@ async function ingestApifyExport(
     archive: env.ARCHIVE,
     manifestCoordinator: env.MANIFEST_COORDINATOR,
   };
-  const skipComplete = provider === 'mixed';
+  const { unknown: _unknown, ...platformItems } = split;
+  const skipComplete = Object.values(platformItems).filter((items) => items.length > 0).length > 1;
   const results: ApifyIngestResult[] = [];
 
   if (split.twitter.length > 0) {

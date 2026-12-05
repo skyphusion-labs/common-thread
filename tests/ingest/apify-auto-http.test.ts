@@ -12,6 +12,37 @@ function uid(prefix: string): string {
   return `${prefix}-${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
 }
 
+describe('named Apify ingest routes', { timeout: 40_000 }, () => {
+  it.each([
+    ['apify-instagram', false],
+    ['apify-instagram', true],
+    ['apify-twitter', false],
+  ])('rejects a foreign item on %s (mixed: %s) before creating a job', async (route, mixed) => {
+    const db = testDb();
+    const created = await createInvestigation(db, { id: uid('apify-platform-mismatch') });
+    const bluesky = (await import('../fixtures/bluesky-posts.json')).default;
+    const instagram = (await import('../fixtures/instagram-posts.json')).default;
+    const res = await worker.fetch(
+      new Request(`http://localhost/investigations/${created.id}/ingest/${route}`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${created.accessToken}`,
+        },
+        body: JSON.stringify(mixed ? [...instagram, ...bluesky] : bluesky),
+      }),
+      env
+    );
+    expect(res.status).toBe(400);
+    expect(await res.json()).toMatchObject({ error: 'unsupported_export' });
+
+    const job = await db.prepare('SELECT job_id FROM ingest_jobs WHERE investigation_id = ?')
+      .bind(created.id)
+      .first();
+    expect(job).toBeNull();
+  });
+});
+
 describe('POST /ingest/apify', { timeout: 40_000 }, () => {
   it('ingests a YouTube Apify fixture and emits stylometric_youtube features', async () => {
     const created = await createInvestigation(testDb(), { id: uid('apify-auto-yt') });

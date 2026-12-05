@@ -77,6 +77,7 @@ import { manifestStoreFor } from '../ingest/manifest-env';
 import {
   EncryptedIngestKeyRequiredError,
   EmptyApifyIngestError,
+  ApifyPlatformMismatchError,
   ingestApify,
   ingestApifyInstagram,
   ingestApifyReddit,
@@ -1514,7 +1515,7 @@ function mapIngestError(err: unknown): Response {
       400
     );
   }
-  if (err instanceof EmptyApifyIngestError) {
+  if (err instanceof EmptyApifyIngestError || err instanceof ApifyPlatformMismatchError) {
     return jsonResponse({ error: 'unsupported_export', message: err.message }, 400);
   }
   throw err;
