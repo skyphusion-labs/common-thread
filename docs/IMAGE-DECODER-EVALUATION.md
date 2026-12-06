@@ -83,7 +83,7 @@ RUSTFLAGS="-C link-arg=--max-memory=50331648" \
   cargo build --locked --release --target wasm32-unknown-unknown
 python3 make-fixtures.py
 node run.mjs
-../../node_modules/.bin/wrangler dev --local --ip 127.0.0.1 --port 38227
+../../node_modules/.bin/wrangler dev --config wrangler.probe.toml --local --ip 127.0.0.1 --port 38227
 ```
 
 In a second terminal, run the same fixtures against the local Worker.
