@@ -14,8 +14,9 @@ optional container because it uses wkhtmltopdf and Ghostscript.
 | Attribution with caller model credentials | Keep the request-scoped path. A later attempt requires the caller to supply credentials again. |
 | Encrypted ingest or attribution | Keep the current request or transient executor handoff. Encrypted investigations are the normal create path. Eligible unencrypted jobs cover only legacy plaintext investigations. |
 
-Keep the investigation access token, the derived key, and the sealed executor
-handoff out of Workflow parameters, events, outputs, and logs. A sealed handoff
+For the legacy-only prototype, keep the investigation access token, the
+derived key, and the sealed executor handoff out of Workflow parameters,
+events, outputs, and logs. A sealed handoff
 is still key material because it can be opened with the executor's secret. A
 Workflow can run again after the request ends. It cannot recover an investigation
 key under the current [privacy commitment](PRIVACY-COMMITMENT.md) and
