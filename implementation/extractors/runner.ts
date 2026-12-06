@@ -39,6 +39,9 @@ export interface RunAccountExtractorsOptions {
   /** Extractors to run, in order. */
   extractors: AccountFeatureExtractor[];
 
+  /** Optional collection diagnostics keyed by the extractor that records them. */
+  configurationByExtractor?: ReadonlyMap<string, Record<string, unknown>>;
+
   /**
    * §6.1.2: when true, supersede prior-version rows for the same logical feature
    * before writing. Default false (prior versions remain).
@@ -110,18 +113,20 @@ export async function runAccountExtractors(
     const startedAt = new Date().toISOString();
     const startMs = Date.now();
 
+    const runConfiguration = options.configurationByExtractor?.get(extractor.name);
     const runResult = await env.DB.prepare(
       `INSERT INTO extractor_runs (
          investigation_id, extractor_name, extractor_version,
-         manifest_hash_at_run, started_at, status
-       ) VALUES (?, ?, ?, ?, ?, 'running')`
+         manifest_hash_at_run, started_at, status, configuration_json
+       ) VALUES (?, ?, ?, ?, ?, 'running', ?)`
     )
       .bind(
         options.investigationId,
         extractor.name,
         extractor.version,
         manifestHash,
-        startedAt
+        startedAt,
+        runConfiguration ? JSON.stringify(runConfiguration) : null
       )
       .run();
 
@@ -190,7 +195,7 @@ export async function runAccountExtractors(
       const completedAt = new Date().toISOString();
       const configurationJson =
         unknownPlatformCount > 0
-          ? JSON.stringify({ unknown_platform_artifact_count: unknownPlatformCount })
+          ? JSON.stringify({ ...runConfiguration, unknown_platform_artifact_count: unknownPlatformCount })
           : null;
       // A miss on a filter-passing entry means an artifact the manifest
       // lists as present is not in the archive (#108). Surface it loudly:

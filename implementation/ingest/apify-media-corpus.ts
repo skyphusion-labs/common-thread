@@ -73,6 +73,19 @@ export interface EnrichedImageCorporaResult {
   corpora: AccountPostedImageCorpus[];
   exifCorpora: AccountExifCorpus[];
   colorPaletteCorpora: AccountColorPaletteCorpus[];
+  imageDecodeCoverage: ImageDecodeCoverage;
+}
+
+interface ImageDecodeCoverage {
+  fetch_attempts: number;
+  skipped_by_cap: number;
+  downloaded: number;
+  decoder_unavailable: number;
+  decode_failed: number;
+  dhash_null_rate: number | null;
+  phash_null_rate: number | null;
+  posted_downloaded: number;
+  posted_palette_null_rate: number | null;
 }
 
 /**
@@ -84,6 +97,15 @@ export async function enrichPostedImageCorpora(
 ): Promise<EnrichedImageCorporaResult> {
   const out: AccountPostedImageCorpus[] = [];
   const exifCorpora: AccountExifCorpus[] = [];
+  let fetchAttempts = 0;
+  let skippedByCap = 0;
+  let downloaded = 0;
+  let decoderUnavailable = 0;
+  let decodeFailed = 0;
+  let dhashMissing = 0;
+  let phashMissing = 0;
+  let postedDownloaded = 0;
+  let postedPaletteMissing = 0;
   const paletteState = new Map<
     string,
     { hist: Map<number, number>; imageCount: number; imageType: 'posted' | 'profile' | 'banner' }
@@ -96,12 +118,26 @@ export async function enrichPostedImageCorpora(
     const resolvedType = corpus.imageType ?? 'posted';
 
     for (const entry of hashes) {
-      if (fetches >= MAX_DHASH_FETCHES_PER_ACCOUNT) break;
       if (entry.dhash && entry.sha256 && entry.phash) continue;
+      if (fetches >= MAX_DHASH_FETCHES_PER_ACCOUNT) {
+        skippedByCap++;
+        continue;
+      }
 
       fetches++;
+      fetchAttempts++;
       const features = await fetchUrlImageFeatures(entry.url);
       if (!features) continue;
+
+      downloaded++;
+      if (features.decodeStatus === 'unavailable') decoderUnavailable++;
+      if (features.decodeStatus === 'failed') decodeFailed++;
+      if (!features.dhash) dhashMissing++;
+      if (!features.phash) phashMissing++;
+      if (resolvedType === 'posted') {
+        postedDownloaded++;
+        if (!features.paletteHist?.size) postedPaletteMissing++;
+      }
 
       if (features.dhash) entry.dhash = features.dhash;
       if (features.phash) entry.phash = features.phash;
@@ -147,7 +183,22 @@ export async function enrichPostedImageCorpora(
     );
   }
 
-  return { corpora: out, exifCorpora, colorPaletteCorpora };
+  return {
+    corpora: out,
+    exifCorpora,
+    colorPaletteCorpora,
+    imageDecodeCoverage: {
+      fetch_attempts: fetchAttempts,
+      skipped_by_cap: skippedByCap,
+      downloaded,
+      decoder_unavailable: decoderUnavailable,
+      decode_failed: decodeFailed,
+      dhash_null_rate: downloaded ? dhashMissing / downloaded : null,
+      phash_null_rate: downloaded ? phashMissing / downloaded : null,
+      posted_downloaded: postedDownloaded,
+      posted_palette_null_rate: postedDownloaded ? postedPaletteMissing / postedDownloaded : null,
+    },
+  };
 }
 
 /** @deprecated Use enrichPostedImageCorpora */
