@@ -33,6 +33,7 @@ async function readApifyJson(
   }
   if (!response.ok) throw new InspectionError(`Apify API returned HTTP ${response.status}.`);
 
+  // Reuse the ingest byte limit for the upstream response stream.
   const body = await readRequestBytes(response);
   if (body instanceof Response) throw new InspectionError('Apify response exceeded the byte limit.');
   try {
