@@ -360,7 +360,8 @@ Soft-delete active seeds for a platform + account (sets `removed_at`,
 
 Requires capability token.
 
-Query extracted features from MySQL.
+Query current extracted features from MySQL. Evidence packets can still
+include older features cited by attribution runs.
 
 | Query | Description |
 |-------|-------------|
@@ -416,6 +417,14 @@ inline otherwise).
 ### `POST /investigations/:id/ingest/apify-twitter`
 
 Requires capability token. Requires `status: active`.
+
+Default Twitter ingest in Workers and Node can download image bytes and
+compute SHA-256. It does not decode images for dHash, pHash, or palettes.
+The `posted_image_corpus` run records collection coverage in
+`extractor_runs.configuration_json.image_decode`. The `skipped_by_cap` count
+covers images that still need enrichment after the download limit is reached.
+The hash null rates use downloaded images as the denominator. The palette null rate uses downloaded
+posted images. A rate is `null` when its denominator is zero.
 
 Upload an Apify Twitter export. Always archives raw JSON and runs the full
 extractor pipeline (container when `VPC_INGEST`, `INGEST_WORKER_URL`, and

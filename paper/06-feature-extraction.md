@@ -227,15 +227,15 @@ Mastodon ingest resolves through `mastodon.social`, or through an acct hint, an 
 
 LinkedIn, Telegram, and Discord stay `400 unsupported_export`.
 
-The table below is the availability record. Its cell text is unchanged from v1.0.
+The table below records signal availability.
 
 | Signal | Paper | v1 default ingest | Notes |
 |--------|-------|-------------------|-------|
-| §4.1, §4.2.1, §4.2.3-§4.2.5, §4.3, §4.5.1-§4.5.3, §4.6, §4.7 (partial) | Active | Timeline and profile artifacts drive account and pair features. Visual overlap uses both dHash and pHash (§6.2.5). |
+| §4.1, §4.2.1, §4.2.3-§4.2.5, §4.3, §4.6, §4.7 (partial) | Active | Timeline and profile artifacts drive account and pair features. |
 | §4.4.1-§4.4.2 | Active when follower/following lists are in the ingest payload | Skipped when network lists are absent. |
 | §4.4.3-§4.4.4 | Active when ≥2 accounts ingested | Engagement events are derived from reply, repost, and quote posts in per-account timeline artifacts. Likes and other non-authored engagements are not collected in v1. §4.4.4 emits control-account baseline mean/stdev and fraction z-scores when `is_control` seeds exist and baseline stdev > 0. |
 | §4.2.2 response latency | **Configured** | Extractors run when the practitioner populates `triggering_events` via `PATCH /investigations/:id/metadata` or the web UI. Default investigations without triggering events produce no response-latency rows. |
-| §4.5.6 color palette | **Active** | Default Twitter ingest builds `application/x-color-palette-corpus` artifacts when posted images decode; account and pair extractors run on the corpus. |
+| §4.5.6 color palette | **Collection gap** | The account and pair extractors accept a precomputed palette corpus. Default Twitter ingest lacks an image decoder in Workers and Node. |
 | §4.6.3 posted URLs | Active | Emitted as `content_artifacts` account features; pair overlap under `cross_platform`. |
 | §4.5.4 image source_class | Active when labeled | Practitioner sets `platformMetadata.source_class`; account + pair visual features. |
 | §6.2.3 sentence / punctuation / capitalization JSD | **Active** | Account extractors emit `sentence_length_distribution`, `punctuation_distribution`, and `capitalization_distribution`; pair extractors emit `jsd_sentence_length`, `jsd_punctuation`, and `jsd_capitalization` when both sides have the distributions. |
@@ -243,7 +243,7 @@ The table below is the availability record. Its cell text is unchanged from v1.0
 | §4.3.4 code-switching / register | **Active** | Twitter timeline ingest runs `code_switching_twitter` (rule-based register + script/stopword code-switch classifiers). Pair features: `jsd_register`, switch-rate abs diffs, optional `jsd_code_switch_pattern`. |
 | §4.3.5 typo / error patterns | **Active** | Twitter timeline ingest runs `typo_error_twitter` (rule-based hard-error taxonomy + confusion-form fingerprints). Pair: `typo_error_rate_abs_diff`, optional `jsd_typo_error` / `jsd_confusion_form`. FP modes: shared autocorrect / L1 transfer (paper §4.3.5). |
 | §4.3.2-3 background TF-IDF / novelty n-grams | **Active when configured** | Upload `application/x-background-corpus` on a control seed (`docs/BACKGROUND-CORPUS.md`). Seeds emit `account_term_tf` / `account_ngram_tf`; pair extractor emits background-weighted term and novelty n-gram overlap. Dormant without a background artifact. |
-| §6.2.5 dual hash families | Active | Collection emits dHash and pHash; profile/banner/posted pair extractors compare both families. |
+| §4.5.1-§4.5.3 perceptual overlap and §6.2.5 dual hash families | **Collection gap** | Default Twitter ingest lacks an image decoder in Workers and Node. Extractors can compare precomputed dHash and pHash. |
 | §6.2.6 rarity-weighted bio/URL overlap | Active | Bio-link, bio-text, and posted-URL pair extractors emit rarity-weighted Jaccard from investigation corpus DF. |
 | §4.5.5 AI-generated face detection | **Deferred** | No Workers-hosted detector in v1; practitioners may set `source_class` at collection (#148). See issue #147. |
 | §4.1.6 stated location geocoding | **Active** | Offline bundled city table (`docs/GEOCODING.md`); account `location_lat` / `location_lon` when matched; pair `location_geo_distance_km` and `location_geo_near_match` when both accounts geocode. |
