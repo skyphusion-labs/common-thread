@@ -1,0 +1,54 @@
+# Workflows for background jobs
+
+This design proposal addresses #379. It keeps the API Worker, MySQL through
+Hyperdrive, R2, and the manifest coordinator. It evaluates Cloudflare Workflows
+for background ingest and attribution. PDF rendering remains a separate,
+optional container because it uses wkhtmltopdf and Ghostscript.
+
+## Which work can run in a Workflow
+
+| Work | Proposed route |
+|------|----------------|
+| Unencrypted ingest | A Workflow can read the existing archived upload by reference. Start with synthetic data in a separate environment. |
+| Unencrypted attribution with server credentials | A Workflow can load credentials from Worker secrets at execution time. Keep credentials out of inputs, outputs, and errors. |
+| Attribution with caller model credentials | Keep the request-scoped path. A later attempt requires the caller to supply credentials again. |
+| Encrypted ingest or attribution | Keep the current request or transient executor handoff. Encrypted investigations are the normal create path. Eligible unencrypted jobs cover only legacy plaintext investigations. |
+
+Keep the investigation access token, the derived key, and the sealed executor
+handoff out of Workflow parameters, events, outputs, and logs. A sealed handoff
+is still key material because it can be opened with the executor's secret. A
+Workflow can run again after the request ends. It cannot recover an investigation
+key under the current [privacy commitment](PRIVACY-COMMITMENT.md) and
+[encryption design](ENCRYPTION-AT-REST.md). Waiting for an event provides no
+exception. The event payload is stored and can be retrieved through the
+[step-output API](https://developers.cloudflare.com/api/resources/workflows/subresources/instances/methods/step/).
+
+Restrict instance inputs and outputs to job IDs, artifact references, and small
+progress counters. Use MySQL for job state and provenance, and R2 for artifacts.
+Cloudflare limits event payloads and ordinary step results to 1 MiB. Completed
+state also has a retention period. [Workflow limits](https://developers.cloudflare.com/workflows/reference/limits/)
+
+## Retry and rollout
+
+- Keep the current job ID as the Workflow instance ID. On a duplicate create,
+  inspect the existing instance. Enforce idempotency in MySQL even after the
+  instance retention window ends. [Workflow rules](https://developers.cloudflare.com/workflows/build/rules-of-workflows/)
+- Bound the number of distinct accounts before creating seeds or computing
+  pairs. Chunk account and pair work using the database measurements from #378.
+- Record progress with the investigation, job, stage, and input identity.
+  Persist each completed batch in the same transaction as its progress marker.
+  Check the seal at each write boundary. Use the same coordination as #376
+  for manifest writes. Verify a retry preserves citations and provenance.
+- Reconcile stalled jobs with #373 before moving job ownership to Workflows.
+  Attribution can retry a batch after it commits without paying for that batch
+  again. If a model call succeeds and the result cannot be committed, a retry
+  can repeat that call. Report that behavior in the job telemetry.
+- Prove the design using synthetic legacy data. Stop an instance between
+  batches, resume it, and compare the final manifest, features, and job state
+  with a single successful run. Check that the input, step outputs, and logs
+  carry no keys or model credentials.
+
+The proposal keeps the Worker as the entry point and leaves the whole-app
+container migration from #356 outside its scope. Keep the existing job paths
+for encrypted investigations and caller credentials until a later review
+establishes an execution path consistent with the privacy commitment.
