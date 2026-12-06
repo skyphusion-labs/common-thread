@@ -19,6 +19,7 @@
   provenance reads (#419, #421).
 - Require environment approval for active hosted deployments and isolate operator
   deployment credentials (#401).
+- Return a general error message when PDF rendering fails.
 
 Apply migration 0016 to existing MySQL databases before deploying the updated
 API Worker or starting updated ingest and attribution containers. Set
