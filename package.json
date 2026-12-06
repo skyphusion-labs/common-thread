@@ -31,7 +31,7 @@
     "deploy:all:dev": "npm run deploy:backend:dev && npm run deploy:web:dev",
     "deploy:all:prod": "npm run deploy:backend:prod && npm run deploy:web:prod",
     "dev:web": "wrangler dev --config web/wrangler.toml",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit && tsc --project tsconfig.containers.json",
     "test": "vitest run",
     "test:coverage": "vitest run --coverage",
     "db:migrate": "node scripts/apply-mysql-schema.mjs && node scripts/apply-mysql-migrations.mjs",
@@ -51,6 +51,7 @@
   "devDependencies": {
     "@cloudflare/vitest-plugin": "^1.10.0",
     "@cloudflare/workers-types": "^5.20261128.1",
+    "@types/node": "25.9.3",
     "@vitest/coverage-istanbul": "^5.1.2",
     "tsx": "^4.23.15",
     "typescript": "^7.0.2",
