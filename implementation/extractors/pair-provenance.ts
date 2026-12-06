@@ -13,6 +13,7 @@ const PROVENANCE_SOURCE = {
 } as const;
 
 const BATCH_SIZE = 1_000;
+const WRITE_BATCH_SIZE = 64;
 
 /** Read each feature's provenance once per extractor run (paper §6.3). */
 export async function loadFeatureProvenance(
@@ -56,4 +57,24 @@ export function collectPairProvenance(
     }
   }
   return [...unique.values()];
+}
+
+/** Write provenance inside the pair feature transaction (paper §6.3). */
+export async function insertPairProvenance(
+  transaction: Pick<DatabaseClient, 'prepare'>,
+  pairFeatureId: number,
+  artifacts: ArtifactProvenance[]
+): Promise<void> {
+  for (let offset = 0; offset < artifacts.length; offset += WRITE_BATCH_SIZE) {
+    const batch = artifacts.slice(offset, offset + WRITE_BATCH_SIZE);
+    const placeholders = batch.map(() => '(?, ?, ?)').join(', ');
+    const values = batch.flatMap(({ artifact_hash, manifest_entry_hash }) => [
+      pairFeatureId, artifact_hash, manifest_entry_hash,
+    ]);
+    await transaction.prepare(
+      `INSERT IGNORE INTO pair_feature_provenance (
+         pair_feature_id, artifact_hash, manifest_entry_hash
+       ) VALUES ${placeholders}`
+    ).bind(...values).run();
+  }
 }
