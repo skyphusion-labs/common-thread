@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
+import { makeFixtures } from './fixtures.mjs';
 import { probe, verifyLimit } from './probe.mjs';
 
 const server = process.argv[2];
@@ -26,6 +27,7 @@ async function readProbe(body) {
 const limit = server ? await readProbe() : verifyLimit(module);
 assert.equal(limit.maxBytes, 48 * 1024 * 1024);
 
+const fixtures = makeFixtures();
 const cases = {
   'tiny.png': 256,
   'tiny.jpg': 256,
@@ -33,6 +35,7 @@ const cases = {
   'near.png': 16_000_000,
   'near.jpg': 16_000_000,
   'near-progressive.jpg': 16_000_000,
+  'grayscale.png': 0,
   'bad-png': 0,
   'bad-jpeg': 0,
   'over.png': 0,
@@ -40,7 +43,7 @@ const cases = {
 };
 
 async function check(file, decodedBytes) {
-  const bytes = await readFile(new URL(`fixtures/${file}`, import.meta.url));
+  const bytes = fixtures[file];
   const result = server ? await readProbe(bytes) : probe(module, bytes);
   assert.equal(result.length, decodedBytes);
   assert.equal(result.trap, false);

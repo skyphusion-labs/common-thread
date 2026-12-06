@@ -49,7 +49,9 @@ WebAssembly instance limits linear memory to 48 MiB. The probe checks
 encoded size before allocating the input buffer. It checks width, height,
 and pixel count before decoding pixels. The config also limits PNG
 inflation and progressive JPEG scans. The probe accepts only images that
-the codec emits as 8-bit RGBA.
+the codec emits as 8-bit RGBA. The grayscale PNG fixture is rejected.
+If a production decoder declines an unsupported color format, the ingest
+path must record the missing decode and preserve SHA-256.
 
 Both Node 26 and local workerd produced matching RGBA samples on the
 small synthetic PNG, baseline JPEG, and progressive JPEG. Both rejected
@@ -58,9 +60,9 @@ headers. Both refused to grow linear memory beyond 48 MiB.
 
 | 4,000,000-pixel fixture | Wasm linear memory after decode | Local elapsed time observed |
 | --- | ---: | ---: |
-| PNG | 27.9 MiB | 24 to 57 ms |
-| Baseline JPEG | 16.5 MiB | 15 to 21 ms |
-| Progressive JPEG | 39.5 MiB | 56 to 85 ms |
+| PNG | 27.9 MiB | 24 to 75 ms |
+| Baseline JPEG | 16.5 MiB | 15 to 32 ms |
+| Progressive JPEG | 39.5 MiB | 56 to 109 ms |
 
 These single-machine measurements include WebAssembly instance creation.
 They omit feature hashing, body buffering, and production CPU accounting.
@@ -72,16 +74,15 @@ path preserves SHA-256 and coverage.
 
 ### Run the probe
 
-From the repository root, run the optional build with Rust 1.92, Python 3,
-and ImageMagick available. Use the repository's Node dependencies and
-Wrangler for the Worker run.
+Run the optional build with Rust 1.92, Node 26, and ImageMagick.
+The runner generates synthetic images in memory. Use the repository's
+Wrangler dependency for the Worker run. The probe uses the compatibility
+date from the backend Worker template.
 
 ```bash
 cd bench/image-decoder
 rustup target add wasm32-unknown-unknown
-RUSTFLAGS="-C link-arg=--max-memory=50331648" \
-  cargo build --locked --release --target wasm32-unknown-unknown
-python3 make-fixtures.py
+cargo build --locked --release --target wasm32-unknown-unknown
 node run.mjs
 ../../node_modules/.bin/wrangler dev --config wrangler.probe.toml --local --ip 127.0.0.1 --port 38227
 ```
