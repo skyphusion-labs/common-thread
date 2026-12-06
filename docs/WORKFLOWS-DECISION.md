@@ -37,8 +37,11 @@ state also has a retention period. [Workflow limits](https://developers.cloudfla
   pairs. Chunk account and pair work using the database measurements from #378.
 - Record progress with the investigation, job, stage, and input identity.
   Persist each completed batch in the same transaction as its progress marker.
-  Check the seal at each write boundary. Use the same coordination as #376
-  for manifest writes. Verify a retry preserves citations and provenance.
+  Check the seal at each write boundary. Then read the progress row by its
+  primary key with `SELECT ... FOR UPDATE` in the same transaction.
+  This read sees current committed progress even if an earlier read created a
+  snapshot. Use the same coordination as #376 for manifest writes. Verify a
+  retry preserves citations and provenance.
 - Reconcile stalled jobs with #373 before moving job ownership to Workflows.
   Attribution can retry a batch after it commits without paying for that batch
   again. If a model call succeeds and the result cannot be committed, a retry
@@ -72,7 +75,9 @@ The MySQL proof runs in the Node database test project. It writes synthetic
 batch rows and a progress marker in one transaction. An interruption before
 the marker rolls back both. A duplicate with the same input keeps the
 original result. Reuse of a batch ID with different input fails. The proof
-also checks the investigation seal before publishing a batch.
+also checks the investigation seal before publishing a batch. In this proof,
+the investigation lock serializes retries before their first plain read.
+Use the locking progress read above in the product writer.
 
 The local Workflow proof still uses R2 for its checkpoint. The MySQL test
 exercises the transaction independently. A product prototype still needs
