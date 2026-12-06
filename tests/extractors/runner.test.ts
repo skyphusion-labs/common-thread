@@ -5,7 +5,7 @@
  * bindings, and asserts feature rows land in the schema with provenance.
  */
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { env } from '../helpers/test-env';
 import { collectArtifact } from '../../implementation/archive/example';
 import { TwitterAccountMetadataExtractor } from '../../implementation/extractors/account-metadata/twitter';
@@ -86,6 +86,61 @@ describe('runAccountExtractors', () => {
     );
     expect(byName.username).toBe('alice');
     expect(byName.display_name).toBe('Alice Example');
+  });
+
+  it('keeps the prior feature and provenance visible when a replacement fails', async () => {
+    const investigationId = `extractor-rollback-${crypto.randomUUID()}`;
+    const db = testDb();
+    await createInvestigation(db, { id: investigationId });
+    await collectArtifact(env, new TextEncoder().encode(JSON.stringify(SAMPLE_PROFILE)), {
+      source: 'https://twitter.com/alice',
+      investigationId,
+      account: 'alice',
+      tool: 'twitter-scraper',
+      toolVersion: '1.0.0',
+      mimeType: 'application/json',
+    });
+
+    const options = { investigationId, extractors: [new TwitterAccountMetadataExtractor()] };
+    const runnerEnv = { DB: db, ARCHIVE: env.ARCHIVE };
+    const readFeatures = () => db.prepare(
+      `SELECT f.id, f.feature_name, f.feature_value_text, p.artifact_hash
+       FROM account_features f
+       JOIN account_feature_provenance p ON p.account_feature_id = f.id
+       WHERE f.investigation_id = ?
+       ORDER BY f.id`
+    ).bind(investigationId).all();
+
+    await runAccountExtractors(runnerEnv, options);
+    const before = (await readFeatures()).results;
+    expect(before?.length).toBeGreaterThan(0);
+
+    const transact = db.withTransaction.bind(db);
+    const spy = vi.spyOn(db, 'withTransaction').mockImplementation((write) =>
+      transact((transaction) => write({
+        prepare(sql) {
+          const statement = transaction.prepare(sql);
+          if (sql.includes('INSERT INTO account_feature_provenance')) {
+            vi.spyOn(statement, 'run').mockImplementation(async () => {
+              expect((await readFeatures()).results).toEqual(before);
+              throw new Error('fixture provenance write failed');
+            });
+          }
+          return statement;
+        },
+      }))
+    );
+    try {
+      await expect(runAccountExtractors(runnerEnv, options)).rejects.toThrow('fixture provenance write failed');
+    } finally {
+      spy.mockRestore();
+    }
+
+    expect((await readFeatures()).results).toEqual(before);
+    const rows = await db.prepare(
+      'SELECT COUNT(*) AS count FROM account_features WHERE investigation_id = ?'
+    ).bind(investigationId).first<{ count: number }>();
+    expect(Number(rows?.count)).toBe(before?.length);
   });
 
   it('passes manifest entry metadata to network extractors', async () => {

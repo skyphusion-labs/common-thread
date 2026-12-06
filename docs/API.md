@@ -360,7 +360,8 @@ Soft-delete active seeds for a platform + account (sets `removed_at`,
 
 Requires capability token.
 
-Query extracted features from MySQL.
+Query current extracted features from MySQL. Evidence packets can still
+include older features cited by attribution runs.
 
 | Query | Description |
 |-------|-------------|

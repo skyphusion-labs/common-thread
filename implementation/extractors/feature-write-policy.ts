@@ -2,18 +2,33 @@
  * §6.1.2 extractor version write policy.
  *
  * Signal rows from prior extractor versions remain valid. A new version INSERTs
- * alongside them by default. Removing rows written by a *different*
+ * alongside them by default. Superseding rows written by a *different*
  * extractor_version requires an explicit `replacePriorVersions` operation.
  *
  * Same-version re-runs are idempotent: matching rows for the incoming version
- * are cleared before insert (not a cross-version overwrite).
+ * are superseded before insert. Paper §8.1: keep cited rows and provenance.
  */
 
 import type { DatabaseClient } from '../db';
 
+/** Publish a §6.1.2 replacement and its §8.1 provenance together. */
+export async function withFeatureWriteTransaction(
+  db: DatabaseClient,
+  investigationId: string,
+  write: (transaction: Pick<DatabaseClient, 'prepare'>) => Promise<void>
+): Promise<void> {
+  await db.withTransaction(async (transaction) => {
+    // Lock the same investigation row used by event rewrites and purge.
+    await transaction.prepare('SELECT id FROM investigations WHERE id = ? FOR UPDATE')
+      .bind(investigationId)
+      .first();
+    await write(transaction);
+  });
+}
+
 export interface FeatureWritePolicyOptions {
   /**
-   * Explicit §6.1.2 operation: delete rows for this extractor_name that share
+   * Explicit §6.1.2 operation: supersede rows for this extractor_name that share
    * the logical feature identity but were written by a *different*
    * extractor_version, then allow the new insert.
    */
@@ -52,172 +67,110 @@ export interface EventFeatureIdentity {
   extractorVersion: string;
 }
 
-/**
- * Prepare account_features for a write under §6.1.2.
- * Clears same-version rows; clears other versions only when explicitly requested.
- */
+type FeatureWriter = Pick<DatabaseClient, 'prepare'>;
+type FeatureTable = 'account_features' | 'pair_features' | 'event_features';
+
+/** Supersede by primary key under the investigation lock. */
+async function supersedeFeatureRows(
+  db: FeatureWriter,
+  table: FeatureTable,
+  ids: number[]
+): Promise<void> {
+  if (ids.length === 0) return;
+  const placeholders = ids.map(() => '?').join(', ');
+  await db.prepare(
+    `UPDATE ${table} SET superseded_at = ? WHERE id IN (${placeholders})`
+  ).bind(new Date().toISOString(), ...ids).run();
+}
+
+/** Supersedes same-version rows under §6.1.2, or all versions on explicit replacement. */
 export async function prepareAccountFeatureWrite(
-  db: DatabaseClient,
+  db: FeatureWriter,
   identity: AccountFeatureIdentity,
   options: FeatureWritePolicyOptions = {}
 ): Promise<void> {
-  if (options.replacePriorVersions) {
-    await db
-      .prepare(
-        `DELETE FROM account_features
-         WHERE investigation_id = ?
-           AND platform = ?
-           AND account_identifier = ?
-           AND feature_category = ?
-           AND feature_name = ?
-           AND extractor_name = ?
-           AND extractor_version != ?`
-      )
-      .bind(
-        identity.investigationId,
-        identity.platform,
-        identity.accountIdentifier,
-        identity.featureCategory,
-        identity.featureName,
-        identity.extractorName,
-        identity.extractorVersion
-      )
-      .run();
-  }
-
-  await db
-    .prepare(
-      `DELETE FROM account_features
-       WHERE investigation_id = ?
-         AND platform = ?
-         AND account_identifier = ?
-         AND feature_category = ?
-         AND feature_name = ?
-         AND extractor_name = ?
-         AND extractor_version = ?`
-    )
-    .bind(
-      identity.investigationId,
-      identity.platform,
-      identity.accountIdentifier,
-      identity.featureCategory,
-      identity.featureName,
-      identity.extractorName,
-      identity.extractorVersion
-    )
-    .run();
+  const rows = await db.prepare(
+    `SELECT id FROM account_features
+     WHERE investigation_id = ?
+       AND superseded_at IS NULL
+       AND platform = ?
+       AND account_identifier = ?
+       AND feature_category = ?
+       AND feature_name = ?
+       AND extractor_name = ?
+       AND (? OR extractor_version = ?)`
+  ).bind(
+    identity.investigationId,
+    identity.platform,
+    identity.accountIdentifier,
+    identity.featureCategory,
+    identity.featureName,
+    identity.extractorName,
+    options.replacePriorVersions === true,
+    identity.extractorVersion
+  ).all<{ id: number }>();
+  await supersedeFeatureRows(db, 'account_features', (rows.results ?? []).map(({ id }) => id));
 }
 
 export async function preparePairFeatureWrite(
-  db: DatabaseClient,
+  db: FeatureWriter,
   identity: PairFeatureIdentity,
   options: FeatureWritePolicyOptions = {}
 ): Promise<void> {
-  if (options.replacePriorVersions) {
-    await db
-      .prepare(
-        `DELETE FROM pair_features
-         WHERE investigation_id = ?
-           AND platform_a = ? AND platform_b = ?
-           AND account_a = ? AND account_b = ?
-           AND feature_category = ?
-           AND feature_name = ?
-           AND extractor_name = ?
-           AND extractor_version != ?`
-      )
-      .bind(
-        identity.investigationId,
-        identity.platformA,
-        identity.platformB,
-        identity.accountA,
-        identity.accountB,
-        identity.featureCategory,
-        identity.featureName,
-        identity.extractorName,
-        identity.extractorVersion
-      )
-      .run();
-  }
-
-  await db
-    .prepare(
-      `DELETE FROM pair_features
-       WHERE investigation_id = ?
-         AND platform_a = ? AND platform_b = ?
-         AND account_a = ? AND account_b = ?
-         AND feature_category = ?
-         AND feature_name = ?
-         AND extractor_name = ?
-         AND extractor_version = ?`
-    )
-    .bind(
-      identity.investigationId,
-      identity.platformA,
-      identity.platformB,
-      identity.accountA,
-      identity.accountB,
-      identity.featureCategory,
-      identity.featureName,
-      identity.extractorName,
-      identity.extractorVersion
-    )
-    .run();
+  const rows = await db.prepare(
+    `SELECT id FROM pair_features
+     WHERE investigation_id = ?
+       AND superseded_at IS NULL
+       AND platform_a = ? AND platform_b = ? AND account_a = ? AND account_b = ?
+       AND feature_category = ?
+       AND feature_name = ?
+       AND extractor_name = ?
+       AND (? OR extractor_version = ?)`
+  ).bind(
+    identity.investigationId,
+    identity.platformA,
+    identity.platformB,
+    identity.accountA,
+    identity.accountB,
+    identity.featureCategory,
+    identity.featureName,
+    identity.extractorName,
+    options.replacePriorVersions === true,
+    identity.extractorVersion
+  ).all<{ id: number }>();
+  await supersedeFeatureRows(db, 'pair_features', (rows.results ?? []).map(({ id }) => id));
 }
 
 export async function prepareEventFeatureWrite(
-  db: Pick<DatabaseClient, 'prepare'>,
+  db: FeatureWriter,
   identity: EventFeatureIdentity,
   options: FeatureWritePolicyOptions = {}
 ): Promise<void> {
-  if (options.replacePriorVersions) {
-    await db
-      .prepare(
-        `DELETE FROM event_features
-         WHERE investigation_id = ?
-           AND platform = ?
-           AND account_identifier = ?
-           AND event_timestamp = ?
-           AND event_type = ?
-           AND extractor_name = ?
-           AND extractor_version != ?`
-      )
-      .bind(
-        identity.investigationId,
-        identity.platform,
-        identity.accountIdentifier,
-        identity.eventTimestamp,
-        identity.eventType,
-        identity.extractorName,
-        identity.extractorVersion
-      )
-      .run();
-  }
-
-  await db
-    .prepare(
-      `DELETE FROM event_features
-       WHERE investigation_id = ?
-         AND platform = ?
-         AND account_identifier = ?
-         AND event_timestamp = ?
-         AND event_type = ?
-         AND extractor_name = ?
-         AND extractor_version = ?`
-    )
-    .bind(
-      identity.investigationId,
-      identity.platform,
-      identity.accountIdentifier,
-      identity.eventTimestamp,
-      identity.eventType,
-      identity.extractorName,
-      identity.extractorVersion
-    )
-    .run();
+  const rows = await db.prepare(
+    `SELECT id FROM event_features
+     WHERE investigation_id = ?
+       AND superseded_at IS NULL
+       AND platform = ?
+       AND account_identifier = ?
+       AND event_timestamp = ?
+       AND event_type = ?
+       AND extractor_name = ?
+       AND (? OR extractor_version = ?)`
+  ).bind(
+    identity.investigationId,
+    identity.platform,
+    identity.accountIdentifier,
+    identity.eventTimestamp,
+    identity.eventType,
+    identity.extractorName,
+    options.replacePriorVersions === true,
+    identity.extractorVersion
+  ).all<{ id: number }>();
+  await supersedeFeatureRows(db, 'event_features', (rows.results ?? []).map(({ id }) => id));
 }
 
 /**
- * Count prior-version rows that would be removed by replacePriorVersions.
+ * Count prior-version rows that would be superseded by replacePriorVersions.
  * Used by tests and diagnostics; not required on the write path.
  */
 export async function countPriorAccountFeatureVersions(
@@ -230,6 +183,7 @@ export async function countPriorAccountFeatureVersions(
     .prepare(
       `SELECT COUNT(*) AS n FROM account_features
        WHERE investigation_id = ?
+         AND superseded_at IS NULL
          AND platform = ?
          AND account_identifier = ?
          AND feature_category = ?

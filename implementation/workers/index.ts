@@ -1783,6 +1783,7 @@ async function countAttributionAccounts(
         env.DB,
         `SELECT DISTINCT account_identifier, platform FROM account_features
          WHERE investigation_id = ?
+           AND superseded_at IS NULL
            AND account_identifier IN (${unresolved.map(() => '?').join(', ')})`,
         [investigationId, ...unresolved]
       );

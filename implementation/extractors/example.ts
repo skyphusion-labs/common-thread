@@ -97,6 +97,7 @@ export async function runDemo(env: DemoEnv): Promise<{
   const queryResult = await env.DB.prepare(
     `SELECT * FROM account_features
      WHERE investigation_id = ?
+       AND superseded_at IS NULL
      ORDER BY feature_category, feature_name`
   )
     .bind(investigationId)
