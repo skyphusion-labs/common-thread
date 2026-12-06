@@ -3,7 +3,7 @@
  *
  * Runs in the node-db project against real MySQL. Exercises the claim /
  * complete / fail helpers in implementation/attribution/jobs.ts and the
- * queued|running claim guard. Unique ids per test (shared MySQL state).
+ * queued claim guard. Unique ids per test (shared MySQL state).
  */
 
 import { describe, expect, it } from 'vitest';
@@ -55,7 +55,7 @@ describe('attribution_jobs transitions', () => {
     await createInvestigation(testDb(), { id: investigationId });
     await insertQueuedJob(investigationId, jobId);
 
-    await claimAttributionJob(testDb(), jobId, 'test-container');
+    await claimAttributionJob(testDb(), jobId, investigationId, 'test-container');
 
     const row = await readJob(jobId);
     expect(row?.status).toBe('running');
@@ -68,9 +68,9 @@ describe('attribution_jobs transitions', () => {
     const jobId = `attrjob_done-${Date.now()}`;
     await createInvestigation(testDb(), { id: investigationId });
     await insertQueuedJob(investigationId, jobId);
-    await claimAttributionJob(testDb(), jobId, 'c');
+    await claimAttributionJob(testDb(), jobId, investigationId, 'c');
 
-    await completeAttributionJob(testDb(), jobId, 7);
+    await completeAttributionJob(testDb(), jobId, 7, 'c');
 
     const row = await readJob(jobId);
     expect(row?.status).toBe('completed');
@@ -84,9 +84,9 @@ describe('attribution_jobs transitions', () => {
     const jobId = `attrjob_fail-${Date.now()}`;
     await createInvestigation(testDb(), { id: investigationId });
     await insertQueuedJob(investigationId, jobId);
-    await claimAttributionJob(testDb(), jobId, 'c');
+    await claimAttributionJob(testDb(), jobId, investigationId, 'c');
 
-    await failAttributionJob(testDb(), jobId, 'empty manifest: collect artifacts first');
+    await failAttributionJob(testDb(), jobId, 'empty manifest: collect artifacts first', 'c');
 
     const row = await readJob(jobId);
     expect(row?.status).toBe('failed');
@@ -100,7 +100,7 @@ describe('attribution_jobs transitions', () => {
     await createInvestigation(testDb(), { id: investigationId });
     await insertQueuedJob(investigationId, jobId);
 
-    await failAttributionJob(testDb(), jobId, 'x'.repeat(9000));
+    await failAttributionJob(testDb(), jobId, 'x'.repeat(9000), null);
 
     const row = await readJob(jobId);
     expect(row?.status).toBe('failed');
@@ -116,7 +116,8 @@ describe('attribution_jobs transitions', () => {
     await failAttributionJob(
       testDb(),
       jobId,
-      'driver failure: host=192.0.2.9 user=root password=hunter2'
+      'driver failure: host=192.0.2.9 user=root password=hunter2',
+      null
     );
 
     const row = await readJob(jobId);
@@ -124,20 +125,46 @@ describe('attribution_jobs transitions', () => {
     expect(row?.error_message).not.toContain('hunter2');
   });
 
-  it('claim does not resurrect a job already in a terminal state', async () => {
-    const investigationId = `inv_attrjob_guard-${Date.now()}`;
-    const jobId = `attrjob_guard-${Date.now()}`;
-    await createInvestigation(testDb(), { id: investigationId });
+  it('only lets one dispatch claim a job for its investigation', async () => {
+    const investigationId = `attr-claim-race-${crypto.randomUUID()}`;
+    const jobId = `attrjob_${crypto.randomUUID()}`;
+    const db = testDb();
+    await createInvestigation(db, { id: investigationId });
     await insertQueuedJob(investigationId, jobId);
-    await claimAttributionJob(testDb(), jobId, 'c');
-    await completeAttributionJob(testDb(), jobId, 3);
 
-    // A late duplicate dispatch must not flip completed back to running.
-    await claimAttributionJob(testDb(), jobId, 'late-container');
+    expect(await claimAttributionJob(db, jobId, 'other-investigation', 'container-a')).toBe(false);
+    const containers = ['container-a', 'container-b', 'container-a'];
+    const claims = await Promise.all(
+      containers.map((container) => claimAttributionJob(db, jobId, investigationId, container))
+    );
 
-    const row = await readJob(jobId);
-    expect(row?.status).toBe('completed');
-    expect(row?.pair_count).toBe(3);
-    expect(row?.container_name).toBe('c');
+    expect(claims.filter(Boolean)).toHaveLength(1);
+    expect(await readJob(jobId)).toMatchObject({
+      status: 'running',
+      container_name: containers[claims.indexOf(true)],
+    });
+  });
+
+  it('guards terminal writes by claim owner and keeps the first terminal status', async () => {
+    const investigationId = `attr-terminal-guard-${crypto.randomUUID()}`;
+    const jobId = `attrjob_${crypto.randomUUID()}`;
+    const db = testDb();
+    await createInvestigation(db, { id: investigationId });
+    await insertQueuedJob(investigationId, jobId);
+
+    expect(await completeAttributionJob(db, jobId, 8, 'owner')).toBe(false);
+    expect(await claimAttributionJob(db, jobId, investigationId, 'owner')).toBe(true);
+    expect(await failAttributionJob(db, jobId, 'dispatch timeout', null)).toBe(false);
+    expect(await completeAttributionJob(db, jobId, 8, 'other-container')).toBe(false);
+    expect(await failAttributionJob(db, jobId, 'unowned failure', 'other-container')).toBe(false);
+    expect(await completeAttributionJob(db, jobId, 3, 'owner')).toBe(true);
+    expect(await failAttributionJob(db, jobId, 'late failure', 'owner')).toBe(false);
+    expect(await claimAttributionJob(db, jobId, investigationId, 'owner')).toBe(false);
+    expect(await readJob(jobId)).toMatchObject({
+      status: 'completed',
+      pair_count: 3,
+      container_name: 'owner',
+      error_message: null,
+    });
   });
 });

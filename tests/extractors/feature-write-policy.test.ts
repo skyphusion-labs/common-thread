@@ -77,7 +77,7 @@ describe('feature-write-policy (§6.1.2)', () => {
     const rows = await db
       .prepare(
         `SELECT extractor_version, feature_value_text FROM account_features
-         WHERE investigation_id = ? AND feature_name = 'display_name'
+         WHERE investigation_id = ? AND superseded_at IS NULL AND feature_name = 'display_name'
          ORDER BY extractor_version`
       )
       .bind(investigationId)
@@ -86,7 +86,7 @@ describe('feature-write-policy (§6.1.2)', () => {
     expect(rows.results?.map((r) => r.extractor_version)).toEqual(['1.0.0', '2.0.0']);
   });
 
-  it('removes prior-version rows only with replacePriorVersions: true', async () => {
+  it('supersedes prior-version rows only with replacePriorVersions: true', async () => {
     const db = testDb();
     const investigationId = `ver-overwrite-replace-${Date.now()}`;
     await createInvestigation(db, { id: investigationId });
@@ -152,7 +152,7 @@ describe('feature-write-policy (§6.1.2)', () => {
     const rows = await db
       .prepare(
         `SELECT extractor_version, feature_value_text FROM account_features
-         WHERE investigation_id = ? AND feature_name = 'display_name'`
+         WHERE investigation_id = ? AND superseded_at IS NULL AND feature_name = 'display_name'`
       )
       .bind(investigationId)
       .all<{ extractor_version: string; feature_value_text: string }>();
@@ -161,7 +161,7 @@ describe('feature-write-policy (§6.1.2)', () => {
     expect(rows.results?.[0].feature_value_text).toBe('Bob v2');
   });
 
-  it('same-version re-run is idempotent (clears then allows rewrite)', async () => {
+  it('same-version re-run leaves one current row and keeps its predecessor', async () => {
     const db = testDb();
     const investigationId = `ver-overwrite-same-${Date.now()}`;
     await createInvestigation(db, { id: investigationId });
@@ -194,7 +194,7 @@ describe('feature-write-policy (§6.1.2)', () => {
 
     const afterClear = await db
       .prepare(
-        `SELECT COUNT(*) AS n FROM account_features WHERE investigation_id = ?`
+        `SELECT COUNT(*) AS n FROM account_features WHERE investigation_id = ? AND superseded_at IS NULL`
       )
       .bind(investigationId)
       .first<{ n: number }>();
@@ -219,7 +219,7 @@ describe('feature-write-policy (§6.1.2)', () => {
 
     const rows = await db
       .prepare(
-        `SELECT feature_value_text FROM account_features WHERE investigation_id = ?`
+        `SELECT feature_value_text FROM account_features WHERE investigation_id = ? AND superseded_at IS NULL`
       )
       .bind(investigationId)
       .all<{ feature_value_text: string }>();

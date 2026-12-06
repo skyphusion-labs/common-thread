@@ -734,6 +734,7 @@ async function loadPairSignals(
     FROM pair_features pf
     LEFT JOIN extractor_runs er ON er.id = pf.extractor_run_id
     WHERE pf.investigation_id = ?
+      AND pf.superseded_at IS NULL
       AND pf.platform_a = ? AND pf.account_a = ?
       AND pf.platform_b = ? AND pf.account_b = ?
     ORDER BY pf.feature_category, pf.feature_name, pf.id
@@ -825,6 +826,7 @@ async function loadAccountSignals(
     FROM account_features af
     LEFT JOIN extractor_runs er ON er.id = af.extractor_run_id
     WHERE af.investigation_id = ?
+      AND af.superseded_at IS NULL
       AND af.platform = ? AND af.account_identifier = ?
     ORDER BY af.feature_category, af.feature_name, af.id
   `;
@@ -909,6 +911,7 @@ async function loadEventSignals(
     FROM event_features ef
     LEFT JOIN extractor_runs er ON er.id = ef.extractor_run_id
     WHERE ef.investigation_id = ?
+      AND ef.superseded_at IS NULL
       AND ef.platform = ? AND ef.account_identifier = ?
     ORDER BY ef.event_timestamp, ef.event_type, ef.id
     LIMIT ${MAX_PAIR_EVENT_SIGNALS}
@@ -1147,6 +1150,7 @@ async function resolveAccountPlatforms(
         `SELECT DISTINCT account_identifier, platform
          FROM account_features
          WHERE investigation_id = ?
+           AND superseded_at IS NULL
            AND account_identifier IN (${fbPlaceholders})
          ORDER BY account_identifier ASC, platform ASC`
       )
