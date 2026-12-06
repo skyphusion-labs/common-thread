@@ -12,6 +12,7 @@ import { hostname } from 'node:os';
 import { timingSafeEqual } from 'node:crypto';
 import type { PdfRenderHandoff } from '../../implementation/reporting/pdf-handoff';
 import { packetPdfFilename } from '../../implementation/archive/paths';
+import { errorCodes } from '../../implementation/error-codes';
 import { renderHtmlToPdfA } from './render-pdfa';
 
 const PORT = Number(process.env.PORT ?? 8081);
@@ -72,7 +73,7 @@ function readJson(req: http.IncomingMessage): Promise<unknown> {
   });
 }
 
-const server = http.createServer(async (req, res) => {
+export const server = http.createServer(async (req, res) => {
   if (req.method === 'GET' && req.url === '/health') {
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ status: 'ok', container: CONTAINER_NAME }) + '\n');
@@ -123,10 +124,9 @@ const server = http.createServer(async (req, res) => {
       `[pdf] rendered ${filename} investigation=${handoff.investigationId} run=${handoff.attributionRunId}`
     );
   } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    console.error('[pdf] render failed:', err);
+    console.error('[pdf] render failed: %s', JSON.stringify(errorCodes(err)));
     res.writeHead(500, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ error: `PDF render failed: ${message}` }) + '\n');
+    res.end(JSON.stringify({ error: 'PDF render failed', code: 'pdf_render_failed' }) + '\n');
   }
 });
 
