@@ -20,6 +20,7 @@ import type { AccountFeatureExtractor, ExtractedFeature } from './types';
 import { deriveStoredConfidence } from './confidence';
 import {
   prepareAccountFeatureWrite,
+  withFeatureWriteTransaction,
   type FeatureWritePolicyOptions,
 } from './feature-write-policy';
 import { selectManifestEntriesForExtraction } from '../ingest/recollection';
@@ -38,8 +39,11 @@ export interface RunAccountExtractorsOptions {
   /** Extractors to run, in order. */
   extractors: AccountFeatureExtractor[];
 
+  /** Optional collection diagnostics keyed by the extractor that records them. */
+  configurationByExtractor?: ReadonlyMap<string, Record<string, unknown>>;
+
   /**
-   * §6.1.2: when true, delete prior-version rows for the same logical feature
+   * §6.1.2: when true, supersede prior-version rows for the same logical feature
    * before writing. Default false (prior versions remain).
    */
   replacePriorVersions?: boolean;
@@ -109,18 +113,20 @@ export async function runAccountExtractors(
     const startedAt = new Date().toISOString();
     const startMs = Date.now();
 
+    const runConfiguration = options.configurationByExtractor?.get(extractor.name);
     const runResult = await env.DB.prepare(
       `INSERT INTO extractor_runs (
          investigation_id, extractor_name, extractor_version,
-         manifest_hash_at_run, started_at, status
-       ) VALUES (?, ?, ?, ?, ?, 'running')`
+         manifest_hash_at_run, started_at, status, configuration_json
+       ) VALUES (?, ?, ?, ?, ?, 'running', ?)`
     )
       .bind(
         options.investigationId,
         extractor.name,
         extractor.version,
         manifestHash,
-        startedAt
+        startedAt,
+        runConfiguration ? JSON.stringify(runConfiguration) : null
       )
       .run();
 
@@ -189,7 +195,7 @@ export async function runAccountExtractors(
       const completedAt = new Date().toISOString();
       const configurationJson =
         unknownPlatformCount > 0
-          ? JSON.stringify({ unknown_platform_artifact_count: unknownPlatformCount })
+          ? JSON.stringify({ ...runConfiguration, unknown_platform_artifact_count: unknownPlatformCount })
           : null;
       // A miss on a filter-passing entry means an artifact the manifest
       // lists as present is not in the archive (#108). Surface it loudly:
@@ -254,20 +260,6 @@ async function writeAccountFeature(
     encKey?: CryptoKey | null;
   } & FeatureWritePolicyOptions
 ): Promise<void> {
-  await prepareAccountFeatureWrite(
-    db,
-    {
-      investigationId: params.investigationId,
-      platform: params.platform,
-      accountIdentifier: params.account,
-      featureCategory: params.feature.category,
-      featureName: params.feature.name,
-      extractorName: params.extractorName,
-      extractorVersion: params.extractorVersion,
-    },
-    { replacePriorVersions: params.replacePriorVersions }
-  );
-
   const packed = await packFeatureCell(params.feature.value, {
     key: params.encKey ?? null,
     investigationId: params.investigationId,
@@ -278,41 +270,57 @@ async function writeAccountFeature(
     params.feature.confidence ??
     deriveStoredConfidence(params.feature.category, params.feature.name, params.feature.value);
 
-  const result = await db
-    .prepare(
-      `INSERT INTO account_features (
-         investigation_id, platform, account_identifier,
-         feature_category, feature_name,
-         feature_value_text, feature_value_numeric, feature_value_json,
-         extracted_at, extractor_name, extractor_version, extractor_run_id,
-         confidence_flag
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    )
-    .bind(
-      params.investigationId,
-      params.platform,
-      params.account,
-      params.feature.category,
-      params.feature.name,
-      packed.feature_value_text,
-      packed.feature_value_numeric,
-      packed.feature_value_json,
-      extractedAt,
-      params.extractorName,
-      params.extractorVersion,
-      params.extractorRunId,
-      confidenceFlag
-    )
-    .run();
+  await withFeatureWriteTransaction(db, params.investigationId, async (transaction) => {
+    await prepareAccountFeatureWrite(
+      transaction,
+      {
+        investigationId: params.investigationId,
+        platform: params.platform,
+        accountIdentifier: params.account,
+        featureCategory: params.feature.category,
+        featureName: params.feature.name,
+        extractorName: params.extractorName,
+        extractorVersion: params.extractorVersion,
+      },
+      { replacePriorVersions: params.replacePriorVersions }
+    );
 
-  const featureId = result.meta.last_row_id as number;
+    const result = await transaction
+      .prepare(
+        `INSERT INTO account_features (
+           investigation_id, platform, account_identifier,
+           feature_category, feature_name,
+           feature_value_text, feature_value_numeric, feature_value_json,
+           extracted_at, extractor_name, extractor_version, extractor_run_id,
+           confidence_flag
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .bind(
+        params.investigationId,
+        params.platform,
+        params.account,
+        params.feature.category,
+        params.feature.name,
+        packed.feature_value_text,
+        packed.feature_value_numeric,
+        packed.feature_value_json,
+        extractedAt,
+        params.extractorName,
+        params.extractorVersion,
+        params.extractorRunId,
+        confidenceFlag
+      )
+      .run();
 
-  await db
-    .prepare(
-      `INSERT INTO account_feature_provenance (
-         account_feature_id, artifact_hash, manifest_entry_hash
-       ) VALUES (?, ?, ?)`
-    )
-    .bind(featureId, params.artifactHash, params.manifestEntryHash ?? null)
-    .run();
+    const featureId = result.meta.last_row_id as number;
+
+    await transaction
+      .prepare(
+        `INSERT INTO account_feature_provenance (
+           account_feature_id, artifact_hash, manifest_entry_hash
+         ) VALUES (?, ?, ?)`
+      )
+      .bind(featureId, params.artifactHash, params.manifestEntryHash ?? null)
+      .run();
+  });
 }

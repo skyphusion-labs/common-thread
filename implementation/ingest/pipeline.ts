@@ -12,6 +12,7 @@ import { archiveColorPaletteCorpora } from './apify-color-palette-corpus';
 import type { R2BucketLike } from '../archive/store';
 import type { DatabaseClient } from '../db';
 import { runAccountExtractors } from '../extractors/runner';
+import { POSTED_IMAGE_CORPUS_EXTRACTOR_NAME } from '../extractors/visual/posted-image-corpus-extractor';
 import { runPairExtractors } from '../extractors/pair-runner';
 import { runEventExtractors } from '../extractors/event-runner';
 import { runEngagementPairExtractors } from '../extractors/engagement-pair-runner';
@@ -186,7 +187,7 @@ export async function runTwitterIngestPipeline(
   const imageCorpora = buildPostedImageCorporaFromTimelines(timelines);
   const profileImageCorpora = buildProfileImageCorporaFromProfiles(profiles);
   const bannerImageCorpora = buildBannerImageCorporaFromProfiles(profiles);
-  const { corpora: allImageCorpora, exifCorpora, colorPaletteCorpora } =
+  const { corpora: allImageCorpora, exifCorpora, colorPaletteCorpora, imageDecodeCoverage } =
     await enrichPostedImageCorpora([
     ...imageCorpora,
     ...profileImageCorpora,
@@ -265,6 +266,9 @@ export async function runTwitterIngestPipeline(
   const accountRuns = await runAccountExtractors(runnerEnv, {
     investigationId: ctx.investigationId,
     extractors: accountExtractors,
+    configurationByExtractor: new Map([
+      [POSTED_IMAGE_CORPUS_EXTRACTOR_NAME, { image_decode: imageDecodeCoverage }],
+    ]),
     accountFilter: handles.length > 0 ? handles : undefined,
     encKey,
   });

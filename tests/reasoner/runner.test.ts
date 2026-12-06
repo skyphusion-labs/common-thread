@@ -51,6 +51,7 @@ vi.mock('../../implementation/archive/manifest', () => ({
 }));
 
 import { runAttribution } from '../../implementation/reasoner/runner';
+import { sealInvestigationIfActive } from '../../implementation/investigations/write-guard';
 import type { PresentedSignal, ReasoningClaim } from '../../implementation/reasoner/types';
 import {
   TEST_MANIFEST_HASH,
@@ -61,7 +62,7 @@ import {
   readAttributionRuns,
   startExtractorRun,
 } from '../helpers/db';
-import { testDb, testReasonerEnv } from '../helpers/test-env';
+import { env, testDb, testReasonerEnv } from '../helpers/test-env';
 import {
   mockGatewayHttpError,
   mockReasoningResponse,
@@ -204,6 +205,41 @@ describe('runAttribution', () => {
     expect(rows[0].output_summary).toMatch(/Triage filtered/);
     expect(rows[0].output_summary).toMatch(/no shared signals of substance/);
     expect(rows[0].reasoning_prompt_version).toBe('triage-v1');
+  });
+
+  it('keeps committed pairs and refuses writes for a pair in progress when the investigation is sealed', async () => {
+    const investigationId = `attribution-seal-${crypto.randomUUID()}`;
+    await buildTwoAccountScenario({ investigationId });
+    const db = testDb();
+    await addSeedAccount(db, { investigationId, platform: 'twitter', account: 'carol' });
+    for (const reason of ['first pair', 'second pair']) {
+      mockTriageResponse({ verdict: 'obviously_not_coordinated', reason });
+    }
+
+    const fetchGateway = globalThis.fetch;
+    let calls = 0;
+    const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (...args) => {
+      const response = await fetchGateway(...args);
+      if (++calls === 2) {
+        expect(await sealInvestigationIfActive(env.DB, investigationId, new Date().toISOString())).toBe(true);
+      }
+      return response;
+    });
+
+    try {
+      await expect(runAttribution(testReasonerEnv(), { investigationId }))
+        .rejects.toMatchObject({ code: 'read_only' });
+      const runs = await readAttributionRuns(db, investigationId);
+      expect(runs).toHaveLength(1);
+      expect(runs[0]).toMatchObject({ account_a: 'alice', account_b: 'bob' });
+      expect(fetch).toHaveBeenCalledTimes(2);
+
+      await expect(runAttribution(testReasonerEnv(), { investigationId }))
+        .rejects.toMatchObject({ code: 'read_only' });
+      expect(fetch).toHaveBeenCalledTimes(2);
+    } finally {
+      fetch.mockRestore();
+    }
   });
 
   it('escalates to reasoning and persists a consistent claim when reasoning cites three distinct categories', async () => {

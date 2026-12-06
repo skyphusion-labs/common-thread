@@ -1,7 +1,9 @@
 /**
  * HTTP reject paths for #189 hard caps (node-db: real MySQL + worker.fetch).
  */
-import { describe, expect, it } from 'vitest';
+import { DEFAULT_MAX_JSON_BODY_BYTES } from '../../implementation/ingest/collect-limit';
+import { describe, expect, it, vi } from 'vitest';
+import webWorker from '../../web/worker.js';
 import { env, testDb } from '../helpers/test-env';
 import worker from '../../implementation/workers/index';
 import type { Env } from '../../implementation/workers/index';
@@ -97,20 +99,47 @@ describe('resource caps HTTP (#189)', () => {
       form.append('file', new Blob(['[]', ' '.repeat(fileBytes - 2)]), `export-${i}.json`);
     }
 
+    const path = `/investigations/${created.id}/ingest/apify`;
+    const upload = (url: string) => new Request(url, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${created.accessToken}` },
+      body: form,
+    });
+    const res = await worker.fetch(upload(`http://localhost${path}`), env);
+    const fetch = vi.fn((request: Request) => worker.fetch(request, env));
+    const proxied = await webWorker.fetch(upload(`http://localhost/api/proxy${path}`), {
+      BACKEND: { fetch },
+    });
+
+    expect(res.status).toBe(413);
+    expect(await res.json()).toMatchObject({ code });
+    expect(proxied.status).toBe(413);
+    expect(await proxied.json()).toMatchObject({ code });
+    expect(fetch).toHaveBeenCalledTimes(code === 'too_many_files' ? 1 : 0);
+  });
+
+  it('POST /attribute returns 413 for a JSON body over the limit', async () => {
+    const created = await createInvestigation(testDb(), { id: uid('attribute-body') });
     const res = await worker.fetch(
-      new Request(`http://localhost/investigations/${created.id}/ingest/apify`, {
+      new Request(`http://localhost/investigations/${created.id}/attribute`, {
         method: 'POST',
-        headers: { Authorization: `Bearer ${created.accessToken}` },
-        body: form,
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${created.accessToken}`,
+        },
+        body: '{}'.padEnd(DEFAULT_MAX_JSON_BODY_BYTES + 1),
       }),
       env
     );
 
     expect(res.status).toBe(413);
-    expect(await res.json()).toMatchObject({ code });
+    expect(await res.json()).toMatchObject({
+      code: 'body_too_large',
+      limit: DEFAULT_MAX_JSON_BODY_BYTES,
+    });
   });
 
-  it('POST /attribute returns 400 pair_cap_exceeded before LLM work', async () => {
+  it('POST /attribute accepts a body at the limit and applies the pair cap', async () => {
     const created = await createInvestigation(testDb(), { id: uid('cap-pairs') });
     // 3 accounts → 3 pairs; cap at 2 so full run is refused without gateway.
     for (const account of ['alice', 'bob', 'carol']) {
@@ -134,7 +163,7 @@ describe('resource caps HTTP (#189)', () => {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${created.accessToken}`,
         },
-        body: JSON.stringify({}),
+        body: '{}'.padEnd(DEFAULT_MAX_JSON_BODY_BYTES),
       }),
       e
     );

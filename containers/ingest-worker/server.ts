@@ -27,7 +27,7 @@ import {
   verifyKeyCheck,
 } from '../../implementation/crypto/investigation-key';
 import type { IngestJobHandoff } from '../../implementation/ingest/handoff';
-import { errorCodes } from '../../bench/error-codes';
+import { errorCodes } from '../../implementation/error-codes';
 import { GENERIC_JOB_ERROR } from '../../implementation/workers/job-error';
 import { claimIngestJob, completeIngestJob, failIngestJob } from '../../implementation/ingest/jobs';
 import { buildManifestRemoteAppend } from '../../implementation/ingest/manifest-env';
