@@ -120,7 +120,7 @@ export const server = http.createServer(async (req, res) => {
       'X-PDF-A-Profile': handoff.pdfaProfile ?? '2b',
     });
     res.end(pdf);
-    console.log(`[pdf] rendered ${filename}`);
+    console.log('[pdf] rendered packet');
   } catch (err) {
     console.error('[pdf] render failed: %s', JSON.stringify(errorCodes(err)));
     res.writeHead(500, { 'Content-Type': 'application/json' });
