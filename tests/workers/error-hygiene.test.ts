@@ -2,20 +2,20 @@
  * Worker error-hygiene tests (#67).
  *
  * Runs in the NODE project: the worker imports the mysql2 DB layer, which
- * cannot load under the workers pool. These cases drive worker.fetch directly
- * with a plain env and never reach a real DB:
+ * cannot load under the workers pool. These cases call worker.fetch directly:
  *
  *   - A malformed JSON body must yield 400 + a typed code, not a generic 500.
  *   - An unexpected internal failure must yield a generic 500 that does NOT
  *     echo the underlying error string (which can carry SQL/driver internals).
  *
- * Self-contained (no shared node harness helpers) so it can live on a branch
- * cut from main independently of #46.
+ * The PDF failure case seeds a synthetic investigation and attribution run.
  */
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import worker, { type Env } from '../../implementation/workers/index';
 import { DEFAULT_MAX_JSON_BODY_BYTES } from '../../implementation/ingest/collect-limit';
+import { createInvestigation } from '../helpers/db';
+import { env, testDb } from '../helpers/test-env';
 
 function baseEnv(overrides: Partial<Env> = {}): Env {
   return {
@@ -198,4 +198,41 @@ describe('worker error logging (WS6, fc#2689 sprint fc1204)', () => {
     expect(logged).not.toContain('10.0.0.9');
     for (const arg of spy.mock.calls.flat()) expect(arg).not.toBeInstanceOf(Error);
   });
+});
+
+it('reports PDF renderer failure without copying its response body', async () => {
+  const db = testDb();
+  const { id, accessToken } = await createInvestigation(db, {
+    id: `pdf-error-${crypto.randomUUID()}`,
+  });
+  const now = new Date().toISOString();
+  const run = await db.prepare(
+    `INSERT INTO attribution_runs (
+       investigation_id, account_a, account_b, platform_a, platform_b,
+       model_name, model_version, reasoning_prompt_version, input_feature_count,
+       confidence_band, output_summary, output_json, started_at, completed_at, manifest_hash_at_run
+     ) VALUES (?, 'alpha_synth', 'beta_synth', 'twitter', 'twitter',
+       'test-model', 'test', 'test', 0, 'insufficient', 'Synthetic test run', '{}', ?, ?, 'test')`
+  ).bind(id, now, now).run();
+  const fetch = vi.fn(async () => new Response('Synthetic renderer failure details', { status: 500 }));
+  const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+  try {
+    const res = await worker.fetch(
+      new Request(`http://localhost/investigations/${id}/packet/${run.meta.last_row_id}?format=pdf`, {
+        headers: { Authorization: `Bearer ${accessToken}` },
+      }),
+      {
+        ...env,
+        VPC_PDF: { fetch } as unknown as Fetcher,
+        PDF_WORKER_URL: 'https://pdf.test/render',
+        PDF_SECRET: 'synthetic-test-secret',
+      }
+    );
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(res.status).toBe(502);
+    expect(await res.json()).toEqual({ error: 'PDF renderer failed', code: 'pdf_render_failed' });
+    expect(log.mock.calls).toEqual([['PDF renderer failed:', { status: 500 }]]);
+  } finally {
+    log.mockRestore();
+  }
 });

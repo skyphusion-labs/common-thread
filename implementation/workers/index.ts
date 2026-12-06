@@ -1413,15 +1413,9 @@ async function handlePacket(ctx: RouteContext): Promise<Response> {
     });
 
     if (!pdfResponse.ok) {
-      const detail = await pdfResponse.text();
-      return jsonResponse(
-        {
-          error: 'PDF renderer failed',
-          status: pdfResponse.status,
-          detail: detail.slice(0, 2000),
-        },
-        502
-      );
+      // Paper §8.1.2: report a render failure without exposing container details.
+      console.error('PDF renderer failed:', { status: pdfResponse.status });
+      return jsonResponse({ error: 'PDF renderer failed', code: 'pdf_render_failed' }, 502);
     }
 
     const pdfBytes = await pdfResponse.arrayBuffer();
