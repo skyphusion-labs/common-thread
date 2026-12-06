@@ -112,6 +112,7 @@ const nodeSuites = [
   'tests/extractors/artifact-key-roundtrip.test.ts',
   // Async attribution jobs (#69): DB-backed + worker.fetch, node project.
   'tests/attribution/jobs.test.ts',
+  'tests/workers/job-recovery.test.ts',
   'tests/attribution/async-dispatch.test.ts',
   // Pure unit suites that import ingest/archive modules (avoid workers-pool mysql2 load).
   'tests/extractors/profile-banner-visual.test.ts',

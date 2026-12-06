@@ -177,6 +177,10 @@ workers_dev = false
 pattern = "common-thread-backend.skyphusion.org"
 custom_domain = true
 
+# Enable stalled job recovery after migration 0017 and the executor update.
+# [env.production.triggers]
+# crons = ["*/5 * * * *"]
+
 [env.production.vars]
 ENVIRONMENT = "production"
 TRIAGE_MODEL = "claude-haiku-4-5"

@@ -230,7 +230,7 @@ async function runTimelineIngest<Post>(
     encKey,
   });
   if (!ctx.skipComplete) {
-    await completeIngestJob(env.db, ctx.jobId, timelineArchive.manifestHashes);
+    await completeIngestJob(env.db, ctx.jobId, timelineArchive.manifestHashes, ctx.requireRunningJob ?? false);
   }
   return {
     investigationId: ctx.investigationId,

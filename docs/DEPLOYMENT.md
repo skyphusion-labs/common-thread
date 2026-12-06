@@ -204,6 +204,25 @@ For large Apify exports and PDF evidence packets:
 
 See `containers/ingest-worker/README.md` and `containers/pdf-worker/README.md`.
 
+### Stalled job recovery
+
+Apply migration 0017 and update the Worker and optional job executors. Then
+add the Cron Trigger to the Worker configuration. Use the production environment
+section for a deployment that runs `wrangler deploy --env production`.
+
+```toml
+[env.production.triggers]
+crons = ["*/5 * * * *"]
+```
+
+The recovery task fails jobs that remain queued for more than 30 minutes.
+Running jobs report a heartbeat every minute. The task uses the database clock
+to fail a running job after 15 minutes without a heartbeat. An older executor
+does not record a heartbeat. Its running jobs require operator review.
+Recovery retains partial evidence. A recovered executor can continue to write evidence until it stops.
+Before you retry, check whether the previous executor is still running. A new
+attempt needs a new request.
+
 ## 7. Post-deploy checklist
 
 - [ ] `GET /` on backend returns `"status": "ok"` at https://common-thread-backend.skyphusion.org (production also returns `contact`: `common-thread@skyphusion.org`)

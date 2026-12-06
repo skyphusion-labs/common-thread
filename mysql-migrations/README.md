@@ -24,6 +24,7 @@ databases that were created before those columns landed:
 | `0014_platformed_event_signal_lookup.sql` | Index for bounded event reads by platform and account (§7.4.1) |
 | `0015_unique_active_seed_accounts.sql` | Retire duplicate active seed rows and enforce one active row per platform and account (§5.1) |
 | `0016_superseded_feature_rows.sql` | Retain replaced features for historical citations (§8.1) |
+| `0017_job_heartbeats.sql` | Track executor heartbeats and index job recovery |
 
 Pause seed writes before applying migration 0015 so new duplicate rows
 cannot arrive between cleanup and index creation. Apply it before deploying
@@ -32,6 +33,9 @@ the version that uses the new active seed constraint.
 Apply migration 0016 before updating the Worker and the optional ingest
 executor. Pause ingest and attribution during this update. Resume after
 all feature writers and readers use the new version.
+
+Apply migration 0017 before deploying workers and containers that write job
+heartbeats. Enable the recovery trigger after updating the executors.
 
 For an existing database, run `node scripts/apply-mysql-migrations.mjs`
 with `MYSQL_URL` set, or apply the pending migrations in order:
@@ -47,6 +51,7 @@ mysql -h HOST -u USER -p common_thread < mysql-migrations/0013_investigation_enc
 mysql -h HOST -u USER -p common_thread < mysql-migrations/0014_platformed_event_signal_lookup.sql
 mysql -h HOST -u USER -p common_thread < mysql-migrations/0015_unique_active_seed_accounts.sql
 mysql -h HOST -u USER -p common_thread < mysql-migrations/0016_superseded_feature_rows.sql
+mysql -h HOST -u USER -p common_thread < mysql-migrations/0017_job_heartbeats.sql
 ```
 
 Verify:
