@@ -12,26 +12,12 @@ import {
   extractAllHandlesFromApifyTwitter,
 } from './apify-twitter-parser';
 import { runTwitterIngestPipeline } from './pipeline';
-import { runInstagramIngestPipeline } from './instagram-pipeline';
-import { runRedditIngestPipeline } from './reddit-pipeline';
-import { runBlueskyIngestPipeline } from './bluesky-pipeline';
-import { runMastodonIngestPipeline } from './mastodon-pipeline';
-import { runTikTokIngestPipeline } from './tiktok-pipeline';
-import { runYouTubeIngestPipeline } from './youtube-pipeline';
-import { runFacebookIngestPipeline } from './facebook-pipeline';
 import { completeIngestJob, failIngestJob } from './jobs';
-import { extractInstagramHandles } from './instagram-parser';
-import { extractRedditHandles } from './reddit-parser';
-import { extractBlueskyHandles } from './bluesky-parser';
-import { extractMastodonHandles } from './mastodon-parser';
-import { extractTikTokHandles } from './tiktok-parser';
-import { extractYouTubeHandles } from './youtube-parser';
-import { extractFacebookHandles } from './facebook-parser';
+import { platformBatches } from './platform-adapters';
 import {
   dominantProvider as detectDominant,
   splitApifyPayload,
   type DetectedPlatform,
-  type SplitApifyPayload,
 } from './platform-detect';
 import type { Env } from '../workers/index';
 export {
@@ -250,7 +236,8 @@ export async function ingestApify(
   return ingestApifyExport(env, investigationId, payload, provider, options);
 }
 
-export async function ingestApifyInstagram(
+export async function ingestApifyPlatform(
+  platform: DetectedPlatform,
   env: Env,
   investigationId: string,
   payload: unknown,
@@ -259,79 +246,10 @@ export async function ingestApifyInstagram(
     accessToken?: string;
   }
 ): Promise<ApifyIngestResult> {
-  return ingestApifyExport(env, investigationId, payload, 'instagram', options);
-}
-
-export async function ingestApifyReddit(
-  env: Env,
-  investigationId: string,
-  payload: unknown,
-  options?: {
-    encKey?: CryptoKey | null;
-    accessToken?: string;
+  if (platform === 'twitter') {
+    return ingestApifyTwitter(env, investigationId, payload, options);
   }
-): Promise<ApifyIngestResult> {
-  return ingestApifyExport(env, investigationId, payload, 'reddit', options);
-}
-
-export async function ingestApifyBluesky(
-  env: Env,
-  investigationId: string,
-  payload: unknown,
-  options?: {
-    encKey?: CryptoKey | null;
-    accessToken?: string;
-  }
-): Promise<ApifyIngestResult> {
-  return ingestApifyExport(env, investigationId, payload, 'bluesky', options);
-}
-
-export async function ingestApifyMastodon(
-  env: Env,
-  investigationId: string,
-  payload: unknown,
-  options?: {
-    encKey?: CryptoKey | null;
-    accessToken?: string;
-  }
-): Promise<ApifyIngestResult> {
-  return ingestApifyExport(env, investigationId, payload, 'mastodon', options);
-}
-
-export async function ingestApifyTikTok(
-  env: Env,
-  investigationId: string,
-  payload: unknown,
-  options?: {
-    encKey?: CryptoKey | null;
-    accessToken?: string;
-  }
-): Promise<ApifyIngestResult> {
-  return ingestApifyExport(env, investigationId, payload, 'tiktok', options);
-}
-
-export async function ingestApifyYouTube(
-  env: Env,
-  investigationId: string,
-  payload: unknown,
-  options?: {
-    encKey?: CryptoKey | null;
-    accessToken?: string;
-  }
-): Promise<ApifyIngestResult> {
-  return ingestApifyExport(env, investigationId, payload, 'youtube', options);
-}
-
-export async function ingestApifyFacebook(
-  env: Env,
-  investigationId: string,
-  payload: unknown,
-  options?: {
-    encKey?: CryptoKey | null;
-    accessToken?: string;
-  }
-): Promise<ApifyIngestResult> {
-  return ingestApifyExport(env, investigationId, payload, 'facebook', options);
+  return ingestApifyExport(env, investigationId, payload, platform, options);
 }
 
 async function ingestApifyExport(
@@ -354,25 +272,9 @@ async function ingestApifyExport(
   if (provider !== 'mixed' && detected !== provider) {
     throw new ApifyPlatformMismatchError(provider);
   }
-  const handles = [
-    ...extractAllHandlesFromApifyTwitter(split.twitter),
-    ...extractInstagramHandles(split.instagram),
-    ...extractRedditHandles(split.reddit),
-    ...extractBlueskyHandles(split.bluesky),
-    ...extractMastodonHandles(split.mastodon),
-    ...extractTikTokHandles(split.tiktok),
-    ...extractYouTubeHandles(split.youtube),
-    ...extractFacebookHandles(split.facebook),
-  ];
-  const itemCount =
-    split.twitter.length +
-    split.instagram.length +
-    split.reddit.length +
-    split.bluesky.length +
-    split.mastodon.length +
-    split.tiktok.length +
-    split.youtube.length +
-    split.facebook.length;
+  const batches = platformBatches(split);
+  const handles = batches.flatMap(({ adapter, payload }) => adapter.handles(payload));
+  const itemCount = batches.reduce((count, { payload }) => count + payload.length, 0);
   const now = new Date().toISOString();
   const jobId = `job_${crypto.randomUUID()}`;
 
@@ -443,7 +345,7 @@ async function ingestApifyExport(
   }
 
   return recordIngestFailure(db, jobId, 'running', () => runInlineApifyExport({
-    env, db, investigationId, split, rawHash, jobId, now, encKey,
+    env, db, investigationId, batches, rawHash, jobId, now, encKey,
   }));
 }
 
@@ -451,125 +353,24 @@ async function runInlineApifyExport(options: {
   env: Env;
   db: DatabaseClient;
   investigationId: string;
-  split: SplitApifyPayload;
+  batches: ReturnType<typeof platformBatches>;
   rawHash: string;
   jobId: string;
   now: string;
   encKey: CryptoKey | null;
 }): Promise<ApifyIngestResult> {
-  const { env, db, investigationId, split, rawHash, jobId, now, encKey } = options;
+  const { env, db, investigationId, batches, rawHash, jobId, now, encKey } = options;
   const pipelineEnv = {
     db,
     archive: env.ARCHIVE,
     manifestCoordinator: env.MANIFEST_COORDINATOR,
   };
-  const { unknown: _unknown, ...platformItems } = split;
-  const skipComplete = Object.values(platformItems).filter((items) => items.length > 0).length > 1;
+  const skipComplete = batches.length > 1;
   const results: ApifyIngestResult[] = [];
-
-  if (split.twitter.length > 0) {
-    results.push(
-      await runTwitterIngestPipeline(pipelineEnv, {
-        investigationId,
-        payload: split.twitter,
-        rawHash,
-        jobId,
-        now,
-        encKey,
-        skipComplete,
-      })
-    );
-  }
-  if (split.instagram.length > 0) {
-    results.push(
-      await runInstagramIngestPipeline(pipelineEnv, {
-        investigationId,
-        payload: split.instagram,
-        rawHash,
-        jobId,
-        now,
-        encKey,
-        skipComplete,
-      })
-    );
-  }
-  if (split.reddit.length > 0) {
-    results.push(
-      await runRedditIngestPipeline(pipelineEnv, {
-        investigationId,
-        payload: split.reddit,
-        rawHash,
-        jobId,
-        now,
-        encKey,
-        skipComplete,
-      })
-    );
-  }
-  if (split.bluesky.length > 0) {
-    results.push(
-      await runBlueskyIngestPipeline(pipelineEnv, {
-        investigationId,
-        payload: split.bluesky,
-        rawHash,
-        jobId,
-        now,
-        encKey,
-        skipComplete,
-      })
-    );
-  }
-  if (split.mastodon.length > 0) {
-    results.push(
-      await runMastodonIngestPipeline(pipelineEnv, {
-        investigationId,
-        payload: split.mastodon,
-        rawHash,
-        jobId,
-        now,
-        encKey,
-        skipComplete,
-      })
-    );
-  }
-  if (split.tiktok.length > 0) {
-    results.push(
-      await runTikTokIngestPipeline(pipelineEnv, {
-        investigationId,
-        payload: split.tiktok,
-        rawHash,
-        jobId,
-        now,
-        encKey,
-        skipComplete,
-      })
-    );
-  }
-  if (split.youtube.length > 0) {
-    results.push(
-      await runYouTubeIngestPipeline(pipelineEnv, {
-        investigationId,
-        payload: split.youtube,
-        rawHash,
-        jobId,
-        now,
-        encKey,
-        skipComplete,
-      })
-    );
-  }
-  if (split.facebook.length > 0) {
-    results.push(
-      await runFacebookIngestPipeline(pipelineEnv, {
-        investigationId,
-        payload: split.facebook,
-        rawHash,
-        jobId,
-        now,
-        encKey,
-        skipComplete,
-      })
-    );
+  for (const { adapter, payload } of batches) {
+    results.push(await adapter.run(pipelineEnv, {
+      investigationId, payload, rawHash, jobId, now, encKey, skipComplete,
+    }));
   }
 
   if (skipComplete) {

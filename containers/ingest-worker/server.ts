@@ -31,14 +31,7 @@ import { errorCodes } from '../../bench/error-codes';
 import { GENERIC_JOB_ERROR } from '../../implementation/workers/job-error';
 import { claimIngestJob, completeIngestJob, failIngestJob } from '../../implementation/ingest/jobs';
 import { buildManifestRemoteAppend } from '../../implementation/ingest/manifest-env';
-import { runTwitterIngestPipeline } from '../../implementation/ingest/pipeline';
-import { runInstagramIngestPipeline } from '../../implementation/ingest/instagram-pipeline';
-import { runRedditIngestPipeline } from '../../implementation/ingest/reddit-pipeline';
-import { runBlueskyIngestPipeline } from '../../implementation/ingest/bluesky-pipeline';
-import { runMastodonIngestPipeline } from '../../implementation/ingest/mastodon-pipeline';
-import { runTikTokIngestPipeline } from '../../implementation/ingest/tiktok-pipeline';
-import { runYouTubeIngestPipeline } from '../../implementation/ingest/youtube-pipeline';
-import { runFacebookIngestPipeline } from '../../implementation/ingest/facebook-pipeline';
+import { APIFY_PLATFORM_ADAPTERS, platformBatches } from '../../implementation/ingest/platform-adapters';
 import { splitApifyPayload } from '../../implementation/ingest/platform-detect';
 
 const PORT = Number(process.env.PORT ?? 8080);
@@ -183,81 +176,16 @@ async function runClaimedJob(db: DatabaseClient, handoff: IngestJobHandoff): Pro
       encKey,
     };
     const provider = handoff.provider ?? 'twitter';
-    if (provider === 'instagram') {
-      await runInstagramIngestPipeline(pipelineEnv, ctx);
-    } else if (provider === 'reddit') {
-      await runRedditIngestPipeline(pipelineEnv, ctx);
-    } else if (provider === 'bluesky') {
-      await runBlueskyIngestPipeline(pipelineEnv, ctx);
-    } else if (provider === 'mastodon') {
-      await runMastodonIngestPipeline(pipelineEnv, ctx);
-    } else if (provider === 'tiktok') {
-      await runTikTokIngestPipeline(pipelineEnv, ctx);
-    } else if (provider === 'youtube') {
-      await runYouTubeIngestPipeline(pipelineEnv, ctx);
-    } else if (provider === 'facebook') {
-      await runFacebookIngestPipeline(pipelineEnv, ctx);
-    } else if (provider === 'mixed') {
-      const split = splitApifyPayload(payload);
-      if (split.twitter.length > 0) {
-        await runTwitterIngestPipeline(pipelineEnv, {
-          ...ctx,
-          payload: split.twitter,
-          skipComplete: true,
-        });
-      }
-      if (split.instagram.length > 0) {
-        await runInstagramIngestPipeline(pipelineEnv, {
-          ...ctx,
-          payload: split.instagram,
-          skipComplete: true,
-        });
-      }
-      if (split.reddit.length > 0) {
-        await runRedditIngestPipeline(pipelineEnv, {
-          ...ctx,
-          payload: split.reddit,
-          skipComplete: true,
-        });
-      }
-      if (split.bluesky.length > 0) {
-        await runBlueskyIngestPipeline(pipelineEnv, {
-          ...ctx,
-          payload: split.bluesky,
-          skipComplete: true,
-        });
-      }
-      if (split.mastodon.length > 0) {
-        await runMastodonIngestPipeline(pipelineEnv, {
-          ...ctx,
-          payload: split.mastodon,
-          skipComplete: true,
-        });
-      }
-      if (split.tiktok.length > 0) {
-        await runTikTokIngestPipeline(pipelineEnv, {
-          ...ctx,
-          payload: split.tiktok,
-          skipComplete: true,
-        });
-      }
-      if (split.youtube.length > 0) {
-        await runYouTubeIngestPipeline(pipelineEnv, {
-          ...ctx,
-          payload: split.youtube,
-          skipComplete: true,
-        });
-      }
-      if (split.facebook.length > 0) {
-        await runFacebookIngestPipeline(pipelineEnv, {
-          ...ctx,
-          payload: split.facebook,
-          skipComplete: true,
-        });
+    if (provider === 'mixed') {
+      for (const { adapter, payload: items } of platformBatches(splitApifyPayload(payload))) {
+        await adapter.run(pipelineEnv, { ...ctx, payload: items, skipComplete: true });
       }
       await completeIngestJob(db, handoff.jobId, []);
     } else {
-      await runTwitterIngestPipeline(pipelineEnv, ctx);
+      const adapter = Object.hasOwn(APIFY_PLATFORM_ADAPTERS, provider)
+        ? APIFY_PLATFORM_ADAPTERS[provider]
+        : APIFY_PLATFORM_ADAPTERS.twitter;
+      await adapter.run(pipelineEnv, ctx);
     }
   } finally {
     // Best-effort: drop the in-memory key reference when the job ends.

@@ -1,8 +1,8 @@
+import { APIFY_PLATFORM_ADAPTERS } from '../../implementation/ingest/platform-adapters';
 import { describe, expect, it } from 'vitest';
 import { env } from '../helpers/test-env';
 import { createInvestigation } from '../helpers/db';
 import { testDb } from '../helpers/test-env';
-import { runMastodonIngestPipeline } from '../../implementation/ingest/mastodon-pipeline';
 import { ArchiveStore } from '../../implementation/archive/store';
 import mastodonFixture from '../fixtures/mastodon-posts.json';
 
@@ -14,7 +14,7 @@ describe('mastodon ingest pipeline', { timeout: 40_000 }, () => {
     const raw = new TextEncoder().encode(JSON.stringify(mastodonFixture));
     const { hash } = await archive.put(raw, { mimeType: 'application/json', extension: 'json' });
 
-    const result = await runMastodonIngestPipeline(
+    const result = await APIFY_PLATFORM_ADAPTERS.mastodon.run(
       { db: testDb(), archive: env.ARCHIVE },
       {
         investigationId,

@@ -1,7 +1,7 @@
+import { APIFY_PLATFORM_ADAPTERS } from '../../implementation/ingest/platform-adapters';
 import { describe, expect, it } from 'vitest';
 import { env, testDb } from '../helpers/test-env';
 import { createInvestigation } from '../helpers/db';
-import { runBlueskyIngestPipeline } from '../../implementation/ingest/bluesky-pipeline';
 import { ArchiveStore } from '../../implementation/archive/store';
 import blueskyFixture from '../fixtures/bluesky-posts.json';
 
@@ -15,12 +15,12 @@ describe('bluesky ingest pipeline', { timeout: 40_000 }, () => {
 
     const pipelineEnv = { db: testDb(), archive: env.ARCHIVE };
     const input = { investigationId, payload: blueskyFixture, rawHash: hash };
-    const first = await runBlueskyIngestPipeline(pipelineEnv, {
+    const first = await APIFY_PLATFORM_ADAPTERS.bluesky.run(pipelineEnv, {
       ...input,
       jobId: `first-${investigationId}`,
       now: '2026-01-05T00:00:00.000Z',
     });
-    const repeated = await runBlueskyIngestPipeline(pipelineEnv, {
+    const repeated = await APIFY_PLATFORM_ADAPTERS.bluesky.run(pipelineEnv, {
       ...input,
       jobId: `repeated-${investigationId}`,
       now: '2026-01-06T00:00:00.000Z',

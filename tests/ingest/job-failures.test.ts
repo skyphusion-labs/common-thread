@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { ingestApifyBluesky, ingestApifyTwitter, EncryptedIngestKeyRequiredError } from '../../implementation/ingest/apify-ingest';
+import { ingestApifyPlatform, ingestApifyTwitter, EncryptedIngestKeyRequiredError } from '../../implementation/ingest/apify-ingest';
 import { claimIngestJob, completeIngestJob, failIngestJob } from '../../implementation/ingest/jobs';
 import { GENERIC_JOB_ERROR } from '../../implementation/workers/job-error';
 import { createInvestigation } from '../helpers/db';
@@ -23,7 +23,7 @@ async function readJob(investigationId: string) {
 
 describe.each([
   { platform: 'twitter', ingest: ingestApifyTwitter, payload: twitterFixture },
-  { platform: 'bluesky', ingest: ingestApifyBluesky, payload: blueskyFixture },
+  { platform: 'bluesky', ingest: ingestApifyPlatform.bind(null, 'bluesky'), payload: blueskyFixture },
 ])('$platform ingest jobs', ({ ingest, payload }) => {
   it('records an inline pipeline error without storing internal detail', async () => {
     const { id } = await createInvestigation(testDb(), { id: `inline-failure-${crypto.randomUUID()}` });

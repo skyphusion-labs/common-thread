@@ -1,9 +1,8 @@
+import { APIFY_PLATFORM_ADAPTERS } from '../../implementation/ingest/platform-adapters';
 import { describe, expect, it } from 'vitest';
 import { env } from '../helpers/test-env';
 import { createInvestigation } from '../helpers/db';
 import { testDb } from '../helpers/test-env';
-import { runInstagramIngestPipeline } from '../../implementation/ingest/instagram-pipeline';
-import { runRedditIngestPipeline } from '../../implementation/ingest/reddit-pipeline';
 import { ArchiveStore } from '../../implementation/archive/store';
 import instagramFixture from '../fixtures/instagram-posts.json';
 
@@ -15,7 +14,7 @@ describe('instagram ingest pipeline', { timeout: 40_000 }, () => {
     const raw = new TextEncoder().encode(JSON.stringify(instagramFixture));
     const { hash } = await archive.put(raw, { mimeType: 'application/json', extension: 'json' });
 
-    const result = await runInstagramIngestPipeline(
+    const result = await APIFY_PLATFORM_ADAPTERS.instagram.run(
       { db: testDb(), archive: env.ARCHIVE },
       {
         investigationId,
@@ -73,7 +72,7 @@ describe('reddit ingest pipeline', { timeout: 40_000 }, () => {
     const raw = new TextEncoder().encode(JSON.stringify(payload));
     const { hash } = await archive.put(raw, { mimeType: 'application/json', extension: 'json' });
 
-    const result = await runRedditIngestPipeline(
+    const result = await APIFY_PLATFORM_ADAPTERS.reddit.run(
       { db: testDb(), archive: env.ARCHIVE },
       {
         investigationId,
