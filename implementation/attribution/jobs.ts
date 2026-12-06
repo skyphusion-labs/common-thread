@@ -22,10 +22,10 @@ export async function claimAttributionJob(
   const result = await db
     .prepare(
       `UPDATE attribution_jobs
-       SET status = 'running', started_at = ?, container_name = ?
+       SET status = 'running', started_at = ?, heartbeat_at = ?, container_name = ?
        WHERE job_id = ? AND investigation_id = ? AND status = 'queued'`
     )
-    .bind(now, containerName, jobId, investigationId)
+    .bind(now, now, containerName, jobId, investigationId)
     .run();
   return result.meta.changes === 1;
 }

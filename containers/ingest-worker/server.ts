@@ -28,6 +28,7 @@ import {
 } from '../../implementation/crypto/investigation-key';
 import type { IngestJobHandoff } from '../../implementation/ingest/handoff';
 import { errorCodes } from '../../implementation/error-codes';
+import { withJobHeartbeat } from '../../implementation/workers/job-recovery';
 import { GENERIC_JOB_ERROR } from '../../implementation/workers/job-error';
 import { claimIngestJob, completeIngestJob, failIngestJob } from '../../implementation/ingest/jobs';
 import { buildManifestRemoteAppend } from '../../implementation/ingest/manifest-env';
@@ -104,7 +105,7 @@ async function processJob(handoff: IngestJobHandoff): Promise<void> {
   if (!claimed) return;
 
   try {
-    await runClaimedJob(db, handoff);
+    await withJobHeartbeat(db, 'ingest_jobs', handoff.jobId, () => runClaimedJob(db, handoff));
   } catch (err) {
     await failIngestJob(db, handoff.jobId, GENERIC_JOB_ERROR).catch((recordError) => {
       console.error('[ingest] could not record job failure: %s', JSON.stringify(errorCodes(recordError)));

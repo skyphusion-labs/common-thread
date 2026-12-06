@@ -10,10 +10,10 @@ export async function claimIngestJob(
   const result = await db
     .prepare(
       `UPDATE ingest_jobs
-       SET status = 'running', started_at = ?, container_name = COALESCE(?, container_name)
+       SET status = 'running', started_at = ?, heartbeat_at = ?, container_name = COALESCE(?, container_name)
        WHERE job_id = ? AND status = 'queued'`
     )
-    .bind(now, containerName ?? null, jobId)
+    .bind(now, now, containerName ?? null, jobId)
     .run();
   return result.meta.changes === 1;
 }
