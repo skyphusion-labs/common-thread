@@ -683,7 +683,11 @@ async function handleInternalManifestAppend(ctx: RouteContext): Promise<Response
   if (body instanceof Response) return body;
 
   const manifest = manifestStoreFor(
-    { ARCHIVE: env.ARCHIVE, MANIFEST_COORDINATOR: env.MANIFEST_COORDINATOR },
+    {
+      ARCHIVE: env.ARCHIVE,
+      manifestDatabase: resolveDatabase(env.DB),
+      MANIFEST_COORDINATOR: env.MANIFEST_COORDINATOR,
+    },
     investigationId
   );
 
@@ -708,6 +712,9 @@ async function handleInternalManifestAppend(ctx: RouteContext): Promise<Response
     try {
       await manifest.writeLine(body.line);
     } catch (err) {
+      if (err instanceof InvestigationAccessError) {
+        return jsonResponse({ error: err.message, code: err.code }, accessErrorStatus(err.code));
+      }
       // Paper §5.4.3: distinguish record validation from archive write failures.
       if (err instanceof InvalidManifestLineError) {
         return jsonResponse({ error: 'Invalid manifest line', code: 'bad_manifest_line' }, 400);
@@ -739,7 +746,14 @@ async function handleInternalManifestAppend(ctx: RouteContext): Promise<Response
     );
   }
 
-  await manifest.append(body.entry);
+  try {
+    await manifest.append(body.entry);
+  } catch (err) {
+    if (err instanceof InvestigationAccessError) {
+      return jsonResponse({ error: err.message, code: err.code }, accessErrorStatus(err.code));
+    }
+    throw err;
+  }
   return new Response(null, { status: 204 });
 }
 

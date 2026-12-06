@@ -38,6 +38,7 @@ import type { FeatureValue } from '../schema/db-types';
 import { deriveStoredConfidence } from './confidence';
 import {
   collectPairProvenance,
+  insertPairProvenance,
   loadFeatureProvenance,
   type ArtifactProvenance,
   type FeatureProvenanceIndex,
@@ -562,16 +563,7 @@ async function writePairFeature(
 
     const pairFeatureId = result.meta.last_row_id as number;
 
-    for (const prov of params.artifactHashes) {
-      await transaction
-        .prepare(
-          `INSERT IGNORE INTO pair_feature_provenance (
-             pair_feature_id, artifact_hash, manifest_entry_hash
-           ) VALUES (?, ?, ?)`
-        )
-        .bind(pairFeatureId, prov.artifact_hash, prov.manifest_entry_hash)
-        .run();
-    }
+    await insertPairProvenance(transaction, pairFeatureId, params.artifactHashes);
   });
 }
 

@@ -104,6 +104,7 @@ function hasNetworkData(payload: unknown): boolean {
 function manifestBinding(env: IngestPipelineEnv): ArchiveManifestBinding {
   return {
     ARCHIVE: env.archive as R2Bucket,
+    manifestDatabase: env.db,
     MANIFEST_COORDINATOR: env.manifestCoordinator,
     MANIFEST_REMOTE_APPEND: env.manifestRemoteAppend,
   };
