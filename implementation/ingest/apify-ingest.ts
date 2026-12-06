@@ -3,7 +3,7 @@
 import { openArchiveStore } from '../archive/store';
 import { execute, readCommittedRow, resolveDatabase, type DatabaseClient } from '../db';
 import { errorCodes } from '../error-codes';
-import { withJobHeartbeat } from '../workers/job-recovery';
+import { JOB_UTC_TIMESTAMP_SQL, withJobHeartbeat } from '../workers/job-recovery';
 import { GENERIC_JOB_ERROR } from '../workers/job-error';
 import type { IngestJobHandoff } from './handoff';
 import { sealInvestigationKeyForVpcHandoff } from '../crypto/investigation-key';
@@ -149,7 +149,7 @@ export async function ingestApifyTwitter(
     env.DB,
     `INSERT INTO ingest_jobs
      (job_id, investigation_id, provider, status, item_count, manifest_hashes, raw_file_hashes, created_at, started_at, heartbeat_at)
-     VALUES (?, ?, 'twitter', ?, ?, ?, ?, ?, ?, ?)`,
+     VALUES (?, ?, 'twitter', ?, ?, ?, ?, ?, ?, IF(?, NULL, ${JOB_UTC_TIMESTAMP_SQL}))`,
     [
       jobId,
       investigationId,
@@ -159,7 +159,7 @@ export async function ingestApifyTwitter(
       JSON.stringify([rawHash]),
       now,
       useVpc ? null : now,
-      useVpc ? null : now,
+      useVpc,
     ]
   );
 
@@ -198,6 +198,7 @@ export async function ingestApifyTwitter(
       rawHash,
       jobId,
       parsedTweets,
+      requireRunningJob: true,
       handles,
       now,
       encKey,
@@ -307,7 +308,7 @@ async function ingestApifyExport(
     env.DB,
     `INSERT INTO ingest_jobs
      (job_id, investigation_id, provider, status, item_count, manifest_hashes, raw_file_hashes, created_at, started_at, heartbeat_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, IF(?, NULL, ${JOB_UTC_TIMESTAMP_SQL}))`,
     [
       jobId,
       investigationId,
@@ -318,7 +319,7 @@ async function ingestApifyExport(
       JSON.stringify([rawHash]),
       now,
       useVpc ? null : now,
-      useVpc ? null : now,
+      useVpc,
     ]
   );
 
@@ -374,7 +375,7 @@ async function runInlineApifyExport(options: {
   const results: ApifyIngestResult[] = [];
   for (const { adapter, payload } of batches) {
     results.push(await adapter.run(pipelineEnv, {
-      investigationId, payload, rawHash, jobId, now, encKey, skipComplete,
+      investigationId, payload, rawHash, jobId, now, encKey, skipComplete, requireRunningJob: true,
     }));
   }
 

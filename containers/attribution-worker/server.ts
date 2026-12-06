@@ -189,6 +189,8 @@ async function runClaimedJob(db: DatabaseClient, handoff: AttributionJobHandoff)
     const completed = await completeAttributionJob(db, handoff.jobId, summaries.length, CONTAINER_NAME);
     if (completed) {
       console.log('[attribution] completed job with %d pairs (encrypted=%s)', summaries.length, isEncrypted);
+    } else {
+      console.warn('[attribution] job lost its running claim before completion');
     }
   } finally {
     encKey = null;

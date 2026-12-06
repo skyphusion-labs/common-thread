@@ -10,6 +10,7 @@
 
 import type { DatabaseClient } from '../db';
 import { sanitizeJobErrorMessage } from '../workers/job-error';
+import { JOB_UTC_TIMESTAMP_SQL } from '../workers/job-recovery';
 
 /** Claim only a queued job that belongs to the handoff investigation. */
 export async function claimAttributionJob(
@@ -18,14 +19,13 @@ export async function claimAttributionJob(
   investigationId: string,
   containerName: string
 ): Promise<boolean> {
-  const now = new Date().toISOString();
   const result = await db
     .prepare(
       `UPDATE attribution_jobs
-       SET status = 'running', started_at = ?, heartbeat_at = ?, container_name = ?
+       SET status = 'running', started_at = ${JOB_UTC_TIMESTAMP_SQL}, heartbeat_at = ${JOB_UTC_TIMESTAMP_SQL}, container_name = ?
        WHERE job_id = ? AND investigation_id = ? AND status = 'queued'`
     )
-    .bind(now, now, containerName, jobId, investigationId)
+    .bind(containerName, jobId, investigationId)
     .run();
   return result.meta.changes === 1;
 }

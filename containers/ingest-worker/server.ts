@@ -174,6 +174,7 @@ async function runClaimedJob(db: DatabaseClient, handoff: IngestJobHandoff): Pro
       payload,
       rawHash: handoff.rawFileHash,
       jobId: handoff.jobId,
+      requireRunningJob: true,
       encKey,
     };
     const provider = handoff.provider ?? 'twitter';

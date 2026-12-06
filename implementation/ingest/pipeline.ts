@@ -76,6 +76,8 @@ export interface RunTwitterIngestPipelineContext {
   encKey?: CryptoKey | null;
   /** Leave the ingest job open when another platform pipeline still has to run. */
   skipComplete?: boolean;
+  /** A tracked ingest must still own its running job when it finishes. */
+  requireRunningJob?: boolean;
 }
 
 export interface TwitterIngestPipelineResult {
@@ -292,7 +294,7 @@ export async function runTwitterIngestPipeline(
   }
 
   if (!ctx.skipComplete) {
-    await completeIngestJob(env.db, ctx.jobId, manifestHashes);
+    await completeIngestJob(env.db, ctx.jobId, manifestHashes, ctx.requireRunningJob ?? false);
   }
 
   return {

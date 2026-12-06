@@ -10,12 +10,13 @@ it.each(['ingest_jobs', 'attribution_jobs'] as const)('recovers only stale claim
   const db = testDb();
   const investigationId = `recovery-${crypto.randomUUID()}`;
   await createInvestigation(db, { id: investigationId });
+  // Set the sweep worker's clock far behind MySQL. Running jobs use MySQL time.
   const now = new Date('2001-01-02T00:00:00.000Z');
   const old = '2001-01-01T23:00:00.000Z';
   const recent = '2001-01-01T23:58:00.000Z';
   const prefix = crypto.randomUUID();
   const rows = [
-    ['lost', 'running', old, old],
+    ['lost', 'running', old, recent],
     ['healthy', 'running', old, old],
     ['legacy', 'running', old, null],
     ['never-started', 'queued', old, null],
@@ -30,15 +31,18 @@ it.each(['ingest_jobs', 'attribution_jobs'] as const)('recovers only stale claim
     ).bind(`${prefix}-${name}`, investigationId, status, createdAt, heartbeat).run();
   }
 
-  expect(await recordJobHeartbeat(db, table, `${prefix}-healthy`, new Date(recent))).toBe(true);
+  expect(await recordJobHeartbeat(db, table, `${prefix}-healthy`)).toBe(true);
   await recoverStalledJobs(db, now);
   await recoverStalledJobs(db, now);
-  expect(await recordJobHeartbeat(db, table, `${prefix}-lost`, now)).toBe(false);
+  expect(await recordJobHeartbeat(db, table, `${prefix}-lost`)).toBe(false);
 
-  for (const name of ['lost', 'healthy']) {
-    const jobId = `${prefix}-${name}`;
-    if (table === 'ingest_jobs') await completeIngestJob(db, jobId, []);
-    else await completeAttributionJob(db, jobId, 1, 'executor');
+  if (table === 'ingest_jobs') {
+    await expect(completeIngestJob(db, `${prefix}-lost`, []))
+      .rejects.toThrow('Ingest job lost its running claim.');
+    await completeIngestJob(db, `${prefix}-healthy`, []);
+  } else {
+    expect(await completeAttributionJob(db, `${prefix}-lost`, 1, 'executor')).toBe(false);
+    expect(await completeAttributionJob(db, `${prefix}-healthy`, 1, 'executor')).toBe(true);
   }
 
   const { results } = await db.prepare(
@@ -65,7 +69,7 @@ it('renews a live busy job and stops its timer when work ends', async () => {
   try {
     const result = withJobHeartbeat(db, 'ingest_jobs', 'synthetic-job', () => job.promise);
     await vi.advanceTimersByTimeAsync(60_000);
-    expect(bind).toHaveBeenCalledWith(expect.any(String), 'synthetic-job');
+    expect(bind).toHaveBeenCalledWith('synthetic-job');
     expect(run).toHaveBeenCalledOnce();
 
     job.resolve('completed');

@@ -216,10 +216,12 @@ crons = ["*/5 * * * *"]
 ```
 
 The recovery task fails jobs that remain queued for more than 30 minutes.
-Running jobs report a heartbeat every minute. The task fails a job after
-15 minutes without a heartbeat. Running jobs created by an older executor
-have no heartbeat and require operator review. Recovery retains partial
-evidence. A new attempt needs a new request.
+Running jobs report a heartbeat every minute. The task uses the database clock
+to fail a running job after 15 minutes without a heartbeat. An older executor
+does not record a heartbeat. Its running jobs require operator review.
+Recovery retains partial evidence. A recovered executor can continue to write evidence until it stops.
+Before you retry, check whether the previous executor is still running. A new
+attempt needs a new request.
 
 ## 7. Post-deploy checklist
 

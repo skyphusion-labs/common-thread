@@ -1,19 +1,19 @@
 import type { DatabaseClient } from '../db';
 import { sanitizeJobErrorMessage } from '../workers/job-error';
+import { JOB_UTC_TIMESTAMP_SQL } from '../workers/job-recovery';
 
 export async function claimIngestJob(
   db: DatabaseClient,
   jobId: string,
   containerName?: string
 ): Promise<boolean> {
-  const now = new Date().toISOString();
   const result = await db
     .prepare(
       `UPDATE ingest_jobs
-       SET status = 'running', started_at = ?, heartbeat_at = ?, container_name = COALESCE(?, container_name)
+       SET status = 'running', started_at = ${JOB_UTC_TIMESTAMP_SQL}, heartbeat_at = ${JOB_UTC_TIMESTAMP_SQL}, container_name = COALESCE(?, container_name)
        WHERE job_id = ? AND status = 'queued'`
     )
-    .bind(now, now, containerName ?? null, jobId)
+    .bind(containerName ?? null, jobId)
     .run();
   return result.meta.changes === 1;
 }
@@ -21,33 +21,25 @@ export async function claimIngestJob(
 export async function completeIngestJob(
   db: DatabaseClient,
   jobId: string,
-  manifestHashes: string[]
+  manifestHashes: string[],
+  requireRunningJob = true
 ): Promise<void> {
   const now = new Date().toISOString();
-  if (manifestHashes.length === 0) {
-    await db
-      .prepare(
-        `UPDATE ingest_jobs
-         SET status = 'completed',
-             completed_at = ?,
-             error_message = NULL
-         WHERE job_id = ? AND status = 'running'`
-      )
-      .bind(now, jobId)
-      .run();
-    return;
-  }
-  await db
+  const manifestHashesJson = manifestHashes.length ? JSON.stringify(manifestHashes) : null;
+  const result = await db
     .prepare(
       `UPDATE ingest_jobs
        SET status = 'completed',
            completed_at = ?,
-           manifest_hashes = ?,
+           manifest_hashes = COALESCE(?, manifest_hashes),
            error_message = NULL
        WHERE job_id = ? AND status = 'running'`
     )
-    .bind(now, JSON.stringify(manifestHashes), jobId)
+    .bind(now, manifestHashesJson, jobId)
     .run();
+  if (requireRunningJob && result.meta.changes !== 1) {
+    throw new Error('Ingest job lost its running claim.');
+  }
 }
 
 export async function failIngestJob(
