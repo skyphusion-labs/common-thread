@@ -115,6 +115,7 @@ const nodeSuites = [
   'tests/extractors/profile-banner-visual.test.ts',
   // Web worker is plain JS with node:vm; workers pool cannot load node:fs.
   'tests/web/hosted-maintenance.test.ts',
+  'tests/web/proxy-body-limit.test.ts',
   // Deploy-gate matrix (#340): shells out to the gate script with
   // node:child_process, which the workers pool cannot do.
   'tests/deploy/require-wrangler-flag.test.ts',

@@ -229,7 +229,7 @@ export async function queryInvestigationFeatures(
   };
 
   if (scope === 'all' || scope === 'account') {
-    const conditions = ['investigation_id = ?'];
+    const conditions = ['investigation_id = ?', 'superseded_at IS NULL'];
     const params: unknown[] = [options.investigationId];
     if (options.account) {
       conditions.push('account_identifier = ?');
@@ -277,7 +277,7 @@ export async function queryInvestigationFeatures(
   }
 
   if (scope === 'all' || scope === 'pair') {
-    const conditions = ['investigation_id = ?'];
+    const conditions = ['investigation_id = ?', 'superseded_at IS NULL'];
     const params: unknown[] = [options.investigationId];
     if (options.pair) {
       conditions.push('account_a = ?', 'account_b = ?');
@@ -327,7 +327,7 @@ export async function queryInvestigationFeatures(
   }
 
   if (scope === 'all' || scope === 'event') {
-    const conditions = ['investigation_id = ?'];
+    const conditions = ['investigation_id = ?', 'superseded_at IS NULL'];
     const params: unknown[] = [options.investigationId];
     if (options.account) {
       conditions.push('account_identifier = ?');

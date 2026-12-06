@@ -1,7 +1,7 @@
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { errorCodes } from '../../bench/error-codes';
+import { errorCodes } from '../../implementation/error-codes';
 
 const require = createRequire(import.meta.url);
 const mysql = require('mysql2');

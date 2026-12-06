@@ -52,6 +52,7 @@ vi.mock('../../implementation/archive/manifest', () => ({
 
 import { queryInvestigationFeatures } from '../../implementation/features/query';
 import { runAttribution } from '../../implementation/reasoner/runner';
+import { sealInvestigationIfActive } from '../../implementation/investigations/write-guard';
 import type { PresentedSignal, ReasoningClaim } from '../../implementation/reasoner/types';
 import {
   TEST_MANIFEST_HASH,
@@ -243,6 +244,41 @@ describe('runAttribution', () => {
     expect(rows[0].reasoning_prompt_version).toBe('triage-v1');
   });
 
+  it('keeps committed pairs and refuses writes for a pair in progress when the investigation is sealed', async () => {
+    const investigationId = `attribution-seal-${crypto.randomUUID()}`;
+    await buildTwoAccountScenario({ investigationId });
+    const db = testDb();
+    await addSeedAccount(db, { investigationId, platform: 'twitter', account: 'carol' });
+    for (const reason of ['first pair', 'second pair']) {
+      mockTriageResponse({ verdict: 'obviously_not_coordinated', reason });
+    }
+
+    const fetchGateway = globalThis.fetch;
+    let calls = 0;
+    const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (...args) => {
+      const response = await fetchGateway(...args);
+      if (++calls === 2) {
+        expect(await sealInvestigationIfActive(env.DB, investigationId, new Date().toISOString())).toBe(true);
+      }
+      return response;
+    });
+
+    try {
+      await expect(runAttribution(testReasonerEnv(), { investigationId }))
+        .rejects.toMatchObject({ code: 'read_only' });
+      const runs = await readAttributionRuns(db, investigationId);
+      expect(runs).toHaveLength(1);
+      expect(runs[0]).toMatchObject({ account_a: 'alice', account_b: 'bob' });
+      expect(fetch).toHaveBeenCalledTimes(2);
+
+      await expect(runAttribution(testReasonerEnv(), { investigationId }))
+        .rejects.toMatchObject({ code: 'read_only' });
+      expect(fetch).toHaveBeenCalledTimes(2);
+    } finally {
+      fetch.mockRestore();
+    }
+  });
+
   it('escalates to reasoning and persists a consistent claim when reasoning cites three distinct categories', async () => {
     const investigationId = `inv_reasoning_consistent-${Date.now()}`;
     const a = 'alice';
@@ -381,6 +417,30 @@ describe('runAttribution', () => {
     expect(rows).toHaveLength(1);
     expect(rows[0].account_a).toBe('aardvark');
     expect(rows[0].account_b).toBe('zebra');
+  });
+
+  it('warns in the response and stored summary when signals are outside the pair platforms', async () => {
+    const investigationId = `unmatched-platform-signals-${crypto.randomUUID()}`;
+    const db = testDb();
+    await createInvestigation(db, { id: investigationId });
+    for (const account of ['alice', 'bob']) {
+      await addSeedAccount(db, { investigationId, platform: 'twitter', account });
+      await insertAccountFeature(db, {
+        investigationId,
+        platform: 'unknown',
+        account,
+        category: 'metadata',
+        name: 'fixture_unscoped_feature',
+        value: { kind: 'numeric', value: 1 },
+      });
+    }
+    mockTriageResponse({ verdict: 'obviously_not_coordinated', reason: 'no scoped evidence' });
+
+    const [summary] = await runAttribution(testReasonerEnv(), { investigationId });
+    expect(summary).toMatchObject({ warning: 'no_scoped_signals', confidence_band: 'insufficient' });
+    const [stored] = await readAttributionRuns(db, investigationId);
+    expect(stored.input_feature_count).toBe(0);
+    expect(stored.output_summary).toContain('No signals matched the account platforms for this pair.');
   });
 
   it('keeps shared handles scoped to each pair and retains events from both sides', async () => {
