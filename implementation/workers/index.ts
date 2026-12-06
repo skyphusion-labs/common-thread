@@ -54,10 +54,8 @@ import {
   resolveResourceCaps,
   seedCapExceeded,
 } from './resource-caps';
-import {
-  DEFAULT_MAX_JSON_BODY_BYTES,
-  flattenIngestItems,
-} from '../ingest/collect-limit';
+import { flattenIngestItems } from '../ingest/collect-limit';
+import { readRequestBytes } from './request-body';
 import { isValidInvestigationId, packetPdfFilename } from '../archive/paths';
 import { checkInvestigationCreateCap } from './create-cap';
 import { publicJobErrorMessage } from './job-error';
@@ -1136,12 +1134,13 @@ async function handleAttribute(ctx: RouteContext): Promise<Response> {
   if (guard) return guard;
 
   let body: Record<string, unknown> = {};
-  if (request.headers.get('content-type')?.includes('application/json')) {
-    try {
-      body = (await request.json()) as Record<string, unknown>;
-    } catch {
-      body = {};
-    }
+  if (request.body && request.headers.get('content-type')?.includes('application/json')) {
+    const parsed = await parseJsonBody<Record<string, unknown> | null>(request);
+    if (parsed instanceof Response) return parsed;
+    body = parsed ?? {};
+  } else {
+    const bytes = await readRequestBytes(request);
+    if (bytes instanceof Response) return bytes;
   }
 
   const accountFilterParam = url.searchParams.get('accountFilter');
@@ -1691,49 +1690,7 @@ function readOnlyResponse(): Response {
   );
 }
 
-/**
- * Parse a JSON request body, returning a 400 with a typed error code rather
- * than letting a malformed body bubble up as a generic 500 (#67).
- */
-async function readRequestBytes(request: Request): Promise<ArrayBuffer | Response> {
-  const limit = DEFAULT_MAX_JSON_BODY_BYTES;
-  const oversized = (attempted: number) => jsonResponse(
-    { error: 'Request body exceeds the ingest size limit', code: 'body_too_large', limit, attempted },
-    413
-  );
-
-  const declared = Number(request.headers.get('content-length'));
-  if (declared > limit) return oversized(declared);
-  if (!request.body) return new ArrayBuffer(0);
-
-  const reader = request.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let size = 0;
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (value.byteLength === 0) continue;
-      size += value.byteLength;
-      if (size > limit) {
-        void reader.cancel().catch(() => {});
-        return oversized(size);
-      }
-      chunks.push(value);
-    }
-  } finally {
-    reader.releaseLock();
-  }
-
-  const bytes = new Uint8Array(size);
-  let offset = 0;
-  for (const chunk of chunks) {
-    bytes.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return bytes.buffer;
-}
-
+/** Parse a JSON request body with the shared size limit and typed errors. */
 async function parseJsonBody<T>(request: Request): Promise<T | Response> {
   const buf = await readRequestBytes(request);
   if (buf instanceof Response) return buf;

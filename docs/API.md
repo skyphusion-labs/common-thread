@@ -478,9 +478,9 @@ session cookies, likes, friends lists, and emails are out of scope.
 - `application/json`,  array of items, or `{ "items": [...] }` / `{ "data": [...] }`
 - `multipart/form-data`, up to 16 `file` fields containing JSON
 
-The request body limit is 8 MiB, including multipart boundaries and fields.
-The API returns `413 body_too_large` above that limit and
-`413 too_many_files` above the file count limit.
+The API and web proxy limit the full request body to 8 MiB. This includes
+multipart boundaries and fields. Both return `413 body_too_large` above
+that limit. The API returns `413 too_many_files` above the file count limit.
 
 **Response `400` `ingest_cap_exceeded`**: item count exceeds `MAX_INGEST_ITEMS`
 (default 5000 per request; wrangler var). Split the upload.
@@ -514,6 +514,8 @@ Requires `AI_GATEWAY_URL` and `ANTHROPIC_API_KEY` on the Worker.
 Requires capability token. Requires `status: active`.
 
 Run attribution for all active seed pairs (or a filtered subset).
+The body limit is 8 MiB. The API and web proxy return
+`413 body_too_large` above this limit.
 
 Requires Anthropic credentials via **server secrets** or **request BYOK**
 (see below).
