@@ -14,6 +14,7 @@ import type { DatabaseClient } from '../db';
 import { runAccountExtractors } from '../extractors/runner';
 import { runPairExtractors } from '../extractors/pair-runner';
 import { runEventExtractors } from '../extractors/event-runner';
+import { NETWORK_EXTRACTORS } from '../extractors/network';
 import { runEngagementPairExtractors } from '../extractors/engagement-pair-runner';
 import { runResponseLatencyExtraction } from '../extractors/temporal/response-latency';
 import {
@@ -254,10 +255,9 @@ export async function runTwitterIngestPipeline(
     .bind(JSON.stringify(manifestHashes), ctx.jobId)
     .run();
 
-  const useNetwork = hasNetworkData(ctx.payload);
-  const accountExtractors = TWITTER_ACCOUNT_EXTRACTORS.filter(
-    (e) => !/network/i.test(e.name) || useNetwork
-  );
+  const accountExtractors = hasNetworkData(ctx.payload)
+    ? TWITTER_ACCOUNT_EXTRACTORS
+    : TWITTER_ACCOUNT_EXTRACTORS.filter((extractor) => !NETWORK_EXTRACTORS.includes(extractor));
 
   const runnerEnv = { DB: env.db, ARCHIVE: env.archive as R2Bucket };
   const encKey = ctx.encKey ?? null;
