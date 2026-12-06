@@ -74,5 +74,24 @@ export async function recoverStalledJobs(db: DatabaseClient, now = new Date()): 
     ).bind('Job stopped reporting progress. Retry the request.').run();
     recovered += queued.meta.changes + running.meta.changes;
   }
+  await reconcileExtractorRuns(db);
   return recovered;
+}
+
+/** Close only unfinished runs whose owning ingest job failed. Keep partial features. */
+async function reconcileExtractorRuns(db: DatabaseClient): Promise<void> {
+  const { results } = await db.prepare(
+    `SELECT r.id FROM extractor_runs r JOIN ingest_jobs j
+       ON j.job_id = r.ingest_job_id AND j.investigation_id = r.investigation_id
+     WHERE r.status = 'running' AND j.status = 'failed'
+     ORDER BY r.id LIMIT ${RECOVERY_BATCH_SIZE}`
+  ).all<{ id: number }>();
+  const ids = (results ?? []).map(row => row.id);
+  if (ids.length === 0) return;
+  const placeholders = ids.map(() => '?').join(', ');
+  await db.prepare(
+    `UPDATE extractor_runs SET status = 'failed', completed_at = ${JOB_UTC_TIMESTAMP_SQL},
+       error_message = 'Ingest job stopped before this extractor completed.'
+     WHERE status = 'running' AND id IN (${placeholders})`
+  ).bind(...ids).run();
 }
