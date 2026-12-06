@@ -47,6 +47,7 @@ import {
   updateInvestigationMetadataIfActive,
 } from '../investigations/write-guard';
 import { purgeInvestigation } from '../investigations/purge';
+import { isExtractorPlatform } from '../extractors/platform';
 import {
   canonicalPairCount,
   ingestCapExceeded,
@@ -955,8 +956,13 @@ async function handleAddSeed(ctx: RouteContext): Promise<Response> {
   }>(request);
   if (body instanceof Response) return body;
 
-  if (!body.account || !body.platform) {
+  if (!body?.account || !body.platform) {
     return jsonResponse({ error: 'platform and account are required' }, 400);
+  }
+
+  const platform = typeof body.platform === 'string' ? body.platform.trim().toLowerCase() : '';
+  if (!isExtractorPlatform(platform)) {
+    return jsonResponse({ error: 'Unsupported seed account platform', code: 'unsupported_seed_platform' }, 400);
   }
 
   const caps = resolveResourceCaps(env);
@@ -977,7 +983,7 @@ async function handleAddSeed(ctx: RouteContext): Promise<Response> {
          AND platform = ?
          AND account_identifier = ?
          AND removed_at IS NULL`,
-      [investigationId, body.platform, body.account]
+      [investigationId, platform, body.account]
     );
     if (!existing?.count) {
       return jsonResponse(seedCapExceeded(caps.maxSeedAccounts, current), 400);
@@ -996,7 +1002,7 @@ async function handleAddSeed(ctx: RouteContext): Promise<Response> {
   // Gate the insert on committed active status (§3.1).
   const inserted = await insertSeedIfActive(env.DB, {
     investigationId,
-    platform: body.platform,
+    platform,
     account: body.account,
     basis,
     now,
@@ -1011,12 +1017,12 @@ async function handleAddSeed(ctx: RouteContext): Promise<Response> {
        WHERE i.id = ? AND i.status = 'active'
          AND s.platform = ? AND s.account_identifier = ? AND s.removed_at IS NULL
        ORDER BY s.id LIMIT 1 FOR UPDATE`,
-      [investigationId, body.platform, body.account]
+      [investigationId, platform, body.account]
     );
     if (!existing) return readOnlyResponse();
     return jsonResponse({
       investigationId,
-      platform: body.platform,
+      platform,
       account: body.account,
       is_control: Boolean(existing.is_control),
       added_at: existing.added_at,
@@ -1027,7 +1033,7 @@ async function handleAddSeed(ctx: RouteContext): Promise<Response> {
   return jsonResponse(
     {
       investigationId,
-      platform: body.platform,
+      platform,
       account: body.account,
       is_control: Boolean(isControl),
       added_at: now,

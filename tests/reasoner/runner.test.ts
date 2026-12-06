@@ -382,6 +382,30 @@ describe('runAttribution', () => {
     expect(rows[0].account_b).toBe('zebra');
   });
 
+  it('warns in the response and stored summary when signals are outside the pair platforms', async () => {
+    const investigationId = `unmatched-platform-signals-${crypto.randomUUID()}`;
+    const db = testDb();
+    await createInvestigation(db, { id: investigationId });
+    for (const account of ['alice', 'bob']) {
+      await addSeedAccount(db, { investigationId, platform: 'twitter', account });
+      await insertAccountFeature(db, {
+        investigationId,
+        platform: 'unknown',
+        account,
+        category: 'metadata',
+        name: 'fixture_unscoped_feature',
+        value: { kind: 'numeric', value: 1 },
+      });
+    }
+    mockTriageResponse({ verdict: 'obviously_not_coordinated', reason: 'no scoped evidence' });
+
+    const [summary] = await runAttribution(testReasonerEnv(), { investigationId });
+    expect(summary).toMatchObject({ warning: 'no_scoped_signals', confidence_band: 'insufficient' });
+    const [stored] = await readAttributionRuns(db, investigationId);
+    expect(stored.input_feature_count).toBe(0);
+    expect(stored.output_summary).toContain('No signals matched the account platforms for this pair.');
+  });
+
   it('keeps shared handles scoped to each pair and retains events from both sides', async () => {
     const investigationId = `platform-signals-${crypto.randomUUID()}`;
     const db = testDb();

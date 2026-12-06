@@ -136,6 +136,7 @@ export interface AttributionRunSummary {
   platform_b: string;
   attributionRunId: number;
   confidence_band: ConfidenceBand;
+  warning?: 'no_scoped_signals';
   /** Set when triage ran. Undefined when skipTriage=true. */
   triage_verdict?: TriageOutput['verdict'];
   /** True if reasoning was called (triage escalated or skipTriage). */
@@ -350,6 +351,8 @@ export async function runAttribution(
             isNonEnglish: languageProfile.is_non_english,
           });
 
+      // Paper §7.4.1: record when the scoped signal table has no evidence to present.
+      const noScopedSignals = signalTable.signals.length === 0;
       const attributionRunId = await writeAttributionRun(env.DB, options.encKey ?? null, {
         investigation_id: options.investigationId,
         accounts: [left.account, right.account],
@@ -367,7 +370,9 @@ export async function runAttribution(
         randomization_seed: seed,
         input_feature_count: signalTable.signals.length,
         confidence_band: band,
-        output_summary: summary,
+        output_summary: noScopedSignals
+          ? `No signals matched the account platforms for this pair. ${summary}`
+          : summary,
         output: outputJson,
         started_at: startedAt,
         completed_at: completedAt,
@@ -381,6 +386,7 @@ export async function runAttribution(
         platform_b: right.platform,
         attributionRunId,
         confidence_band: band,
+        warning: noScopedSignals ? 'no_scoped_signals' : undefined,
         triage_verdict: triageOut?.verdict,
         reasoning_invoked: !!reasoningOutput,
         reasoning_declined: reasoningDeclined,
