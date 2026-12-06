@@ -91,3 +91,28 @@ it('rejects unsupported seed platforms and stores supported ones in canonical fo
   expect(repeated.status).toBe(200);
   expect(await repeated.json()).toMatchObject({ already_present: true });
 });
+
+it('reuses a legacy seed with a mixed-case platform', async () => {
+  const db = testDb();
+  const { id, accessToken } = await createInvestigation(db, { id: `seed-legacy-${crypto.randomUUID()}` });
+  await db.prepare(
+    `INSERT INTO seed_accounts (investigation_id, platform, account_identifier, basis_statement, added_at)
+     VALUES (?, 'Twitter', 'alpha_synth', 'Synthetic seed', '2026-01-05T00:00:00.000Z')`
+  ).bind(id).run();
+
+  const response = await worker.fetch(new Request(`http://localhost/investigations/${id}/seeds`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ platform: 'twitter', account: 'alpha_synth' }),
+  }), env);
+
+  expect(response.status).toBe(200);
+  expect(await response.json()).toMatchObject({ already_present: true });
+  const { results } = await db.prepare(
+    'SELECT platform FROM seed_accounts WHERE investigation_id = ?'
+  ).bind(id).all<{ platform: string }>();
+  expect(results).toEqual([{ platform: 'Twitter' }]);
+});
