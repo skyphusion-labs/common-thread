@@ -26,6 +26,8 @@ export function manifestStoreFor(
     remoteAppend: env.MANIFEST_REMOTE_APPEND,
     // The remote callback takes the guard. Holding it before the callback would
     // block the receiver on a lock owned by its caller.
+    // Keep guarded appends sequential within each ingest invocation so waiting
+    // database connections leave room for the lock holder's archive request.
     guardAppend: db && !env.MANIFEST_REMOTE_APPEND
       ? (write) => db.withTransaction(async (transaction) => {
         await lockActiveInvestigation(transaction, investigationId);

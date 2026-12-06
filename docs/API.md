@@ -244,7 +244,10 @@ already sealed.
 
 If the investigation is sealed while attribution is running, the run
 stops at its next write. Pairs already saved remain readable. A manifest append
-that has taken the investigation write lock finishes before the seal commits.
+that holds the investigation write lock finishes before the seal commits.
+The guard requires the database transaction to stay open through the archive
+write. If the transaction ends early, the archive write can finish after the
+seal commits.
 
 **Response `200`**
 
@@ -269,6 +272,8 @@ Refused when `status` is `sealed` or `archived` (immutable evidence records).
 - Removes all MySQL rows for the investigation in one transaction. The
   transaction blocks sealing and manifest appends while the archive is being
   deleted.
+- If a manifest append loses its database transaction while the archive write
+  is in progress, that write can finish after the purge.
 - If archive cleanup fails, the database deletion rolls back. Some archive
   objects may already be gone. Retry DELETE with the same token to finish
   the purge.
