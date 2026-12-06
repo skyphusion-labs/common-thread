@@ -17,6 +17,7 @@ interface MysqlQueryable {
     values?: unknown[]
   ): Promise<[T, unknown]>;
   end(): Promise<void>;
+  destroy(): void;
 }
 
 /** Result shape returned by prepare().run() / .all(). */
@@ -163,7 +164,9 @@ type UseMysqlConnection = <T>(query: (conn: MysqlQueryable) => Promise<T>) => Pr
 
 /**
  * Reuse one connection for a sequential group of calls. Each transaction in
- * the group still commits or rolls back independently.
+ * the group still commits or rolls back independently. Await each call before
+ * starting the next. Inside a transaction, use only its transaction handle.
+ * Using the outer scoped handle there also uses the transaction's connection.
  */
 export function withDatabaseConnection<T>(
   db: DatabaseClient,
@@ -173,12 +176,15 @@ export function withDatabaseConnection<T>(
 }
 
 class MysqlDatabase implements DatabaseClient {
+  private connectionInvalid = false;
+
   constructor(
     private config: MysqlConnectionConfig,
     private connection?: MysqlQueryable
   ) {}
 
   private async useConnection<T>(run: (connection: MysqlQueryable) => Promise<T>): Promise<T> {
+    if (this.connectionInvalid) throw new Error('Scoped MySQL connection is unusable');
     if (this.connection) return run(this.connection);
     const connection = await createMysqlConnection(this.config);
     try {
@@ -190,7 +196,13 @@ class MysqlDatabase implements DatabaseClient {
 
   async withConnection<T>(run: (db: DatabaseClient) => Promise<T>): Promise<T> {
     if (this.connection) return run(this);
-    return this.useConnection(connection => run(new MysqlDatabase(this.config, connection)));
+    const connection = await createMysqlConnection(this.config);
+    const scoped = new MysqlDatabase(this.config, connection);
+    try {
+      return await run(scoped);
+    } finally {
+      if (!scoped.connectionInvalid) await connection.end();
+    }
   }
 
   prepare(sql: string): PreparedStatement {
@@ -207,7 +219,14 @@ class MysqlDatabase implements DatabaseClient {
         await connection.query('COMMIT');
         return result;
       } catch (err) {
-        await connection.query('ROLLBACK').catch(() => {});
+        try {
+          await connection.query('ROLLBACK');
+        } catch {
+          if (this.connection) {
+            this.connectionInvalid = true;
+            connection.destroy();
+          }
+        }
         throw err;
       }
     });

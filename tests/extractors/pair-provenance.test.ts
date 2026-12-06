@@ -65,3 +65,23 @@ it('reuses the connection while keeping each feature transaction independent', a
       .toEqual({ name: 'first committed write' });
   });
 });
+
+it('discards the scoped connection when rollback fails', async () => {
+  const db = testDb();
+  const investigationId = `pair-rollback-${crypto.randomUUID()}`;
+  await createInvestigation(db, { id: investigationId, name: 'original name' });
+  await withDatabaseConnection(db, async scoped => {
+    await expect(scoped.withTransaction(async tx => {
+      const connection = await tx.prepare('SELECT CONNECTION_ID() AS id').first<{ id: number }>();
+      expect(connection?.id).toBeGreaterThan(0);
+      await tx.prepare('UPDATE investigations SET name = ? WHERE id = ?')
+        .bind('uncommitted write', investigationId).run();
+      await db.prepare('KILL CONNECTION ?').bind(connection?.id).run();
+      throw new Error('Original transaction failure');
+    })).rejects.toThrow('Original transaction failure');
+    await expect(scoped.withTransaction(async () => {}))
+      .rejects.toThrow('Scoped MySQL connection is unusable');
+  });
+  expect(await db.prepare('SELECT name FROM investigations WHERE id = ?').bind(investigationId).first())
+    .toEqual({ name: 'original name' });
+});
