@@ -76,6 +76,8 @@ export interface RunTwitterIngestPipelineContext {
   encKey?: CryptoKey | null;
   /** Leave the ingest job open when another platform pipeline still has to run. */
   skipComplete?: boolean;
+  /** A tracked ingest must still own its running job when it finishes. */
+  requireRunningJob?: boolean;
 }
 
 export interface TwitterIngestPipelineResult {
@@ -102,6 +104,7 @@ function hasNetworkData(payload: unknown): boolean {
 function manifestBinding(env: IngestPipelineEnv): ArchiveManifestBinding {
   return {
     ARCHIVE: env.archive as R2Bucket,
+    manifestDatabase: env.db,
     MANIFEST_COORDINATOR: env.manifestCoordinator,
     MANIFEST_REMOTE_APPEND: env.manifestRemoteAppend,
   };
@@ -292,7 +295,7 @@ export async function runTwitterIngestPipeline(
   }
 
   if (!ctx.skipComplete) {
-    await completeIngestJob(env.db, ctx.jobId, manifestHashes);
+    await completeIngestJob(env.db, ctx.jobId, manifestHashes, ctx.requireRunningJob ?? false);
   }
 
   return {

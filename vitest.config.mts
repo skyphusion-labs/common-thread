@@ -65,6 +65,7 @@ const nodeSuites = [
   'tests/extractors/twitter-scrapes.test.ts',
   'tests/extractors/engagement.test.ts',
   'tests/extractors/runner.test.ts',
+  'tests/extractors/pair-provenance.test.ts',
   'tests/extractors/platform-selection.test.ts',
   // §6.1.2 extractor version overwrite guard (#152)
   'tests/extractors/feature-write-policy.test.ts',
@@ -112,6 +113,7 @@ const nodeSuites = [
   'tests/extractors/artifact-key-roundtrip.test.ts',
   // Async attribution jobs (#69): DB-backed + worker.fetch, node project.
   'tests/attribution/jobs.test.ts',
+  'tests/workers/job-recovery.test.ts',
   'tests/attribution/async-dispatch.test.ts',
   // Pure unit suites that import ingest/archive modules (avoid workers-pool mysql2 load).
   'tests/extractors/profile-banner-visual.test.ts',

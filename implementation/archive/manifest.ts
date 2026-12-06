@@ -69,6 +69,9 @@ export interface ManifestStoreOptions {
    */
   coordinator?: DurableObjectNamespace;
 
+  /** Hold the investigation write lock until a local append finishes (§3.1.1). */
+  guardAppend?: (write: () => Promise<void>) => Promise<void>;
+
   /**
    * Remote append endpoint for out-of-Worker writers (VPC ingest container,
    * issue #110). When set, appends POST to the Worker which fronts the DO.
@@ -152,6 +155,14 @@ export class ManifestStore {
       throw new InvalidManifestLineError();
     }
 
+    if (this.options.guardAppend) {
+      await this.options.guardAppend(() => this.persistLine(line));
+      return;
+    }
+    await this.persistLine(line);
+  }
+
+  private async persistLine(line: string): Promise<void> {
     // Serialized path (issue #70): route the append through the per-investigation
     // Durable Object so concurrent writers cannot lose each other entries. Only
     // available when scoped by investigationId (the DO is keyed by it).

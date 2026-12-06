@@ -33,6 +33,7 @@ import {
 } from '../../implementation/attribution/jobs';
 import type { AttributionJobHandoff } from '../../implementation/attribution/handoff';
 import { InvestigationAccessError } from '../../implementation/investigations/access';
+import { withJobHeartbeat } from '../../implementation/workers/job-recovery';
 import { GENERIC_JOB_ERROR } from '../../implementation/workers/job-error';
 import { errorCodes } from '../../implementation/error-codes';
 
@@ -111,7 +112,7 @@ async function processJob(handoff: AttributionJobHandoff): Promise<void> {
   if (!claimed) return;
 
   try {
-    await runClaimedJob(db, handoff);
+    await withJobHeartbeat(db, 'attribution_jobs', handoff.jobId, () => runClaimedJob(db, handoff));
   } catch (err) {
     const message = err instanceof InvestigationAccessError && err.code === 'read_only'
       ? 'Investigation is read-only. Attribution stopped.'
@@ -188,6 +189,8 @@ async function runClaimedJob(db: DatabaseClient, handoff: AttributionJobHandoff)
     const completed = await completeAttributionJob(db, handoff.jobId, summaries.length, CONTAINER_NAME);
     if (completed) {
       console.log('[attribution] completed job with %d pairs (encrypted=%s)', summaries.length, isEncrypted);
+    } else {
+      console.warn('[attribution] job lost its running claim before completion');
     }
   } finally {
     encKey = null;

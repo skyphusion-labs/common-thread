@@ -300,11 +300,14 @@ CREATE TABLE ingest_jobs (
   raw_file_hashes   TEXT,
   container_name    VARCHAR(255),
   started_at        VARCHAR(64),
+  heartbeat_at      VARCHAR(64),
   completed_at      VARCHAR(64),
   error_message     TEXT,
   created_at        VARCHAR(64) NOT NULL,
   INDEX idx_ingest_jobs_investigation (investigation_id),
   INDEX idx_ingest_jobs_status (status),
+  INDEX idx_ingest_jobs_queued_deadline (status, created_at),
+  INDEX idx_ingest_jobs_heartbeat (status, heartbeat_at),
   CONSTRAINT fk_ingest_jobs_investigation
     FOREIGN KEY (investigation_id) REFERENCES investigations(id)
 ) ENGINE=InnoDB;
@@ -324,11 +327,14 @@ CREATE TABLE attribution_jobs (
   pair_count        INT,
   container_name    VARCHAR(255),
   started_at        VARCHAR(64),
+  heartbeat_at      VARCHAR(64),
   completed_at      VARCHAR(64),
   error_message     TEXT,
   created_at        VARCHAR(64) NOT NULL,
   INDEX idx_attribution_jobs_investigation (investigation_id),
   INDEX idx_attribution_jobs_status (status),
+  INDEX idx_attribution_jobs_queued_deadline (status, created_at),
+  INDEX idx_attribution_jobs_heartbeat (status, heartbeat_at),
   CONSTRAINT fk_attribution_jobs_investigation
     FOREIGN KEY (investigation_id) REFERENCES investigations(id)
 ) ENGINE=InnoDB;
@@ -344,5 +350,5 @@ CREATE TABLE schema_metadata (
 ) ENGINE=InnoDB;
 
 INSERT INTO schema_metadata (`key`, value, updated_at) VALUES
-  ('schema_version', '0016', '1970-01-01T00:00:00.000Z'),
+  ('schema_version', '0017', '1970-01-01T00:00:00.000Z'),
   ('schema_initialized_at', '1970-01-01T00:00:00.000Z', '1970-01-01T00:00:00.000Z');

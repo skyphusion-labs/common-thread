@@ -157,6 +157,7 @@ async function runTimelineIngest<Post>(
   const handles = spec.handles(ctx.payload);
   const archiveEnv = {
     ARCHIVE: env.archive as R2Bucket,
+    manifestDatabase: env.db,
     MANIFEST_COORDINATOR: env.manifestCoordinator,
     MANIFEST_REMOTE_APPEND: env.manifestRemoteAppend,
   };
@@ -229,7 +230,7 @@ async function runTimelineIngest<Post>(
     encKey,
   });
   if (!ctx.skipComplete) {
-    await completeIngestJob(env.db, ctx.jobId, timelineArchive.manifestHashes);
+    await completeIngestJob(env.db, ctx.jobId, timelineArchive.manifestHashes, ctx.requireRunningJob ?? false);
   }
   return {
     investigationId: ctx.investigationId,

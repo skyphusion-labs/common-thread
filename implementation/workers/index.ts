@@ -107,6 +107,7 @@ import {
 } from './contact';
 // Driver-error fields that are safe to log (no message, no stack, no err.sql).
 import { errorCodes } from '../error-codes';
+import { recoverStalledJobs } from './job-recovery';
 
 export interface Env {
   DB: Hyperdrive;
@@ -188,6 +189,16 @@ export interface Env {
 }
 
 export default {
+  async scheduled(_controller: ScheduledController, env: Env): Promise<void> {
+    try {
+      const recovered = await recoverStalledJobs(resolveDatabase(env.DB));
+      if (recovered) console.log('Recovered stalled jobs: %d', recovered);
+    } catch (err) {
+      console.error('Could not recover stalled jobs:', JSON.stringify(errorCodes(err)));
+      throw new Error('Stalled job recovery failed.');
+    }
+  },
+
   async fetch(request: Request, env: Env): Promise<Response> {
     // Optional §5.4.4 dual-write: when enabled, wrap ARCHIVE so every put/delete
     // mirrors to ARCHIVE_REPLICA. Default deploys leave the flag unset.
@@ -672,7 +683,11 @@ async function handleInternalManifestAppend(ctx: RouteContext): Promise<Response
   if (body instanceof Response) return body;
 
   const manifest = manifestStoreFor(
-    { ARCHIVE: env.ARCHIVE, MANIFEST_COORDINATOR: env.MANIFEST_COORDINATOR },
+    {
+      ARCHIVE: env.ARCHIVE,
+      manifestDatabase: resolveDatabase(env.DB),
+      MANIFEST_COORDINATOR: env.MANIFEST_COORDINATOR,
+    },
     investigationId
   );
 
@@ -697,6 +712,9 @@ async function handleInternalManifestAppend(ctx: RouteContext): Promise<Response
     try {
       await manifest.writeLine(body.line);
     } catch (err) {
+      if (err instanceof InvestigationAccessError) {
+        return jsonResponse({ error: err.message, code: err.code }, accessErrorStatus(err.code));
+      }
       // Paper §5.4.3: distinguish record validation from archive write failures.
       if (err instanceof InvalidManifestLineError) {
         return jsonResponse({ error: 'Invalid manifest line', code: 'bad_manifest_line' }, 400);
@@ -728,7 +746,14 @@ async function handleInternalManifestAppend(ctx: RouteContext): Promise<Response
     );
   }
 
-  await manifest.append(body.entry);
+  try {
+    await manifest.append(body.entry);
+  } catch (err) {
+    if (err instanceof InvestigationAccessError) {
+      return jsonResponse({ error: err.message, code: err.code }, accessErrorStatus(err.code));
+    }
+    throw err;
+  }
   return new Response(null, { status: 204 });
 }
 

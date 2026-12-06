@@ -94,7 +94,8 @@ it('admits one container claim and preserves the terminal result', async () => {
     "INSERT INTO ingest_jobs (job_id, investigation_id, provider, status, created_at) VALUES (?, ?, 'twitter', 'running', ?)"
   ).bind(failedJobId, id, new Date().toISOString()).run();
   await failIngestJob(db, failedJobId, GENERIC_JOB_ERROR);
-  await completeIngestJob(db, failedJobId, ['synthetic-hash']);
+  await expect(completeIngestJob(db, failedJobId, ['synthetic-hash']))
+    .rejects.toThrow('Ingest job lost its running claim.');
   const failed = await db.prepare('SELECT status, manifest_hashes FROM ingest_jobs WHERE job_id = ?')
     .bind(failedJobId)
     .first<{ status: string; manifest_hashes: string | null }>();
