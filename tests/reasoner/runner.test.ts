@@ -50,6 +50,7 @@ vi.mock('../../implementation/archive/manifest', () => ({
   },
 }));
 
+import { queryInvestigationFeatures } from '../../implementation/features/query';
 import { runAttribution } from '../../implementation/reasoner/runner';
 import type { PresentedSignal, ReasoningClaim } from '../../implementation/reasoner/types';
 import {
@@ -61,7 +62,6 @@ import {
   readAttributionRuns,
   startExtractorRun,
 } from '../helpers/db';
-import { queryInvestigationFeatures } from '../../implementation/features/query';
 import { env, testDb, testReasonerEnv } from '../helpers/test-env';
 import {
   mockGatewayHttpError,
