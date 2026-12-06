@@ -1266,7 +1266,13 @@ async function handleAttribute(ctx: RouteContext): Promise<Response> {
       randomizationSeed,
       encKey: ctx.encKey ?? null,
     }
-  );
+  ).catch((err: unknown) => {
+    if (err instanceof InvestigationAccessError) {
+      return jsonResponse({ error: err.message, code: err.code }, accessErrorStatus(err.code));
+    }
+    throw err;
+  });
+  if (summaries instanceof Response) return summaries;
 
   return jsonResponse({
     investigationId,

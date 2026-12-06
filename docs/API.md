@@ -242,6 +242,9 @@ capability token. Requires `status: active`.
 Mark an investigation read-only. Requires capability token. Idempotent when
 already sealed.
 
+If the investigation is sealed while attribution is running, the run
+stops at its next write. Pairs already saved remain readable.
+
 **Response `200`**
 
 ```json

@@ -29,6 +29,7 @@
  */
 
 import { loadActiveSeedAccounts } from '../investigations/seeds';
+import { lockActiveInvestigation } from '../investigations/write-guard';
 import { ManifestStore } from '../archive/manifest';
 import type { DatabaseClient } from '../db';
 import {
@@ -155,6 +156,11 @@ export async function runAttribution(
   env: ReasonerRunnerEnv,
   options: RunAttributionOptions
 ): Promise<AttributionRunSummary[]> {
+  // Reject jobs that started after the seal before reading evidence or calling a model.
+  await env.DB.withTransaction((transaction) =>
+    lockActiveInvestigation(transaction, options.investigationId)
+  );
+
   const manifest = new ManifestStore({
     bucket: env.ARCHIVE,
     investigationId: options.investigationId,
@@ -1199,38 +1205,42 @@ async function writeAttributionRun(
   const outputSummaryCell = await packTextCell(row.output_summary, ctx);
   const outputJsonCell = await packTextCell(JSON.stringify(row.output), ctx);
 
-  const result = await db
-    .prepare(
-      `INSERT INTO attribution_runs (
-         investigation_id, account_a, account_b, platform_a, platform_b,
-         model_name, model_version, reasoning_prompt_version,
-         prompt_sha256, randomization_seed,
-         input_feature_count, confidence_band,
-         output_summary, output_json,
-         started_at, completed_at, manifest_hash_at_run
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    )
-    .bind(
-      row.investigation_id,
-      left.account,
-      right.account,
-      left.platform,
-      right.platform,
-      row.model_name,
-      row.model_version,
-      row.reasoning_prompt_version,
-      row.prompt_sha256 ?? null,
-      row.randomization_seed,
-      row.input_feature_count,
-      row.confidence_band,
-      outputSummaryCell,
-      outputJsonCell,
-      row.started_at,
-      row.completed_at,
-      row.manifest_hash_at_run
-    )
-    .run();
-  return result.meta.last_row_id as number;
+  // Paper §3.1: the seal and each evidence write serialize on the investigation row.
+  return db.withTransaction(async (transaction) => {
+    await lockActiveInvestigation(transaction, row.investigation_id);
+    const result = await transaction
+      .prepare(
+        `INSERT INTO attribution_runs (
+           investigation_id, account_a, account_b, platform_a, platform_b,
+           model_name, model_version, reasoning_prompt_version,
+           prompt_sha256, randomization_seed,
+           input_feature_count, confidence_band,
+           output_summary, output_json,
+           started_at, completed_at, manifest_hash_at_run
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .bind(
+        row.investigation_id,
+        left.account,
+        right.account,
+        left.platform,
+        right.platform,
+        row.model_name,
+        row.model_version,
+        row.reasoning_prompt_version,
+        row.prompt_sha256 ?? null,
+        row.randomization_seed,
+        row.input_feature_count,
+        row.confidence_band,
+        outputSummaryCell,
+        outputJsonCell,
+        row.started_at,
+        row.completed_at,
+        row.manifest_hash_at_run
+      )
+      .run();
+    return result.meta.last_row_id as number;
+  });
 }
 
 // ---------------------------------------------------------------------------
