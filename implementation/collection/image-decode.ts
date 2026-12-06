@@ -10,6 +10,7 @@ import { parseJpegExif, type ParsedExif } from '../extractors/visual/exif-parser
 import { computeHistogram } from '../extractors/visual/color-palette';
 import { dhash, dhashToHex } from '../extractors/visual/dhash';
 import { phash, phashToHex } from '../extractors/visual/phash';
+import { checkImagePixelCount, readImageDimensions } from './image-dimensions';
 import { MAX_IMAGE_FETCH_BYTES, validateImageFetchUrl } from './safe-image-url';
 
 export interface FetchedImageFeatures {
@@ -70,14 +71,20 @@ export async function decodeImageBytesToRgba(bytes: Uint8Array): Promise<Decoded
     throw new ImageDecoderUnavailableError('Image APIs unavailable in this runtime');
   }
 
-  const blob = new workersGlobal.Blob([new Uint8Array(bytes)]);
+  // Paper §4.5.1: derive hashes only when the encoded input can pass a pixel
+  // bound before the decoder runs. Keep byte hashes for skipped images.
+  const dimensions = readImageDimensions(bytes);
+  if (!dimensions) throw new Error('Unsupported or invalid image dimensions');
+  checkImagePixelCount(dimensions);
+  const blob = new workersGlobal.Blob([bytes]);
 
   const bitmap = await workersGlobal.createImageBitmap(blob);
   try {
     const width = bitmap.width;
     const height = bitmap.height;
-    if (width <= 0 || height <= 0) {
-      throw new Error('decodeImageBytesToRgba: invalid dimensions');
+    checkImagePixelCount({ width, height });
+    if (width * height !== dimensions.width * dimensions.height) {
+      throw new Error('Decoded image dimensions differ from the header');
     }
 
     const canvas = new workersGlobal.OffscreenCanvas(width, height);

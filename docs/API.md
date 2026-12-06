@@ -437,7 +437,9 @@ inline otherwise).
 Requires capability token. Requires `status: active`.
 
 Default Twitter ingest in Workers and Node can download image bytes and
-compute SHA-256. It does not decode images for dHash, pHash, or palettes.
+compute SHA-256. It does not decode images for dHash, pHash, or palettes. Where the
+runtime provides an image decoder, static PNG and JPEG images must pass a
+four-million-pixel limit before decoding.
 The `posted_image_corpus` run records collection coverage in
 `extractor_runs.configuration_json.image_decode`. The `skipped_by_cap` count
 covers images that still need enrichment after the download limit is reached.
