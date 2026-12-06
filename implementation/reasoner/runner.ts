@@ -28,6 +28,7 @@
  *     sufficient/degraded flags in the signal table.
  */
 
+import { LEGACY_DELETION_EVENT_TYPE, LEGACY_DELETION_EXTRACTOR_NAME } from '../features/legacy-recollection';
 import { loadActiveSeedAccounts } from '../investigations/seeds';
 import { lockActiveInvestigation } from '../investigations/write-guard';
 import { ManifestStore } from '../archive/manifest';
@@ -903,6 +904,7 @@ async function loadEventSignals(
   identity: AccountIdentity,
   encKey: CryptoKey | null = null
 ): Promise<PresentedSignal[]> {
+  // §5.5.2: legacy Twitter timeline diffs recorded omissions without a source check.
   const sql = `
     SELECT
       ef.id,
@@ -919,12 +921,16 @@ async function loadEventSignals(
     WHERE ef.investigation_id = ?
       AND ef.superseded_at IS NULL
       AND ef.platform = ? AND ef.account_identifier = ?
+      AND NOT (ef.event_type = ? AND ef.extractor_name = ?)
     ORDER BY ef.event_timestamp, ef.event_type, ef.id
     LIMIT ${MAX_PAIR_EVENT_SIGNALS}
   `;
   const res = await db
     .prepare(sql)
-    .bind(investigationId, identity.platform, identity.account)
+    .bind(
+      investigationId, identity.platform, identity.account,
+      LEGACY_DELETION_EVENT_TYPE, LEGACY_DELETION_EXTRACTOR_NAME
+    )
     .all<EventSignalRow>();
   const rows = res.results ?? [];
   if (rows.length === 0) return [];

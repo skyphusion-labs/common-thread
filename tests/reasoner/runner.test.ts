@@ -50,6 +50,7 @@ vi.mock('../../implementation/archive/manifest', () => ({
   },
 }));
 
+import { queryInvestigationFeatures } from '../../implementation/features/query';
 import { runAttribution } from '../../implementation/reasoner/runner';
 import { sealInvestigationIfActive } from '../../implementation/investigations/write-guard';
 import type { PresentedSignal, ReasoningClaim } from '../../implementation/reasoner/types';
@@ -171,6 +172,42 @@ async function buildTwoAccountScenario(opts: ScenarioOpts): Promise<{
 // ---------------------------------------------------------------------------
 
 describe('runAttribution', () => {
+  it('excludes unverified legacy deletion signals from new attribution', async () => {
+    const investigationId = `legacy-recollection-${crypto.randomUUID()}`;
+    await buildTwoAccountScenario({ investigationId });
+    const db = testDb();
+    const timestamp = '2026-01-01T00:00:00.000Z';
+    for (const [eventType, extractor] of [
+      ['tweet_deletion', 'recollection_twitter'],
+      ['observed_reply', 'test_events'],
+    ]) {
+      await db.prepare(
+        `INSERT INTO event_features (investigation_id, platform, account_identifier,
+           event_timestamp, event_type, extracted_at, extractor_name, extractor_version)
+         VALUES (?, 'twitter', 'alice', ?, ?, ?, ?, '1.0.0')`
+      ).bind(investigationId, timestamp, eventType, timestamp, extractor).run();
+    }
+    mockTriageResponse({ verdict: 'obviously_not_coordinated' });
+
+    const fetch = vi.spyOn(globalThis, 'fetch');
+    try {
+      await runAttribution(testReasonerEnv(), { investigationId });
+      const prompt = String(fetch.mock.calls[0]?.[1]?.body);
+      expect(prompt).toContain('observed_reply');
+      expect(prompt).not.toContain('tweet_deletion');
+    } finally {
+      fetch.mockRestore();
+    }
+    const { event_features: events } = await queryInvestigationFeatures(env.DB, {
+      investigationId,
+      scope: 'event',
+    });
+    expect(events.find((event) => event.event_type === 'tweet_deletion'))
+      .toMatchObject({ unverified: true });
+    expect(events.find((event) => event.event_type === 'observed_reply')?.unverified)
+      .toBeUndefined();
+  });
+
   it('records an insufficient row when triage filters the pair', async () => {
     const investigationId = `inv_triage_filter-${Date.now()}`;
     const { pair } = await buildTwoAccountScenario({
