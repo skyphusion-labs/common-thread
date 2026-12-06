@@ -1,8 +1,8 @@
 /**
  * Image decode helpers for the collection layer.
  *
- * Uses Web APIs available in the Workers runtime (createImageBitmap,
- * OffscreenCanvas) to produce RGBA buffers for dHash computation.
+ * Uses createImageBitmap and OffscreenCanvas when the runtime provides them.
+ * Encoded image decoding is unavailable in the current Workers and Node runtimes.
  */
 
 import { sha256 } from '../archive/hash';
@@ -13,6 +13,7 @@ import { phash, phashToHex } from '../extractors/visual/phash';
 import { MAX_IMAGE_FETCH_BYTES, validateImageFetchUrl } from './safe-image-url';
 
 export interface FetchedImageFeatures {
+  decodeStatus: 'decoded' | 'unavailable' | 'failed';
   dhash: string | null;
   phash: string | null;
   sha256: string | null;
@@ -50,6 +51,10 @@ export interface DecodedImage {
   height: number;
 }
 
+export class ImageDecoderUnavailableError extends Error {
+  override name = 'ImageDecoderUnavailableError';
+}
+
 /**
  * Decode image bytes to an RGBA buffer via createImageBitmap.
  */
@@ -62,7 +67,7 @@ export async function decodeImageBytesToRgba(bytes: Uint8Array): Promise<Decoded
   }
 
   if (!workersGlobal.createImageBitmap || !workersGlobal.OffscreenCanvas || !workersGlobal.Blob) {
-    throw new Error('decodeImageBytesToRgba: image APIs unavailable in this runtime');
+    throw new ImageDecoderUnavailableError('Image APIs unavailable in this runtime');
   }
 
   const blob = new workersGlobal.Blob([new Uint8Array(bytes)]);
@@ -133,14 +138,16 @@ export async function fetchUrlImageFeatures(url: string): Promise<FetchedImageFe
         paletteHist = null;
       }
       return {
+        decodeStatus: 'decoded',
         dhash: dhashToHex(dhash(rgba, width, height)),
         phash: phashToHex(phash(rgba, width, height)),
         sha256: contentHash,
         exif,
         paletteHist,
       };
-    } catch {
+    } catch (err) {
       return {
+        decodeStatus: err instanceof ImageDecoderUnavailableError ? 'unavailable' : 'failed',
         dhash: null,
         phash: null,
         sha256: contentHash,

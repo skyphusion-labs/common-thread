@@ -59,7 +59,8 @@ describe('engagement event pipeline', () => {
       `SELECT JSON_UNQUOTE(JSON_EXTRACT(e.event_data_json, '$.target_post_id')) AS target
        FROM event_features e
        JOIN event_feature_provenance p ON p.event_feature_id = e.id
-       WHERE e.investigation_id = ? AND e.event_type = 'repost' AND e.event_timestamp = ?
+       WHERE e.investigation_id = ? AND e.superseded_at IS NULL
+         AND e.event_type = 'repost' AND e.event_timestamp = ?
        ORDER BY target`
     ).bind(investigationId, createdAt).all<{ target: string }>();
     expect(results).toEqual([{ target: 'target-1' }, { target: 'target-2' }]);

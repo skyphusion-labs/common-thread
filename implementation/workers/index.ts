@@ -111,7 +111,7 @@ import {
   HOSTED_API_CONTACT_NOTICE,
 } from './contact';
 // Driver-error fields that are safe to log (no message, no stack, no err.sql).
-import { errorCodes } from '../../bench/error-codes';
+import { errorCodes } from '../error-codes';
 
 export interface Env {
   DB: Hyperdrive;
@@ -1265,7 +1265,13 @@ async function handleAttribute(ctx: RouteContext): Promise<Response> {
       randomizationSeed,
       encKey: ctx.encKey ?? null,
     }
-  );
+  ).catch((err: unknown) => {
+    if (err instanceof InvestigationAccessError) {
+      return jsonResponse({ error: err.message, code: err.code }, accessErrorStatus(err.code));
+    }
+    throw err;
+  });
+  if (summaries instanceof Response) return summaries;
 
   return jsonResponse({
     investigationId,
@@ -1740,6 +1746,7 @@ async function countAttributionAccounts(
         env.DB,
         `SELECT DISTINCT account_identifier, platform FROM account_features
          WHERE investigation_id = ?
+           AND superseded_at IS NULL
            AND account_identifier IN (${unresolved.map(() => '?').join(', ')})`,
         [investigationId, ...unresolved]
       );
