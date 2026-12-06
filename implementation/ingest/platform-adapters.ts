@@ -157,6 +157,7 @@ async function runTimelineIngest<Post>(
   const handles = spec.handles(ctx.payload);
   const archiveEnv = {
     ARCHIVE: env.archive as R2Bucket,
+    manifestDatabase: env.db,
     MANIFEST_COORDINATOR: env.manifestCoordinator,
     MANIFEST_REMOTE_APPEND: env.manifestRemoteAppend,
   };

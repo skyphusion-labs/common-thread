@@ -25,6 +25,8 @@ import { InvestigationAccessError } from '../../implementation/investigations/ac
 import { persistAttributionMetadata } from '../../implementation/investigations/attribution-metadata';
 import { investigationManifestPath } from '../../implementation/archive/paths';
 import { MAX_MANIFEST_ENTRY_BYTES } from '../../implementation/workers/index';
+import { manifestStoreFor } from '../../implementation/ingest/manifest-env';
+import { purgeInvestigation } from '../../implementation/investigations/purge';
 
 function uid(prefix: string): string {
   return `${prefix}-${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
@@ -329,6 +331,59 @@ describe('sealed investigation refuses every guarded mutation end-to-end', () =>
       .first<{ metadata_json: string | null }>();
     expect(row?.metadata_json).toContain('"id":"keep"');
     expect(row?.metadata_json).not.toContain('"id":"new"');
+  });
+
+  it.each(['seal', 'purge'] as const)('orders an in-flight manifest append before %s', async (operation) => {
+    const id = uid('manifest-lifecycle');
+    await createInvestigation(testDb(), { id });
+    const key = investigationManifestPath(id);
+    const started = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    const archive = {
+      ...env.ARCHIVE,
+      async get(path: string) {
+        if (path === key) {
+          started.resolve();
+          await resume.promise;
+        }
+        return env.ARCHIVE.get(path);
+      },
+    } as R2Bucket;
+    const line = '{"hash":"synthetic"}\n';
+    const manifest = manifestStoreFor({ ARCHIVE: archive, manifestDatabase: testDb() }, id);
+    const remote = () => worker.fetch(new Request(`http://localhost/internal/manifest/${id}/append`, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer fixture-ingest-secret', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ line }),
+    }), { ...env, ARCHIVE: archive, INGEST_SECRET: 'fixture-ingest-secret' });
+    const append = operation === 'seal' ? manifest.writeLine(line) : remote().then(res => {
+      expect(res.status).toBe(204);
+    });
+    await Promise.race([started.promise, append]);
+
+    const lifecycle = operation === 'seal'
+      ? sealInvestigationIfActive(env.DB, id, new Date().toISOString())
+      : purgeInvestigation(env.DB, archive, id);
+    try {
+      const wentFirst = await Promise.race([
+        lifecycle.then(() => true),
+        new Promise<boolean>(resolve => setTimeout(() => resolve(false), 100)),
+      ]);
+      expect(wentFirst).toBe(false);
+    } finally {
+      resume.resolve();
+      await Promise.allSettled([append, lifecycle]);
+    }
+    await append;
+    await lifecycle;
+
+    if (operation === 'seal') {
+      await expect(manifest.writeLine(line)).rejects.toMatchObject({ code: 'read_only' });
+      expect(await (await env.ARCHIVE.get(key))?.text()).toBe(line);
+    } else {
+      expect((await remote()).status).toBe(404);
+      expect(await env.ARCHIVE.head(key)).toBeNull();
+    }
   });
 
   it('POST /internal/manifest/:id/append is refused on sealed', async () => {
