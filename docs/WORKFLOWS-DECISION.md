@@ -52,3 +52,18 @@ The proposal keeps the Worker as the entry point and leaves the whole-app
 container migration from #356 outside its scope. Keep the existing job paths
 for encrypted investigations and caller credentials until a later review
 establishes an execution path consistent with the privacy commitment.
+
+## Local retry prototype
+
+Run `npm test -- --project workflows-proof`. The test uses the Workers
+runtime and a local R2 binding. Its Workflow input contains only a synthetic
+archive reference. The job ID names the instance and its checkpoint.
+
+The first attempt creates one checkpoint and then raises a synthetic error.
+The retry reads that checkpoint and completes. The test verifies that repeated
+submission uses the same job ID and leaves the checkpoint unchanged. A second
+test verifies that a request with additional fields never creates an instance.
+
+This exercises provider retry and duplicate submission in local tests. The
+prototype uses an isolated test configuration. The eventual ingest path must
+test its MySQL batch and progress marker in one transaction.
