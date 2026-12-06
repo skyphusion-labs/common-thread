@@ -1498,6 +1498,9 @@ async function runIngestUpload(
 }
 
 function mapIngestError(err: unknown): Response {
+  if (err instanceof InvestigationAccessError) {
+    return jsonResponse({ error: err.message, code: err.code }, accessErrorStatus(err.code));
+  }
   if (err instanceof EncryptedIngestKeyRequiredError) {
     return jsonResponse(
       {

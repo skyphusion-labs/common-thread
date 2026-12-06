@@ -62,6 +62,7 @@ const nodeSuites = [
   'tests/bench/error-codes.test.ts',
   'tests/containers/pdf-worker.test.ts',
   'tests/bench/admin-sql.test.ts',
+  'tests/scripts/inspect-apify-run.test.ts',
   'tests/extractors/twitter-scrapes.test.ts',
   'tests/extractors/engagement.test.ts',
   'tests/extractors/runner.test.ts',
@@ -191,7 +192,15 @@ export default defineConfig({
           pool: 'workers',
           include: ['tests/**/*.test.ts'],
           // Node-only suites do not belong in the workers pool.
-          exclude: [...nodeSuites],
+          exclude: [...nodeSuites, 'tests/workflows/**'],
+        },
+      },
+      {
+        plugins: [cloudflareTest({ wrangler: { configPath: './tests/workflows/wrangler.test.toml' } })],
+        test: {
+          name: 'workflows-proof',
+          pool: 'workers',
+          include: ['tests/workflows/**/*.test.ts'],
         },
       },
       // --- Node suites (real MySQL via mysql2; fake R2 + undici MockAgent) ---

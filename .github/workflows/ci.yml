@@ -37,7 +37,7 @@ jobs:
       - name: Materialize wrangler.toml
         run: cp wrangler.toml.example wrangler.toml
       - name: Workers-pool tests
-        run: npx vitest run --project workers
+        run: npx vitest run --project workers --project workflows-proof
 
   db-tests:
     # DB-backed (node) suites against a real MySQL. Hosted runner + service

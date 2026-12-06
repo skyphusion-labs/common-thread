@@ -2,8 +2,7 @@
  * Color-palette corpus building for Apify Twitter ingest (§4.5.6).
  */
 
-import { openArchiveStore } from '../archive/store';
-import { manifestStoreFor, type ArchiveManifestBinding } from './manifest-env';
+import { ingestArchiveStoreFor, manifestStoreFor, type ArchiveManifestBinding } from './manifest-env';
 
 export const APIFY_TWITTER_COLOR_PALETTE_CORPUS_TOOL = 'apify-twitter-color-palette-corpus';
 export const COLOR_PALETTE_CORPUS_MIME = 'application/x-color-palette-corpus';
@@ -31,7 +30,7 @@ export async function archiveColorPaletteCorpora(
     toolVersion?: string;
   }
 ): Promise<ArchiveColorPaletteCorporaResult> {
-  const archive = openArchiveStore(env.ARCHIVE, options.investigationId, options.encKey);
+  const archive = ingestArchiveStoreFor(env.ARCHIVE, options.investigationId, options.encKey, env.manifestDatabase);
   const manifest = manifestStoreFor(env, options.investigationId, options.encKey);
   const toolVersion = options.toolVersion ?? '1';
   const manifestHashes: string[] = [];

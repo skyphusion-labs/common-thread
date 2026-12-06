@@ -4,6 +4,7 @@ import { completeIngestJob } from '../../implementation/ingest/jobs';
 import { completeAttributionJob } from '../../implementation/attribution/jobs';
 import { recordJobHeartbeat, recoverStalledJobs, withJobHeartbeat } from '../../implementation/workers/job-recovery';
 import { createInvestigation } from '../helpers/db';
+import { beginExtractorRun } from '../../implementation/extractors/run-record';
 import { testDb } from '../helpers/test-env';
 
 it.each(['ingest_jobs', 'attribution_jobs'] as const)('recovers only stale claims and expired queue entries in %s', async (table) => {
@@ -79,4 +80,41 @@ it('renews a live busy job and stops its timer when work ends', async () => {
   } finally {
     vi.useRealTimers();
   }
+});
+
+it('reconciles only unfinished extractor runs owned by a failed ingest job', async () => {
+  const db = testDb();
+  const investigationId = `recovery-extractor-${crypto.randomUUID()}`;
+  await createInvestigation(db, { id: investigationId });
+  const lost = `lost-${crypto.randomUUID()}`;
+  const healthy = `healthy-${crypto.randomUUID()}`;
+  for (const [jobId, heartbeat] of [[lost, '2001-01-01T00:00:00.000Z'], [healthy, new Date().toISOString()]]) {
+    await db.prepare(
+      `INSERT INTO ingest_jobs (job_id, investigation_id, provider, status, created_at, heartbeat_at)
+       VALUES (?, ?, 'twitter', 'running', ?, ?)`
+    ).bind(jobId, investigationId, heartbeat, heartbeat).run();
+  }
+  const opts = {
+    investigationId, extractorName: 'fixture', extractorVersion: '1',
+    manifestHash: 'f'.repeat(64), startedAt: new Date().toISOString(),
+  };
+  const stale = await beginExtractorRun(db, { ...opts, ingestJobId: lost });
+  const completed = await beginExtractorRun(db, { ...opts, ingestJobId: lost });
+  const live = await beginExtractorRun(db, { ...opts, ingestJobId: healthy });
+  const standalone = await beginExtractorRun(db, opts);
+  await db.prepare("UPDATE extractor_runs SET status = 'completed' WHERE id = ?").bind(completed).run();
+
+  await recoverStalledJobs(db);
+  await recoverStalledJobs(db);
+  await expect(beginExtractorRun(db, { ...opts, ingestJobId: lost })).rejects.toThrow('no longer running');
+
+  const { results } = await db.prepare(
+    'SELECT id, status, ingest_job_id FROM extractor_runs WHERE investigation_id = ? ORDER BY id'
+  ).bind(investigationId).all();
+  expect(results).toEqual([
+    { id: stale, status: 'failed', ingest_job_id: lost },
+    { id: completed, status: 'completed', ingest_job_id: lost },
+    { id: live, status: 'running', ingest_job_id: healthy },
+    { id: standalone, status: 'running', ingest_job_id: null },
+  ]);
 });

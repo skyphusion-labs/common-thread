@@ -7,9 +7,8 @@
  * are downloaded.
  */
 
-import { openArchiveStore } from '../archive/store';
 import { mergeHistograms } from '../extractors/visual/color-palette';
-import { manifestStoreFor, type ArchiveManifestBinding } from './manifest-env';
+import { ingestArchiveStoreFor, manifestStoreFor, type ArchiveManifestBinding } from './manifest-env';
 import { fetchUrlImageFeatures } from '../collection/image-decode';
 import { validateImageFetchUrl } from '../collection/safe-image-url';
 import type { AccountExifCorpus } from './apify-exif-corpus';
@@ -291,7 +290,7 @@ export async function archivePostedImageCorpora(
     toolVersion?: string;
   }
 ): Promise<ArchivePostedImageCorporaResult> {
-  const archive = openArchiveStore(env.ARCHIVE, options.investigationId, options.encKey);
+  const archive = ingestArchiveStoreFor(env.ARCHIVE, options.investigationId, options.encKey, env.manifestDatabase);
   const manifest = manifestStoreFor(env, options.investigationId, options.encKey);
   const toolVersion = options.toolVersion ?? '1';
   const manifestHashes: string[] = [];

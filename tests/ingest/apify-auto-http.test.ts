@@ -161,7 +161,11 @@ describe('POST /ingest/apify', { timeout: 40_000 }, () => {
   });
 
   it('splits a mixed Twitter + Bluesky upload on POST /ingest/apify', async () => {
-    const created = await createInvestigation(testDb(), { id: uid('apify-mixed-bsky') });
+    const db = testDb();
+    const created = await createInvestigation(db, {
+      id: uid('apify-mixed-bsky'),
+      metadata: { triggering_events: [{ id: 'fixture', timestamp: '2026-01-01T00:00:00.000Z' }] },
+    });
     const res = await worker.fetch(
       new Request(`http://localhost/investigations/${created.id}/ingest/apify`, {
         method: 'POST',
@@ -178,18 +182,45 @@ describe('POST /ingest/apify', { timeout: 40_000 }, () => {
             user: { screen_name: 'finchlowe_synth' },
           },
           {
+            id_str: '1002',
+            full_text: 'A second synthetic Twitter account contributes to the pair.',
+            created_at: '2026-01-01T23:17:00.000Z',
+            url: 'https://x.com/bunting_synth/status/1002',
+            user: { screen_name: 'bunting_synth' },
+          },
+          {
             text: 'The atlas annotates these coordinates as promised.',
             createdAt: '2026-01-02T12:00:00.000Z',
             authorHandle: 'finchlowe.bsky.social',
             uri: 'at://did:plc:finch/app.bsky.feed.post/1',
             url: 'https://bsky.app/profile/finchlowe.bsky.social/post/1',
           },
+          {
+            text: 'A second synthetic Bluesky account contributes to the pair.',
+            createdAt: '2026-01-02T12:01:00.000Z',
+            authorHandle: 'bunting.bsky.social',
+            uri: 'at://did:plc:bunting/app.bsky.feed.post/2',
+            url: 'https://bsky.app/profile/bunting.bsky.social/post/2',
+          },
         ]),
       }),
       env
     );
     expect(res.status).toBe(200);
-    const platforms = await testDb()
+    const { jobId } = (await res.json()) as { jobId: string };
+    expect(jobId).toEqual(expect.any(String));
+
+    const runs = await db.prepare(
+      'SELECT extractor_name, ingest_job_id FROM extractor_runs WHERE investigation_id = ?'
+    ).bind(created.id).all<{ extractor_name: string; ingest_job_id: string | null }>();
+    const recorded = runs.results ?? [];
+    expect(recorded.map(row => row.extractor_name)).toEqual(expect.arrayContaining([
+      'response_latency_temporal', 'stylometric_bluesky',
+      'engagement_events_twitter', 'co_engagement_timing_network',
+    ]));
+    expect([...new Set(recorded.map(row => row.ingest_job_id))]).toEqual([jobId]);
+
+    const platforms = await db
       .prepare(
         `SELECT DISTINCT platform FROM seed_accounts WHERE investigation_id = ? ORDER BY platform`
       )

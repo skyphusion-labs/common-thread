@@ -57,6 +57,9 @@ export interface ArchiveStoreOptions {
 
   /** Investigation key from deriveInvestigationKey. Never persisted. */
   encKey?: CryptoKey | null;
+
+  /** Optional guard for the final object write. */
+  guardPut?: (write: () => Promise<unknown>) => Promise<unknown>;
 }
 
 /**
@@ -66,10 +69,11 @@ export interface ArchiveStoreOptions {
 export function openArchiveStore(
   bucket: R2BucketLike,
   investigationId: string,
-  encKey?: CryptoKey | null
+  encKey?: CryptoKey | null,
+  guardPut?: ArchiveStoreOptions['guardPut']
 ): ArchiveStore {
   if (encKey) {
-    return new ArchiveStore({ bucket, investigationId, encKey });
+    return new ArchiveStore({ bucket, investigationId, encKey, guardPut });
   }
   return new ArchiveStore({ bucket });
 }
@@ -154,10 +158,11 @@ export class ArchiveStore {
       httpMetadata.contentType = options.mimeType;
     }
 
-    const result = await this.options.bucket.put(path, body, {
+    const write = () => this.options.bucket.put(path, body, {
       httpMetadata,
       onlyIf: { etagDoesNotMatch: '*' },
     });
+    const result = this.options.guardPut ? await this.options.guardPut(write) : await write();
 
     if (result === null) {
       // Race: another writer created the artifact between our head() and

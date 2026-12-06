@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { env } from '../helpers/test-env';
 import worker from '../../implementation/workers/index';
 import { decodeImageBytesToRgba, fetchUrlImageFeatures } from '../../implementation/collection/image-decode';
+import { readImageDimensions } from '../../implementation/collection/image-dimensions';
 import { parseApifyTwitterItems } from '../../implementation/ingest/apify-twitter-parser';
 import { aggregateParsedTweetsByAccount } from '../../implementation/ingest/apify-timeline';
 import {
@@ -26,9 +27,48 @@ import { probeFixtureAvailable, probeFixturePath } from '../helpers/fixtures';
 
 describe('Apify profile and media corpus ingest', () => {
   const fixturePng = Uint8Array.from(atob(
-    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j6FDAAAAASUVORK5CYII='
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAADElEQVQImWNgZGIGAAAOAAeCcsnOAAAAAElFTkSuQmCC'
   ), (character) => character.charCodeAt(0));
   const imageUrl = 'https://pbs.twimg.com/media/fixture.png';
+
+  it('checks encoded dimensions before decoding or allocating a canvas', async () => {
+    const bitmap = { width: 1, height: 1, close: vi.fn() };
+    const decode = vi.fn(async () => bitmap);
+    const output = new Uint8ClampedArray([1, 2, 3, 255]);
+    const canvas = vi.fn(function () {
+      return { getContext: () => ({ drawImage: vi.fn(), getImageData: () => ({ data: output }) }) };
+    });
+    vi.stubGlobal('createImageBitmap', decode);
+    vi.stubGlobal('OffscreenCanvas', canvas);
+    try {
+      const overLimit = fixturePng.slice();
+      // Only the dimension gate sees this header fixture.
+      new DataView(overLimit.buffer).setUint32(16, 4_000_001);
+      await expect(decodeImageBytesToRgba(overLimit)).rejects.toThrow('decoded pixel limit');
+      await expect(decodeImageBytesToRgba(new Uint8Array([1, 2, 3]))).rejects.toThrow('image dimensions');
+      expect(decode).not.toHaveBeenCalled();
+      expect(canvas).not.toHaveBeenCalled();
+
+      await expect(decodeImageBytesToRgba(fixturePng)).resolves.toEqual({
+        width: 1, height: 1, rgba: new Uint8Array(output),
+      });
+      expect(decode).toHaveBeenCalledOnce();
+      expect(canvas).toHaveBeenCalledWith(1, 1);
+      expect(bitmap.close).toHaveBeenCalledOnce();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('reads JPEG frame dimensions and rejects a truncated scan header', () => {
+    const header = new Uint8Array([
+      0xff, 0xd8,
+      0xff, 0xc0, 0, 11, 8, 0, 2, 0, 3, 1, 1, 0x11, 0,
+      0xff, 0xda, 0, 8, 1, 1, 0, 0, 63, 0,
+    ]);
+    expect(readImageDimensions(header)).toEqual({ width: 3, height: 2 });
+    expect(readImageDimensions(header.slice(0, -1))).toBeNull();
+  });
 
   it('reports an unavailable decoder and still fingerprints downloaded bytes', async () => {
     vi.stubGlobal('createImageBitmap', undefined);
