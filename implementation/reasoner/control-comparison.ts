@@ -132,6 +132,7 @@ async function loadControlPairFeature(
       `SELECT id, feature_value_text, feature_value_numeric, feature_value_json
        FROM pair_features
        WHERE investigation_id = ?
+         AND superseded_at IS NULL
          AND account_a = ? AND account_b = ?
          AND platform_a = ? AND platform_b = ?
          AND feature_name = ?

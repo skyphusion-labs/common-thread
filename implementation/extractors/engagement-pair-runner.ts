@@ -325,6 +325,7 @@ async function resolveAccountPlatforms(
         `SELECT DISTINCT account_identifier, platform
          FROM event_features
          WHERE investigation_id = ?
+           AND superseded_at IS NULL
            AND account_identifier IN (${fbPlaceholders})
          ORDER BY account_identifier ASC, platform ASC`
       )
@@ -367,6 +368,7 @@ async function loadEngagementEvents(
       `SELECT id, platform, account_identifier, event_timestamp, event_type, event_data_json
        FROM event_features
        WHERE investigation_id = ?
+         AND superseded_at IS NULL
          AND account_identifier IN (${acctPh})
          AND event_type IN (${typePh})
        ORDER BY event_timestamp ASC`

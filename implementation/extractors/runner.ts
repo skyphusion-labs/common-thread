@@ -40,7 +40,7 @@ export interface RunAccountExtractorsOptions {
   extractors: AccountFeatureExtractor[];
 
   /**
-   * §6.1.2: when true, delete prior-version rows for the same logical feature
+   * §6.1.2: when true, supersede prior-version rows for the same logical feature
    * before writing. Default false (prior versions remain).
    */
   replacePriorVersions?: boolean;
