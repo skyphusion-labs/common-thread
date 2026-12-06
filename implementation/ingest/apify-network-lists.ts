@@ -5,8 +5,7 @@
  * network_twitter extractor (§4.4.1).
  */
 
-import { openArchiveStore } from '../archive/store';
-import { manifestStoreFor, type ArchiveManifestBinding } from './manifest-env';
+import { ingestArchiveStoreFor, manifestStoreFor, type ArchiveManifestBinding } from './manifest-env';
 
 export const APIFY_TWITTER_FOLLOWERS_TOOL = 'apify-twitter-followers';
 export const APIFY_TWITTER_FOLLOWING_TOOL = 'apify-twitter-following';
@@ -162,7 +161,7 @@ export async function archiveNetworkLists(
     collectedAt: string;
   }
 ): Promise<ArchiveNetworkListsResult> {
-  const archive = openArchiveStore(env.ARCHIVE, options.investigationId, options.encKey);
+  const archive = ingestArchiveStoreFor(env.ARCHIVE, options.investigationId, options.encKey, env.manifestDatabase);
   const manifest = manifestStoreFor(env, options.investigationId, options.encKey);
   const manifestHashes: string[] = [];
   let artifactsCreated = 0;

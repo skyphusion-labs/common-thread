@@ -25,7 +25,7 @@ import { InvestigationAccessError } from '../../implementation/investigations/ac
 import { persistAttributionMetadata } from '../../implementation/investigations/attribution-metadata';
 import { investigationManifestPath } from '../../implementation/archive/paths';
 import { MAX_MANIFEST_ENTRY_BYTES } from '../../implementation/workers/index';
-import { manifestStoreFor } from '../../implementation/ingest/manifest-env';
+import { ingestArchiveStoreFor, manifestStoreFor } from '../../implementation/ingest/manifest-env';
 import { purgeInvestigation } from '../../implementation/investigations/purge';
 
 function uid(prefix: string): string {
@@ -384,6 +384,43 @@ describe('sealed investigation refuses every guarded mutation end-to-end', () =>
       expect((await remote()).status).toBe(404);
       expect(await env.ARCHIVE.head(key)).toBeNull();
     }
+  });
+
+  it('refuses the encrypted upload if the investigation seals before the artifact write', async () => {
+    const id = uid('seal-encrypted-upload');
+    const { accessToken } = await createInvestigation(testDb(), { id, encrypted: true });
+    const head = vi.fn(async (key: string) => {
+      expect(key).toContain(`investigations/${id}/artifacts/`);
+      await sealInvestigationIfActive(env.DB, id, new Date().toISOString());
+      return null;
+    });
+    const put = vi.fn();
+    const archive = { ...env.ARCHIVE, head, put } as R2Bucket;
+    const response = await worker.fetch(new Request(`http://localhost/investigations/${id}/ingest/apify-twitter`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify([{
+        type: 'tweet', id: '101', url: 'https://x.com/fixture/status/101', text: 'Synthetic fixture',
+        author: { userName: 'fixture' }, createdAt: '2026-01-01T00:00:00.000Z',
+      }]),
+    }), { ...env, ARCHIVE: archive });
+
+    expect(response.status).toBe(403);
+    expect(await response.json()).toMatchObject({ code: 'read_only' });
+    expect(head).toHaveBeenCalledOnce();
+    expect(put).not.toHaveBeenCalled();
+  });
+
+  it('leaves the encrypted artifact prefix empty when a stale writer arrives after purge', async () => {
+    const id = uid('purge-encrypted-writer');
+    const { encKey } = await createInvestigation(testDb(), { id, encrypted: true });
+    expect(encKey).toBeTruthy();
+    const archive = ingestArchiveStoreFor(env.ARCHIVE, id, encKey, testDb());
+    await purgeInvestigation(env.DB, env.ARCHIVE, id);
+
+    await expect(archive.put(new TextEncoder().encode('Synthetic fixture'), { extension: 'json' }))
+      .rejects.toMatchObject({ code: 'not_found' });
+    expect((await env.ARCHIVE.list({ prefix: `investigations/${id}/artifacts/` })).objects).toEqual([]);
   });
 
   it('POST /internal/manifest/:id/append is refused on sealed', async () => {
