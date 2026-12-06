@@ -57,29 +57,30 @@ import { SubredditOverlapExtractor } from './subreddit-overlap';
 import { MutualFollowExtractor } from './mutual-follow';
 import { CoEngagementTimingExtractor } from './co-engagement-timing';
 import { AmplificationExtractor } from './amplification';
+import { registerExtractor, type RegisteredExtractor } from '../ingest-platforms';
 import type { AccountFeatureExtractor } from '../types';
 import type { PairFeatureExtractor } from '../pair-types';
 import type { EventFeatureExtractor } from '../event-types';
 import type { EngagementPairFeatureExtractor } from '../event-types';
 
-export const NETWORK_EXTRACTORS: AccountFeatureExtractor[] = [
-  new TwitterNetworkExtractor(),
+export const NETWORK_EXTRACTORS: RegisteredExtractor<AccountFeatureExtractor>[] = [
+  registerExtractor(new TwitterNetworkExtractor(), ['twitter']),
 ];
 
 /** Event extractors that emit engagement rows for §4.4.3 / §4.4.4. */
-export const NETWORK_EVENT_EXTRACTORS: EventFeatureExtractor[] = [
-  new TwitterEngagementEventExtractor(),
+export const NETWORK_EVENT_EXTRACTORS: RegisteredExtractor<EventFeatureExtractor>[] = [
+  registerExtractor(new TwitterEngagementEventExtractor(), ['twitter']),
 ];
 
-export const NETWORK_PAIR_EXTRACTORS: PairFeatureExtractor[] = [
-  new FollowerOverlapExtractor(), // §4.4.1
-  new SubredditOverlapExtractor(),  // Reddit-native community overlap
-  new MutualFollowExtractor(),    // §4.4.2
+export const NETWORK_PAIR_EXTRACTORS: RegisteredExtractor<PairFeatureExtractor>[] = [
+  registerExtractor(new FollowerOverlapExtractor(), ['twitter']), // §4.4.1
+  registerExtractor(new SubredditOverlapExtractor(), ['reddit']),  // Reddit-native community overlap
+  registerExtractor(new MutualFollowExtractor(), ['twitter']),    // §4.4.2
 ];
 
-export const NETWORK_ENGAGEMENT_PAIR_EXTRACTORS: EngagementPairFeatureExtractor[] = [
-  new CoEngagementTimingExtractor(), // §4.4.3
-  new AmplificationExtractor(),      // §4.4.4
+export const NETWORK_ENGAGEMENT_PAIR_EXTRACTORS: RegisteredExtractor<EngagementPairFeatureExtractor>[] = [
+  registerExtractor(new CoEngagementTimingExtractor(), ['twitter']), // §4.4.3
+  registerExtractor(new AmplificationExtractor(), ['twitter']),      // §4.4.4
 ];
 
 export { TwitterNetworkExtractor } from './twitter';

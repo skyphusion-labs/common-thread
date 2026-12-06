@@ -76,17 +76,11 @@ import {
   EmptyApifyIngestError,
   ApifyPlatformMismatchError,
   ingestApify,
-  ingestApifyInstagram,
-  ingestApifyReddit,
-  ingestApifyBluesky,
-  ingestApifyMastodon,
-  ingestApifyTikTok,
-  ingestApifyYouTube,
-  ingestApifyFacebook,
-  ingestApifyTwitter,
+  ingestApifyPlatform,
   TWITTER_ACCOUNT_EXTRACTORS,
   TWITTER_PAIR_EXTRACTORS,
 } from '../ingest/apify-ingest';
+import { APIFY_PLATFORMS } from '../ingest/platform-adapters';
 import { resolveAttributionCredentials, parseAllowedGatewayHosts } from '../reasoner/credentials';
 import { runAttribution } from '../reasoner/runner';
 import { listAttributionRuns, getAttributionRun } from '../attribution/query';
@@ -436,14 +430,12 @@ const ROUTES: Route[] = [
 
   // === Apify ingest (Twitter, Instagram, Reddit) ===
   { method: 'POST', pattern: /^\/investigations\/([^/]+)\/ingest\/apify$/, auth: { requireWrite: true }, handler: handleIngestApifyAuto },
-  { method: 'POST', pattern: /^\/investigations\/([^/]+)\/ingest\/apify-twitter$/, auth: { requireWrite: true }, handler: handleIngestApify },
-  { method: 'POST', pattern: /^\/investigations\/([^/]+)\/ingest\/apify-instagram$/, auth: { requireWrite: true }, handler: handleIngestApifyInstagram },
-  { method: 'POST', pattern: /^\/investigations\/([^/]+)\/ingest\/apify-reddit$/, auth: { requireWrite: true }, handler: handleIngestApifyReddit },
-  { method: 'POST', pattern: /^\/investigations\/([^/]+)\/ingest\/apify-bluesky$/, auth: { requireWrite: true }, handler: handleIngestApifyBluesky },
-  { method: 'POST', pattern: /^\/investigations\/([^/]+)\/ingest\/apify-mastodon$/, auth: { requireWrite: true }, handler: handleIngestApifyMastodon },
-  { method: 'POST', pattern: /^\/investigations\/([^/]+)\/ingest\/apify-tiktok$/, auth: { requireWrite: true }, handler: handleIngestApifyTikTok },
-  { method: 'POST', pattern: /^\/investigations\/([^/]+)\/ingest\/apify-youtube$/, auth: { requireWrite: true }, handler: handleIngestApifyYouTube },
-  { method: 'POST', pattern: /^\/investigations\/([^/]+)\/ingest\/apify-facebook$/, auth: { requireWrite: true }, handler: handleIngestApifyFacebook },
+  ...APIFY_PLATFORMS.map((platform): Route => ({
+    method: 'POST',
+    pattern: new RegExp(`^/investigations/([^/]+)/ingest/apify-${platform}$`),
+    auth: { requireWrite: true },
+    handler: (ctx) => runIngestUpload(ctx, ingestApifyPlatform.bind(null, platform)),
+  })),
 
   // Ingest job status
   { method: 'GET', pattern: /^\/investigations\/([^/]+)\/ingest-jobs\/([^/]+)$/, auth: {}, handler: handleIngestJobStatus },
@@ -1447,40 +1439,8 @@ async function handlePacket(ctx: RouteContext): Promise<Response> {
   return jsonResponse(packet);
 }
 
-async function handleIngestApify(ctx: RouteContext): Promise<Response> {
-  return runIngestUpload(ctx, ingestApifyTwitter);
-}
-
 async function handleIngestApifyAuto(ctx: RouteContext): Promise<Response> {
   return runIngestUpload(ctx, ingestApify);
-}
-
-async function handleIngestApifyInstagram(ctx: RouteContext): Promise<Response> {
-  return runIngestUpload(ctx, ingestApifyInstagram);
-}
-
-async function handleIngestApifyReddit(ctx: RouteContext): Promise<Response> {
-  return runIngestUpload(ctx, ingestApifyReddit);
-}
-
-async function handleIngestApifyBluesky(ctx: RouteContext): Promise<Response> {
-  return runIngestUpload(ctx, ingestApifyBluesky);
-}
-
-async function handleIngestApifyMastodon(ctx: RouteContext): Promise<Response> {
-  return runIngestUpload(ctx, ingestApifyMastodon);
-}
-
-async function handleIngestApifyTikTok(ctx: RouteContext): Promise<Response> {
-  return runIngestUpload(ctx, ingestApifyTikTok);
-}
-
-async function handleIngestApifyYouTube(ctx: RouteContext): Promise<Response> {
-  return runIngestUpload(ctx, ingestApifyYouTube);
-}
-
-async function handleIngestApifyFacebook(ctx: RouteContext): Promise<Response> {
-  return runIngestUpload(ctx, ingestApifyFacebook);
 }
 
 async function runIngestUpload(

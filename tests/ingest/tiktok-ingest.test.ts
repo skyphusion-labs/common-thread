@@ -1,8 +1,8 @@
+import { APIFY_PLATFORM_ADAPTERS } from '../../implementation/ingest/platform-adapters';
 import { describe, expect, it } from 'vitest';
 import { env } from '../helpers/test-env';
 import { createInvestigation } from '../helpers/db';
 import { testDb } from '../helpers/test-env';
-import { runTikTokIngestPipeline } from '../../implementation/ingest/tiktok-pipeline';
 import { ArchiveStore } from '../../implementation/archive/store';
 import tiktokFixture from '../fixtures/tiktok-posts.json';
 
@@ -14,7 +14,7 @@ describe('tiktok ingest pipeline', { timeout: 40_000 }, () => {
     const raw = new TextEncoder().encode(JSON.stringify(tiktokFixture));
     const { hash } = await archive.put(raw, { mimeType: 'application/json', extension: 'json' });
 
-    const result = await runTikTokIngestPipeline(
+    const result = await APIFY_PLATFORM_ADAPTERS.tiktok.run(
       { db: testDb(), archive: env.ARCHIVE },
       {
         investigationId,

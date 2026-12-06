@@ -83,22 +83,23 @@ import { BannerImageOverlapExtractor } from './banner-image-overlap';
 import { PostedImageOverlapExtractor } from './posted-image-overlap';
 import { ColorPaletteOverlapExtractor } from './color-palette-overlap';
 import { ImageSourceClassOverlapExtractor } from './source-class-overlap';
+import { registerExtractor, type RegisteredExtractor } from '../ingest-platforms';
 import type { AccountFeatureExtractor } from '../types';
 import type { PairFeatureExtractor } from '../pair-types';
 
-export const VISUAL_EXTRACTORS: AccountFeatureExtractor[] = [
-  new ImageHashExtractor(),
-  new PostedImageCorpusExtractor(),
-  new ExifCorpusExtractor(),
-  new ColorPaletteCorpusExtractor(),
+export const VISUAL_EXTRACTORS: RegisteredExtractor<AccountFeatureExtractor>[] = [
+  registerExtractor(new ImageHashExtractor(), ['twitter']),
+  registerExtractor(new PostedImageCorpusExtractor(), ['twitter']),
+  registerExtractor(new ExifCorpusExtractor(), ['twitter']),
+  registerExtractor(new ColorPaletteCorpusExtractor(), ['twitter']),
 ];
 
-export const VISUAL_PAIR_EXTRACTORS: PairFeatureExtractor[] = [
-  new ProfileImageOverlapExtractor(),    // §4.5.1
-  new BannerImageOverlapExtractor(),     // §4.5.2
-  new PostedImageOverlapExtractor(),     // §4.5.3
-  new ImageSourceClassOverlapExtractor(), // §4.5.4
-  new ColorPaletteOverlapExtractor(),    // §4.5.6
+export const VISUAL_PAIR_EXTRACTORS: RegisteredExtractor<PairFeatureExtractor>[] = [
+  registerExtractor(new ProfileImageOverlapExtractor(), ['twitter']),    // §4.5.1
+  registerExtractor(new BannerImageOverlapExtractor(), ['twitter']),     // §4.5.2
+  registerExtractor(new PostedImageOverlapExtractor(), ['twitter']),     // §4.5.3
+  registerExtractor(new ImageSourceClassOverlapExtractor(), ['twitter']), // §4.5.4
+  registerExtractor(new ColorPaletteOverlapExtractor(), ['twitter']),    // §4.5.6
   // EXIF overlap (§4.7.1) is registered under
   // METADATA_LEAKAGE_PAIR_EXTRACTORS since the emitted features
   // are in that category.

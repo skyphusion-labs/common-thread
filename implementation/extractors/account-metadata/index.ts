@@ -10,22 +10,23 @@ import { BioTemplateOverlapExtractor } from './bio-template-pair';
 import { VerificationAgreementExtractor } from './verification-pair';
 import { ProfileCustomizationAgreementExtractor } from './profile-customization-pair';
 import { LocationSimilarityExtractor } from './location-pair';
+import { registerExtractor, type RegisteredExtractor } from '../ingest-platforms';
 import type { AccountFeatureExtractor } from '../types';
 import type { PairFeatureExtractor } from '../pair-types';
 
-export const ACCOUNT_METADATA_EXTRACTORS: AccountFeatureExtractor[] = [
-  new TwitterAccountMetadataExtractor(),
-  new RedditAccountMetadataExtractor(),
+export const ACCOUNT_METADATA_EXTRACTORS: RegisteredExtractor<AccountFeatureExtractor>[] = [
+  registerExtractor(new TwitterAccountMetadataExtractor(), ['twitter']),
+  registerExtractor(new RedditAccountMetadataExtractor(), ['reddit']),
 ];
 
 /** Pair extractors for §4.1 account metadata signals. */
-export const ACCOUNT_METADATA_PAIR_EXTRACTORS: PairFeatureExtractor[] = [
-  new CreationDateClusterExtractor(),
-  new DisplayNameBioSimilarityExtractor(),
-  new BioTemplateOverlapExtractor(),
-  new VerificationAgreementExtractor(),
-  new ProfileCustomizationAgreementExtractor(),
-  new LocationSimilarityExtractor(),
+export const ACCOUNT_METADATA_PAIR_EXTRACTORS: RegisteredExtractor<PairFeatureExtractor>[] = [
+  registerExtractor(new CreationDateClusterExtractor(), 'any'),
+  registerExtractor(new DisplayNameBioSimilarityExtractor(), 'any'),
+  registerExtractor(new BioTemplateOverlapExtractor(), 'any'),
+  registerExtractor(new VerificationAgreementExtractor(), 'any'),
+  registerExtractor(new ProfileCustomizationAgreementExtractor(), 'any'),
+  registerExtractor(new LocationSimilarityExtractor(), 'any'),
 ];
 
 export { TwitterAccountMetadataExtractor } from './twitter';
