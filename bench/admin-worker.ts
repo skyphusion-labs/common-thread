@@ -39,7 +39,7 @@ import { createMysqlConnection, hyperdriveToConfig } from '../implementation/db'
 import { timingSafeEqual } from '../implementation/crypto/timing-safe';
 import schemaSql from '../mysql-schema.sql';
 import { schemaStatements } from './schema-split';
-import { errorCodes } from './error-codes';
+import { errorCodes } from '../implementation/error-codes';
 import { applySchemaIfDatabase, BENCH_DB_NAME_RE, BENCH_DB_USER_RE, grantDbPattern, redactGrant } from './admin-sql';
 
 interface AdminEnv {

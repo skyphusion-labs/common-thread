@@ -2,7 +2,7 @@
 
 import { openArchiveStore } from '../archive/store';
 import { execute, readCommittedRow, resolveDatabase, type DatabaseClient } from '../db';
-import { errorCodes } from '../../bench/error-codes';
+import { errorCodes } from '../error-codes';
 import { GENERIC_JOB_ERROR } from '../workers/job-error';
 import type { IngestJobHandoff } from './handoff';
 import { sealInvestigationKeyForVpcHandoff } from '../crypto/investigation-key';

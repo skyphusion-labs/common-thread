@@ -8,7 +8,6 @@ RUN npm ci
 
 COPY tsconfig.json ./
 COPY implementation ./implementation
-COPY bench/error-codes.ts ./bench/error-codes.ts
 # The whole containers dir is copied so the attribution server can reuse the
 # ingest container's R2 S3 adapter (containers/ingest-worker/r2-bucket.ts)
 # without duplicating it.

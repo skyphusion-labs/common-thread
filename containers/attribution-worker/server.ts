@@ -32,8 +32,9 @@ import {
   failAttributionJob,
 } from '../../implementation/attribution/jobs';
 import type { AttributionJobHandoff } from '../../implementation/attribution/handoff';
+import { InvestigationAccessError } from '../../implementation/investigations/access';
 import { GENERIC_JOB_ERROR } from '../../implementation/workers/job-error';
-import { errorCodes } from '../../bench/error-codes';
+import { errorCodes } from '../../implementation/error-codes';
 
 const PORT = Number(process.env.PORT ?? 8082);
 const ATTRIBUTION_SECRET = process.env.ATTRIBUTION_SECRET ?? '';
@@ -112,7 +113,10 @@ async function processJob(handoff: AttributionJobHandoff): Promise<void> {
   try {
     await runClaimedJob(db, handoff);
   } catch (err) {
-    await failAttributionJob(db, handoff.jobId, GENERIC_JOB_ERROR, CONTAINER_NAME).catch((recordError) => {
+    const message = err instanceof InvestigationAccessError && err.code === 'read_only'
+      ? 'Investigation is read-only. Attribution stopped.'
+      : GENERIC_JOB_ERROR;
+    await failAttributionJob(db, handoff.jobId, message, CONTAINER_NAME).catch((recordError) => {
       console.error('[attribution] could not record job failure: %s', JSON.stringify(errorCodes(recordError)));
     });
     throw err;

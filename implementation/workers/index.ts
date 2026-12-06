@@ -113,7 +113,7 @@ import {
   HOSTED_API_CONTACT_NOTICE,
 } from './contact';
 // Driver-error fields that are safe to log (no message, no stack, no err.sql).
-import { errorCodes } from '../../bench/error-codes';
+import { errorCodes } from '../error-codes';
 
 export interface Env {
   DB: Hyperdrive;
