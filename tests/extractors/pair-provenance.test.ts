@@ -1,6 +1,7 @@
 import { expect, it } from 'vitest';
 import { insertPairProvenance } from '../../implementation/extractors/pair-provenance';
 import { createInvestigation, insertPairFeature } from '../helpers/db';
+import { withDatabaseConnection } from '../../implementation/db';
 import { testDb } from '../helpers/test-env';
 
 it('writes chunks in one transaction and keeps the first row for a duplicate artifact', async () => {
@@ -40,4 +41,27 @@ it('writes chunks in one transaction and keeps the first row for a duplicate art
     'SELECT artifact_hash, manifest_entry_hash FROM pair_feature_provenance WHERE pair_feature_id = ? ORDER BY artifact_hash'
   ).bind(featureId).all();
   expect(rows.results).toEqual(artifacts);
+});
+
+it('reuses the connection while keeping each feature transaction independent', async () => {
+  const db = testDb();
+  const investigationId = `pair-connection-${crypto.randomUUID()}`;
+  await createInvestigation(db, { id: investigationId });
+  await withDatabaseConnection(db, async scoped => {
+    const connection = await scoped.prepare('SELECT CONNECTION_ID() AS id').first<{ id: number }>();
+    expect(connection?.id).toBeGreaterThan(0);
+    await scoped.withTransaction(async tx => {
+      expect(await tx.prepare('SELECT CONNECTION_ID() AS id').first()).toEqual(connection);
+      await tx.prepare('UPDATE investigations SET name = ? WHERE id = ?')
+        .bind('first committed write', investigationId).run();
+    });
+    await expect(scoped.withTransaction(async tx => {
+      expect(await tx.prepare('SELECT CONNECTION_ID() AS id').first()).toEqual(connection);
+      await tx.prepare('UPDATE investigations SET name = ? WHERE id = ?')
+        .bind('rolled back write', investigationId).run();
+      throw new Error('Synthetic transaction failure');
+    })).rejects.toThrow('Synthetic transaction failure');
+    expect(await scoped.prepare('SELECT name FROM investigations WHERE id = ?').bind(investigationId).first())
+      .toEqual({ name: 'first committed write' });
+  });
 });

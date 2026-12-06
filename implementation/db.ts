@@ -161,23 +161,44 @@ export async function readCommittedRow<T = Record<string, unknown>>(
 
 type UseMysqlConnection = <T>(query: (conn: MysqlQueryable) => Promise<T>) => Promise<T>;
 
+/**
+ * Reuse one connection for a sequential group of calls. Each transaction in
+ * the group still commits or rolls back independently.
+ */
+export function withDatabaseConnection<T>(
+  db: DatabaseClient,
+  run: (db: DatabaseClient) => Promise<T>
+): Promise<T> {
+  return db instanceof MysqlDatabase ? db.withConnection(run) : run(db);
+}
+
 class MysqlDatabase implements DatabaseClient {
-  constructor(private config: MysqlConnectionConfig) {}
+  constructor(
+    private config: MysqlConnectionConfig,
+    private connection?: MysqlQueryable
+  ) {}
+
+  private async useConnection<T>(run: (connection: MysqlQueryable) => Promise<T>): Promise<T> {
+    if (this.connection) return run(this.connection);
+    const connection = await createMysqlConnection(this.config);
+    try {
+      return await run(connection);
+    } finally {
+      await connection.end();
+    }
+  }
+
+  async withConnection<T>(run: (db: DatabaseClient) => Promise<T>): Promise<T> {
+    if (this.connection) return run(this);
+    return this.useConnection(connection => run(new MysqlDatabase(this.config, connection)));
+  }
 
   prepare(sql: string): PreparedStatement {
-    return new MysqlPreparedStatement(sql, async (query) => {
-      const connection = await createMysqlConnection(this.config);
-      try {
-        return await query(connection);
-      } finally {
-        await connection.end();
-      }
-    });
+    return new MysqlPreparedStatement(sql, (query) => this.useConnection(query));
   }
 
   async withTransaction<T>(run: (db: Pick<DatabaseClient, 'prepare'>) => Promise<T>): Promise<T> {
-    const connection = await createMysqlConnection(this.config);
-    try {
+    return this.useConnection(async (connection) => {
       await connection.query('START TRANSACTION');
       try {
         const result = await run({
@@ -189,9 +210,7 @@ class MysqlDatabase implements DatabaseClient {
         await connection.query('ROLLBACK').catch(() => {});
         throw err;
       }
-    } finally {
-      await connection.end();
-    }
+    });
   }
 }
 
