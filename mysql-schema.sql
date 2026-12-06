@@ -64,6 +64,7 @@ CREATE TABLE seed_accounts (
 CREATE TABLE extractor_runs (
   id                     INT AUTO_INCREMENT PRIMARY KEY,
   investigation_id       VARCHAR(255) NOT NULL,
+  ingest_job_id          VARCHAR(255),
   extractor_name         VARCHAR(128) NOT NULL,
   extractor_version      VARCHAR(64) NOT NULL,
   configuration_json     TEXT,
@@ -77,6 +78,7 @@ CREATE TABLE extractor_runs (
   INDEX idx_extractor_runs_by_investigation_extractor
     (investigation_id, extractor_name, extractor_version),
   INDEX idx_extractor_runs_by_manifest_hash (manifest_hash_at_run),
+  INDEX idx_extractor_runs_by_ingest_status (status, ingest_job_id),
   CONSTRAINT chk_extractor_runs_status
     CHECK (status IN ('running', 'completed', 'failed', 'partial')),
   CONSTRAINT fk_extractor_runs_investigation
@@ -350,5 +352,5 @@ CREATE TABLE schema_metadata (
 ) ENGINE=InnoDB;
 
 INSERT INTO schema_metadata (`key`, value, updated_at) VALUES
-  ('schema_version', '0017', '1970-01-01T00:00:00.000Z'),
+  ('schema_version', '0018', '1970-01-01T00:00:00.000Z'),
   ('schema_initialized_at', '1970-01-01T00:00:00.000Z', '1970-01-01T00:00:00.000Z');

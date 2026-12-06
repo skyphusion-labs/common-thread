@@ -6,6 +6,7 @@
  * (§3.4 reproducibility: manifest hash recorded per extractor run).
  */
 
+import { beginExtractorRun } from './run-record';
 import { openArchiveStore } from '../archive/store';
 import { ManifestStore } from '../archive/manifest';
 import type { DatabaseClient } from '../db';
@@ -25,6 +26,7 @@ export interface EventRunnerEnv {
 
 export interface RunEventExtractorsOptions {
   investigationId: string;
+  ingestJobId?: string;
   accountFilter?: string[];
   extractors: EventFeatureExtractor[];
   /** §6.1.2 explicit cross-version replace. Default false. */
@@ -80,22 +82,14 @@ export async function runEventExtractors(
     const startedAt = new Date().toISOString();
     const startMs = Date.now();
 
-    const runResult = await env.DB.prepare(
-      `INSERT INTO extractor_runs (
-         investigation_id, extractor_name, extractor_version,
-         manifest_hash_at_run, started_at, status
-       ) VALUES (?, ?, ?, ?, ?, 'running')`
-    )
-      .bind(
-        options.investigationId,
-        extractor.name,
-        extractor.version,
-        manifestHash,
-        startedAt
-      )
-      .run();
-
-    const extractorRunId = runResult.meta.last_row_id as number;
+    const extractorRunId = await beginExtractorRun(env.DB, {
+      investigationId: options.investigationId,
+      ingestJobId: options.ingestJobId,
+      extractorName: extractor.name,
+      extractorVersion: extractor.version,
+      manifestHash,
+      startedAt,
+    });
     let inputCount = 0;
     let outputCount = 0;
     let unknownPlatformCount = 0;
@@ -200,7 +194,7 @@ export async function runEventExtractors(
            input_artifact_count = ?, output_feature_count = ?,
            configuration_json = COALESCE(?, configuration_json),
            error_message = ?
-         WHERE id = ?`
+         WHERE id = ? AND status = 'running'`
       )
         .bind(completedAt, runStatus, inputCount, outputCount, configurationJson, missingNote, extractorRunId)
         .run();
@@ -221,7 +215,7 @@ export async function runEventExtractors(
            completed_at = ?, status = 'failed',
            input_artifact_count = ?, output_feature_count = ?,
            error_message = ?
-         WHERE id = ?`
+         WHERE id = ? AND status = 'running'`
       )
         .bind(completedAt, inputCount, outputCount, message, extractorRunId)
         .run();

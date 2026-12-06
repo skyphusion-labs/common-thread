@@ -11,6 +11,7 @@
  * should produce the same feature rows (modulo timestamps).
  */
 
+import { beginExtractorRun } from './run-record';
 import { openArchiveStore } from '../archive/store';
 import { ManifestStore } from '../archive/manifest';
 import type { DatabaseClient } from '../db';
@@ -32,6 +33,7 @@ export interface RunnerEnv {
 
 export interface RunAccountExtractorsOptions {
   investigationId: string;
+  ingestJobId?: string;
 
   /** Optional: only process artifacts for these accounts. */
   accountFilter?: string[];
@@ -114,23 +116,15 @@ export async function runAccountExtractors(
     const startMs = Date.now();
 
     const runConfiguration = options.configurationByExtractor?.get(extractor.name);
-    const runResult = await env.DB.prepare(
-      `INSERT INTO extractor_runs (
-         investigation_id, extractor_name, extractor_version,
-         manifest_hash_at_run, started_at, status, configuration_json
-       ) VALUES (?, ?, ?, ?, ?, 'running', ?)`
-    )
-      .bind(
-        options.investigationId,
-        extractor.name,
-        extractor.version,
-        manifestHash,
-        startedAt,
-        runConfiguration ? JSON.stringify(runConfiguration) : null
-      )
-      .run();
-
-    const extractorRunId = runResult.meta.last_row_id as number;
+    const extractorRunId = await beginExtractorRun(env.DB, {
+      investigationId: options.investigationId,
+      ingestJobId: options.ingestJobId,
+      extractorName: extractor.name,
+      extractorVersion: extractor.version,
+      manifestHash,
+      startedAt,
+      configuration: runConfiguration,
+    });
 
     let inputCount = 0;
     let outputCount = 0;
@@ -213,7 +207,7 @@ export async function runAccountExtractors(
            input_artifact_count = ?, output_feature_count = ?,
            configuration_json = COALESCE(?, configuration_json),
            error_message = ?
-         WHERE id = ?`
+         WHERE id = ? AND status = 'running'`
       )
         .bind(completedAt, runStatus, inputCount, outputCount, configurationJson, missingNote, extractorRunId)
         .run();
@@ -234,7 +228,7 @@ export async function runAccountExtractors(
            completed_at = ?, status = 'failed',
            input_artifact_count = ?, output_feature_count = ?,
            error_message = ?
-         WHERE id = ?`
+         WHERE id = ? AND status = 'running'`
       )
         .bind(completedAt, inputCount, outputCount, message, extractorRunId)
         .run();

@@ -66,7 +66,7 @@ export function createR2BucketFromS3Config(config: R2S3Config): R2BucketLike {
         const bytes = await out.Body.transformToByteArray();
         return {
           async arrayBuffer() {
-            return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+            return Uint8Array.from(bytes).buffer;
           },
           async text() {
             return new TextDecoder().decode(bytes);
