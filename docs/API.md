@@ -385,6 +385,10 @@ Query extracted features from MySQL.
 }
 ```
 
+The API marks legacy Twitter deletion rows with `unverified: true` in
+`event_features`. Those rows record a post missing from a later collection.
+New attribution runs exclude those rows.
+
 ---
 
 ## Ingest (Apify)

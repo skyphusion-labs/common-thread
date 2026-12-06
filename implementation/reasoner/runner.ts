@@ -28,6 +28,7 @@
  *     sufficient/degraded flags in the signal table.
  */
 
+import { LEGACY_DELETION_EVENT_TYPE, LEGACY_DELETION_EXTRACTOR_NAME } from '../features/legacy-recollection';
 import { loadActiveSeedAccounts } from '../investigations/seeds';
 import { ManifestStore } from '../archive/manifest';
 import type { DatabaseClient } from '../db';
@@ -905,13 +906,16 @@ async function loadEventSignals(
     LEFT JOIN extractor_runs er ON er.id = ef.extractor_run_id
     WHERE ef.investigation_id = ?
       AND ef.platform = ? AND ef.account_identifier = ?
-      AND NOT (ef.event_type = 'tweet_deletion' AND ef.extractor_name = 'recollection_twitter')
+      AND NOT (ef.event_type = ? AND ef.extractor_name = ?)
     ORDER BY ef.event_timestamp, ef.event_type, ef.id
     LIMIT ${MAX_PAIR_EVENT_SIGNALS}
   `;
   const res = await db
     .prepare(sql)
-    .bind(investigationId, identity.platform, identity.account)
+    .bind(
+      investigationId, identity.platform, identity.account,
+      LEGACY_DELETION_EVENT_TYPE, LEGACY_DELETION_EXTRACTOR_NAME
+    )
     .all<EventSignalRow>();
   const rows = res.results ?? [];
   if (rows.length === 0) return [];

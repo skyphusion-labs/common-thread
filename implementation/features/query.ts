@@ -4,6 +4,7 @@
 
 import type { Hyperdrive } from '@cloudflare/workers-types';
 import { query } from '../db';
+import { LEGACY_DELETION_EVENT_TYPE, LEGACY_DELETION_EXTRACTOR_NAME } from './legacy-recollection';
 import { canonicalPair } from '../schema/db-types';
 import { readFeatureCell, readTextCell } from '../crypto/feature-cells';
 import type { FeatureValue } from '../schema/db-types';
@@ -75,6 +76,7 @@ export interface EventFeatureResponse {
   extractor_version: string;
   extractor_run_id: number | null;
   confidence_flag: string | null;
+  unverified?: true;
   provenance?: FeatureProvenanceRow[];
 }
 
@@ -133,6 +135,7 @@ type EventRow = {
   extractor_version: string;
   extractor_run_id: number | null;
   confidence_flag: string | null;
+  unverified: number;
 };
 
 export function parseFeaturesQueryParams(
@@ -338,11 +341,12 @@ export async function queryInvestigationFeatures(
       db,
       `SELECT id, platform, account_identifier, event_timestamp, event_type,
               event_data_json, extracted_at, extractor_name, extractor_version,
-              extractor_run_id, confidence_flag
+              extractor_run_id, confidence_flag,
+              (event_type = ? AND extractor_name = ?) AS unverified
        FROM event_features
        WHERE ${conditions.join(' AND ')}
        ORDER BY account_identifier, event_timestamp, event_type`,
-      params
+      [LEGACY_DELETION_EVENT_TYPE, LEGACY_DELETION_EXTRACTOR_NAME, ...params]
     );
     const provMap = options.includeProvenance
       ? await loadProvenanceMap(db, 'event_feature_provenance', 'event_feature_id', rows.map((r) => r.id))
@@ -370,6 +374,7 @@ export async function queryInvestigationFeatures(
         extractor_version: row.extractor_version,
         extractor_run_id: row.extractor_run_id,
         confidence_flag: row.confidence_flag,
+        unverified: row.unverified ? true : undefined,
         provenance: options.includeProvenance ? provMap.get(row.id) : undefined,
       });
     }

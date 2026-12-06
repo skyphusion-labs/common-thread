@@ -61,7 +61,8 @@ import {
   readAttributionRuns,
   startExtractorRun,
 } from '../helpers/db';
-import { testDb, testReasonerEnv } from '../helpers/test-env';
+import { queryInvestigationFeatures } from '../../implementation/features/query';
+import { env, testDb, testReasonerEnv } from '../helpers/test-env';
 import {
   mockGatewayHttpError,
   mockReasoningResponse,
@@ -196,10 +197,14 @@ describe('runAttribution', () => {
     } finally {
       fetch.mockRestore();
     }
-    const legacy = await db.prepare(
-      "SELECT id FROM event_features WHERE investigation_id = ? AND event_type = 'tweet_deletion'"
-    ).bind(investigationId).first();
-    expect(legacy).toBeTruthy();
+    const { event_features: events } = await queryInvestigationFeatures(env.DB, {
+      investigationId,
+      scope: 'event',
+    });
+    expect(events.find((event) => event.event_type === 'tweet_deletion'))
+      .toMatchObject({ unverified: true });
+    expect(events.find((event) => event.event_type === 'observed_reply')?.unverified)
+      .toBeUndefined();
   });
 
   it('records an insufficient row when triage filters the pair', async () => {
