@@ -1,5 +1,29 @@
 # Changelog
 
+## v0.7.0
+
+- Preserve superseded feature rows for citations. Replace features and provenance
+  in one transaction. List missing citations in evidence packets (#403, #423).
+- Keep separate engagement events with the same timestamp. Scope attribution
+  signals by platform and account. Enforce unique active seeds and validate
+  seed platforms (#404, #405, #410, #412).
+- Enforce the investigation seal at purge, feature write, and attribution write
+  time. Guard job state changes and record failures (#406, #407, #414, #416,
+  #422).
+- Apply the same 8 MiB request body limit in the API and web proxy. Allow browser
+  metadata PATCH requests through CORS (#402, #413).
+- Mark older inferred Twitter deletion events as unverified. Exclude them from
+  new attribution. Report image decode coverage and the number skipped by the
+  download cap (#417, #420).
+- Share the ingest pipeline and extractor selection across platforms. Batch pair
+  provenance reads (#419, #421).
+- Require environment approval for active hosted deployments and isolate operator
+  deployment credentials (#401).
+
+Apply migration 0016 to existing MySQL databases before deploying the updated
+API Worker or starting updated ingest and attribution containers. Set
+`MYSQL_URL` and run `node scripts/apply-mysql-migrations.mjs` on the database.
+
 ## v0.6.0
 
 - Add explicit production launch modes for the API and web Workers. Maintenance
