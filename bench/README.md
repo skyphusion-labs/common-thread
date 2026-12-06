@@ -6,7 +6,7 @@ It is not part of the product deploy.
 
 ## What it measures
 
-`implementation/db.ts` opens one MySQL connection per statement.
+`implementation/db.ts` usually opens a MySQL connection for each standalone statement or transaction.
 Through Hyperdrive, each statement then costs about one round trip between
 the Worker and the database region.
 The benchmark tests that model.
@@ -125,3 +125,18 @@ batching and 8,672 ms without it. Treat that difference as local timing
 variation for this baseline. Three runs per case are too few to establish a
 slowdown. A separate Hyperdrive run is needed to measure network and pooling
 effects.
+
+### Pair feature connection reuse
+
+Compared with main at `143716c` on local MySQL 8.4. Each row reports the
+median of three runs on the same synthetic corpus.
+
+| Accounts | Connections before | Connections after | Statements | Transactions | Ingest ms before | Ingest ms after |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 155 | 155 | 787 | 134 | 519 | 546 |
+| 4 | 950 | 746 | 4,912 | 815 | 2,990 | 3,080 |
+| 8 | 2,541 | 1,544 | 14,390 | 2,402 | 9,340 | 8,014 |
+
+Statement and transaction counts were equal in both arms. This local run
+measures direct MySQL connections. A separate Hyperdrive run is needed to
+measure network and pooling effects.

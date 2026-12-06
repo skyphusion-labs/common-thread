@@ -17,6 +17,7 @@ interface MysqlQueryable {
     values?: unknown[]
   ): Promise<[T, unknown]>;
   end(): Promise<void>;
+  destroy(): void;
 }
 
 /** Result shape returned by prepare().run() / .all(). */
@@ -161,23 +162,55 @@ export async function readCommittedRow<T = Record<string, unknown>>(
 
 type UseMysqlConnection = <T>(query: (conn: MysqlQueryable) => Promise<T>) => Promise<T>;
 
+/**
+ * Reuse one connection for a sequential group of calls. Each transaction in
+ * the group still commits or rolls back independently. Await each call before
+ * starting the next. Inside a transaction, use only its transaction handle.
+ * Using the outer scoped handle there also uses the transaction's connection.
+ */
+export function withDatabaseConnection<T>(
+  db: DatabaseClient,
+  run: (db: DatabaseClient) => Promise<T>
+): Promise<T> {
+  return db instanceof MysqlDatabase ? db.withConnection(run) : run(db);
+}
+
 class MysqlDatabase implements DatabaseClient {
-  constructor(private config: MysqlConnectionConfig) {}
+  private connectionInvalid = false;
+
+  constructor(
+    private config: MysqlConnectionConfig,
+    private connection?: MysqlQueryable
+  ) {}
+
+  private async useConnection<T>(run: (connection: MysqlQueryable) => Promise<T>): Promise<T> {
+    if (this.connectionInvalid) throw new Error('Scoped MySQL connection is unusable');
+    if (this.connection) return run(this.connection);
+    const connection = await createMysqlConnection(this.config);
+    try {
+      return await run(connection);
+    } finally {
+      await connection.end();
+    }
+  }
+
+  async withConnection<T>(run: (db: DatabaseClient) => Promise<T>): Promise<T> {
+    if (this.connection) return run(this);
+    const connection = await createMysqlConnection(this.config);
+    const scoped = new MysqlDatabase(this.config, connection);
+    try {
+      return await run(scoped);
+    } finally {
+      if (!scoped.connectionInvalid) await connection.end();
+    }
+  }
 
   prepare(sql: string): PreparedStatement {
-    return new MysqlPreparedStatement(sql, async (query) => {
-      const connection = await createMysqlConnection(this.config);
-      try {
-        return await query(connection);
-      } finally {
-        await connection.end();
-      }
-    });
+    return new MysqlPreparedStatement(sql, (query) => this.useConnection(query));
   }
 
   async withTransaction<T>(run: (db: Pick<DatabaseClient, 'prepare'>) => Promise<T>): Promise<T> {
-    const connection = await createMysqlConnection(this.config);
-    try {
+    return this.useConnection(async (connection) => {
       await connection.query('START TRANSACTION');
       try {
         const result = await run({
@@ -186,12 +219,17 @@ class MysqlDatabase implements DatabaseClient {
         await connection.query('COMMIT');
         return result;
       } catch (err) {
-        await connection.query('ROLLBACK').catch(() => {});
+        try {
+          await connection.query('ROLLBACK');
+        } catch {
+          if (this.connection) {
+            this.connectionInvalid = true;
+            connection.destroy();
+          }
+        }
         throw err;
       }
-    } finally {
-      await connection.end();
-    }
+    });
   }
 }
 
