@@ -32,7 +32,7 @@ import {
 } from '../schema/db-types';
 import { packFeatureCell, readFeatureCell } from '../crypto/feature-cells';
 import { ManifestStore } from '../archive/manifest';
-import type { DatabaseClient } from '../db';
+import { withDatabaseConnection, type DatabaseClient } from '../db';
 import type { PairFeatureExtractor, AccountFeatureMap } from './pair-types';
 import type { ExtractedFeature } from './types';
 import type { FeatureValue } from '../schema/db-types';
@@ -296,23 +296,25 @@ export async function runPairExtractors(
             ...contributingIds.get(candidateKey(canonRight))!,
           ]);
 
-          for (const feature of pairFeatures) {
-            await writePairFeature(env.DB, {
-              investigationId: options.investigationId,
-              platformA,
-              platformB,
-              accountA: a,
-              accountB: b,
-              feature,
-              extractorName: extractor.name,
-              extractorVersion: extractor.version,
-              extractorRunId,
-              artifactHashes,
-              replacePriorVersions: options.replacePriorVersions,
-              encKey: options.encKey ?? null,
-            });
-            outputCount++;
-          }
+          await withDatabaseConnection(env.DB, async (pairDb) => {
+            for (const feature of pairFeatures) {
+              await writePairFeature(pairDb, {
+                investigationId: options.investigationId,
+                platformA,
+                platformB,
+                accountA: a,
+                accountB: b,
+                feature,
+                extractorName: extractor.name,
+                extractorVersion: extractor.version,
+                extractorRunId,
+                artifactHashes,
+                replacePriorVersions: options.replacePriorVersions,
+                encKey: options.encKey ?? null,
+              });
+              outputCount++;
+            }
+          });
           pairCount++;
         }
       }
