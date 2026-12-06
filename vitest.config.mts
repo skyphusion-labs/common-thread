@@ -115,6 +115,7 @@ const nodeSuites = [
   // Async attribution jobs (#69): DB-backed + worker.fetch, node project.
   'tests/attribution/jobs.test.ts',
   'tests/workers/job-recovery.test.ts',
+  'tests/workflows/mysql-batch.test.ts',
   'tests/attribution/async-dispatch.test.ts',
   // Pure unit suites that import ingest/archive modules (avoid workers-pool mysql2 load).
   'tests/extractors/profile-banner-visual.test.ts',
@@ -200,7 +201,7 @@ export default defineConfig({
         test: {
           name: 'workflows-proof',
           pool: 'workers',
-          include: ['tests/workflows/**/*.test.ts'],
+          include: ['tests/workflows/ingest-proof.test.ts'],
         },
       },
       // --- Node suites (real MySQL via mysql2; fake R2 + undici MockAgent) ---

@@ -67,3 +67,13 @@ test verifies that a request with additional fields never creates an instance.
 This exercises provider retry and duplicate submission in local tests. The
 prototype uses an isolated test configuration. The eventual ingest path must
 test its MySQL batch and progress marker in one transaction.
+
+The MySQL proof runs in the Node database test project. It writes synthetic
+batch rows and a progress marker in one transaction. An interruption before
+the marker rolls back both. A duplicate with the same input keeps the
+original result. Reuse of a batch ID with different input fails. The proof
+also checks the investigation seal before publishing a batch.
+
+The local Workflow proof still uses R2 for its checkpoint. The MySQL test
+exercises the transaction independently. A product prototype still needs
+to call the real ingest writers from a Workflow.
