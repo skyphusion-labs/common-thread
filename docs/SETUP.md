@@ -323,3 +323,18 @@ Typical next steps:
 See **`docs/API.md`** for investigation access headers and error codes.
 
 For deployment, VPC containers, and secrets, see `docs/DEPLOYMENT.md`.
+
+## Validate a completed Apify run
+
+Use an existing successful run of API Dojo's Twitter Scraper Unlimited.
+Set `APIFY_TOKEN` in your local environment with a token that can read the
+run and its dataset. Run the inspector with the run ID.
+
+```bash
+npx tsx scripts/inspect-apify-run.mjs RUN_ID
+```
+
+The inspector checks the Actor and the run status. It samples up to 100
+dataset rows and reports how many the current Twitter parser reads. The
+output contains counts. The inspector leaves the run and dataset intact
+and writes no evidence to Common Thread.
