@@ -10,6 +10,7 @@
  */
 
 import type { DatabaseClient } from '../db';
+import { lockActiveInvestigation } from '../investigations/write-guard';
 
 /** Publish a §6.1.2 replacement and its §8.1 provenance together. */
 export async function withFeatureWriteTransaction(
@@ -18,10 +19,8 @@ export async function withFeatureWriteTransaction(
   write: (transaction: Pick<DatabaseClient, 'prepare'>) => Promise<void>
 ): Promise<void> {
   await db.withTransaction(async (transaction) => {
-    // Lock the same investigation row used by event rewrites and purge.
-    await transaction.prepare('SELECT id FROM investigations WHERE id = ? FOR UPDATE')
-      .bind(investigationId)
-      .first();
+    // Paper §3.1: serialize feature writes with seal and purge.
+    await lockActiveInvestigation(transaction, investigationId);
     await write(transaction);
   });
 }

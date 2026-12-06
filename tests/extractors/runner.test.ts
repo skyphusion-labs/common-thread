@@ -8,6 +8,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { env } from '../helpers/test-env';
 import { collectArtifact } from '../../implementation/archive/example';
+import { sealInvestigationIfActive } from '../../implementation/investigations/write-guard';
 import { TwitterAccountMetadataExtractor } from '../../implementation/extractors/account-metadata/twitter';
 import { TwitterNetworkExtractor } from '../../implementation/extractors/network/twitter';
 import { ImageHashExtractor } from '../../implementation/extractors/visual/image-hash-extractor';
@@ -86,6 +87,40 @@ describe('runAccountExtractors', () => {
     );
     expect(byName.username).toBe('alice');
     expect(byName.display_name).toBe('Alice Example');
+  });
+
+  it('refuses a feature replacement if the investigation seals during extraction', async () => {
+    const investigationId = `feature-seal-${crypto.randomUUID()}`;
+    const db = testDb();
+    await createInvestigation(db, { id: investigationId });
+    await collectArtifact(env, new TextEncoder().encode(JSON.stringify(SAMPLE_PROFILE)), {
+      source: 'https://twitter.com/alice',
+      investigationId,
+      account: 'alice',
+      tool: 'twitter-scraper',
+      toolVersion: '1.0.0',
+      mimeType: 'application/json',
+    });
+    const runnerEnv = { DB: db, ARCHIVE: env.ARCHIVE };
+    const options = { investigationId, extractors: [new TwitterAccountMetadataExtractor()] };
+    await runAccountExtractors(runnerEnv, options);
+    const readRows = () => db.prepare(
+      'SELECT id, feature_name FROM account_features WHERE investigation_id = ? ORDER BY id'
+    ).bind(investigationId).all();
+    const before = (await readRows()).results;
+    expect(before?.length).toBeGreaterThan(0);
+
+    const transact = db.withTransaction.bind(db);
+    const spy = vi.spyOn(db, 'withTransaction').mockImplementationOnce(async (write) => {
+      expect(await sealInvestigationIfActive(env.DB, investigationId, new Date().toISOString())).toBe(true);
+      return transact(write);
+    });
+    try {
+      await expect(runAccountExtractors(runnerEnv, options)).rejects.toMatchObject({ code: 'read_only' });
+    } finally {
+      spy.mockRestore();
+    }
+    expect((await readRows()).results).toEqual(before);
   });
 
   it('keeps the prior feature and provenance visible when a replacement fails', async () => {
