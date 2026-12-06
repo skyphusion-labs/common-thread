@@ -69,7 +69,7 @@ import type {
 } from '../types';
 import type { ManifestEntry } from '../../archive/types';
 
-const NAME = 'posted_image_corpus';
+export const POSTED_IMAGE_CORPUS_EXTRACTOR_NAME = 'posted_image_corpus';
 const VERSION = '1.1.0';
 
 const CORPUS_MIME = 'application/x-image-hash-corpus';
@@ -90,7 +90,7 @@ interface CorpusBody {
 }
 
 export class PostedImageCorpusExtractor implements AccountFeatureExtractor {
-  readonly name = NAME;
+  readonly name = POSTED_IMAGE_CORPUS_EXTRACTOR_NAME;
   readonly version = VERSION;
 
   filterEntry(entry: ManifestEntry): boolean {

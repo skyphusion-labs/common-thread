@@ -1,6 +1,8 @@
 import { readFileSync } from 'node:fs';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { env } from '../helpers/test-env';
+import worker from '../../implementation/workers/index';
+import { decodeImageBytesToRgba, fetchUrlImageFeatures } from '../../implementation/collection/image-decode';
 import { parseApifyTwitterItems } from '../../implementation/ingest/apify-twitter-parser';
 import { aggregateParsedTweetsByAccount } from '../../implementation/ingest/apify-timeline';
 import {
@@ -22,6 +24,76 @@ import { testDb } from '../helpers/test-env';
 import { probeFixtureAvailable, probeFixturePath } from '../helpers/fixtures';
 
 describe('Apify profile and media corpus ingest', () => {
+  const fixturePng = Uint8Array.from(atob(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j6FDAAAAASUVORK5CYII='
+  ), (character) => character.charCodeAt(0));
+  const imageUrl = 'https://pbs.twimg.com/media/fixture.png';
+
+  it('reports an unavailable decoder and still fingerprints downloaded bytes', async () => {
+    vi.stubGlobal('createImageBitmap', undefined);
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(fixturePng)));
+    try {
+      await expect(decodeImageBytesToRgba(fixturePng))
+        .rejects.toMatchObject({ name: 'ImageDecoderUnavailableError' });
+      expect(await fetchUrlImageFeatures(imageUrl)).toMatchObject({
+        decodeStatus: 'unavailable',
+        dhash: null,
+        phash: null,
+        paletteHist: null,
+        sha256: expect.stringMatching(/^[0-9a-f]{64}$/),
+      });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('records the image null rates in the extractor run for an upload', async () => {
+    const investigationId = `image-decode-coverage-${crypto.randomUUID()}`;
+    const db = testDb();
+    const { accessToken } = await createInvestigation(db, { id: investigationId });
+    vi.stubGlobal('createImageBitmap', undefined);
+    const download = vi.fn(async () => new Response(fixturePng));
+    vi.stubGlobal('fetch', download);
+    try {
+      const response = await worker.fetch(
+        new Request(`http://localhost/investigations/${investigationId}/ingest/apify-twitter`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify([{
+            type: 'tweet',
+            id: '101',
+            url: 'https://x.com/alice_synth/status/101',
+            author: { userName: 'alice_synth' },
+            createdAt: '2026-01-01T12:00:00.000Z',
+            text: 'Synthetic image post',
+            media: [{ media_url_https: imageUrl }],
+          }]),
+        }),
+        env
+      );
+      expect(response.status).toBe(200);
+      expect(download).toHaveBeenCalledOnce();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+
+    const row = await db.prepare(
+      "SELECT configuration_json FROM extractor_runs WHERE investigation_id = ? AND extractor_name = 'posted_image_corpus'"
+    ).bind(investigationId).first<{ configuration_json: string }>();
+    expect(JSON.parse(row!.configuration_json)).toMatchObject({
+      image_decode: {
+        fetch_attempts: 1,
+        downloaded: 1,
+        decoder_unavailable: 1,
+        decode_failed: 0,
+        dhash_null_rate: 1,
+        phash_null_rate: 1,
+        posted_downloaded: 1,
+        posted_palette_null_rate: 1,
+      },
+    });
+  });
+
   // Reads the uncommitted twitter_scrapes/ probe corpus; skips visibly in CI
   // where the fixture is absent (see helpers/fixtures.ts, #46).
   it.skipIf(!probeFixtureAvailable())(
