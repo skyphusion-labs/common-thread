@@ -1,6 +1,5 @@
 // implementation/ingest/apify-ingest.ts
 
-import { openArchiveStore } from '../archive/store';
 import { execute, readCommittedRow, resolveDatabase, type DatabaseClient } from '../db';
 import { errorCodes } from '../error-codes';
 import { JOB_UTC_TIMESTAMP_SQL, withJobHeartbeat } from '../workers/job-recovery';
@@ -8,6 +7,7 @@ import { GENERIC_JOB_ERROR } from '../workers/job-error';
 import type { IngestJobHandoff } from './handoff';
 import { sealInvestigationKeyForVpcHandoff } from '../crypto/investigation-key';
 import { dispatchIngestJob } from './dispatch';
+import { ingestArchiveStoreFor } from './manifest-env';
 import {
   parseApifyTwitterItems,
   extractAllHandlesFromApifyTwitter,
@@ -138,7 +138,7 @@ export async function ingestApifyTwitter(
     ? await prepareVpcKeyMaterial(env, investigationId, isEncrypted, accessToken)
     : undefined;
   const db = resolveDatabase(env.DB);
-  const archive = openArchiveStore(env.ARCHIVE, investigationId, encKey);
+  const archive = ingestArchiveStoreFor(env.ARCHIVE, investigationId, encKey, db);
   const rawBytes = new TextEncoder().encode(JSON.stringify(payload, null, 2));
   const { hash: rawHash } = await archive.put(rawBytes, {
     mimeType: 'application/json',
@@ -297,7 +297,7 @@ async function ingestApifyExport(
     ? await prepareVpcKeyMaterial(env, investigationId, isEncrypted, accessToken)
     : undefined;
   const db = resolveDatabase(env.DB);
-  const archive = openArchiveStore(env.ARCHIVE, investigationId, encKey);
+  const archive = ingestArchiveStoreFor(env.ARCHIVE, investigationId, encKey, db);
   const rawBytes = new TextEncoder().encode(JSON.stringify(payload, null, 2));
   const { hash: rawHash } = await archive.put(rawBytes, {
     mimeType: 'application/json',
