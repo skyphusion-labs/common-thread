@@ -1,7 +1,7 @@
 import { DEFAULT_MAX_JSON_BODY_BYTES } from '../ingest/collect-limit';
 
 /** Bound both the declared and streamed size before buffering a request. */
-export async function readRequestBytes(request: Request): Promise<ArrayBuffer | Response> {
+export async function readRequestBytes(request: Pick<Request, 'headers' | 'body'>): Promise<ArrayBuffer | Response> {
   const limit = DEFAULT_MAX_JSON_BODY_BYTES;
   const oversized = (attempted: number) => Response.json(
     { error: 'Request body exceeds the size limit', code: 'body_too_large', limit, attempted },
