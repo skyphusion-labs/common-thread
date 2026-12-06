@@ -218,6 +218,7 @@ async function runTimelineIngest<Post>(
   const runnerEnv = { DB: env.db, ARCHIVE: archiveEnv.ARCHIVE };
   const accountRuns = await runAccountExtractors(runnerEnv, {
     investigationId: ctx.investigationId,
+    ingestJobId: ctx.requireRunningJob ? ctx.jobId : undefined,
     extractors: spec.accountExtractors,
     accountFilter: handles.length > 0 ? handles : undefined,
     encKey,
@@ -225,6 +226,7 @@ async function runTimelineIngest<Post>(
   const pairExtractorsSkipped = handles.length < 2;
   const pairRuns = pairExtractorsSkipped ? [] : await runPairExtractors(runnerEnv, {
     investigationId: ctx.investigationId,
+    ingestJobId: ctx.requireRunningJob ? ctx.jobId : undefined,
     extractors: spec.pairExtractors,
     accountFilter: handles,
     encKey,

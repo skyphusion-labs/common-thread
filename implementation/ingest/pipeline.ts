@@ -249,6 +249,7 @@ export async function runTwitterIngestPipeline(
 
   const accountRuns = await runAccountExtractors(runnerEnv, {
     investigationId: ctx.investigationId,
+    ingestJobId: ctx.requireRunningJob ? ctx.jobId : undefined,
     extractors: accountExtractors,
     configurationByExtractor: new Map([
       [POSTED_IMAGE_CORPUS_EXTRACTOR_NAME, { image_decode: imageDecodeCoverage }],
@@ -260,12 +261,14 @@ export async function runTwitterIngestPipeline(
   await runResponseLatencyExtraction(runnerEnv, {
     // §4.2.2: no-op when metadata_json.triggering_events is empty (§6.4.6)
     investigationId: ctx.investigationId,
+    ingestJobId: ctx.requireRunningJob ? ctx.jobId : undefined,
     accountFilter: handles.length > 0 ? handles : undefined,
     encKey,
   });
 
   const eventRuns = await runEventExtractors(runnerEnv, {
     investigationId: ctx.investigationId,
+    ingestJobId: ctx.requireRunningJob ? ctx.jobId : undefined,
     extractors: TWITTER_EVENT_EXTRACTORS,
     accountFilter: handles.length > 0 ? handles : undefined,
     encKey,
@@ -279,12 +282,14 @@ export async function runTwitterIngestPipeline(
   if (handles.length >= 2) {
     pairRuns = await runPairExtractors(runnerEnv, {
       investigationId: ctx.investigationId,
+      ingestJobId: ctx.requireRunningJob ? ctx.jobId : undefined,
       extractors: TWITTER_PAIR_EXTRACTORS,
       accountFilter: handles.length > 0 ? handles : undefined,
       encKey,
     });
     engagementPairRuns = await runEngagementPairExtractors(runnerEnv, {
       investigationId: ctx.investigationId,
+      ingestJobId: ctx.requireRunningJob ? ctx.jobId : undefined,
       extractors: TWITTER_ENGAGEMENT_PAIR_EXTRACTORS,
       accountFilter: handles.length > 0 ? handles : undefined,
       encKey,

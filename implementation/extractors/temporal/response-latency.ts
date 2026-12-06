@@ -11,6 +11,7 @@
  * Default investigations are dormant for this signal.
  */
 
+import { beginExtractorRun } from '../run-record';
 import { openArchiveStore } from '../../archive/store';
 import { ManifestStore } from '../../archive/manifest';
 import type { DatabaseClient } from '../../db';
@@ -34,6 +35,7 @@ const PAIR_VERSION = '1.0.0';
 
 export interface RunResponseLatencyOptions {
   investigationId: string;
+  ingestJobId?: string;
   accountFilter?: string[];
   /** §6.1.2 explicit cross-version replace. Default false. */
   replacePriorVersions?: boolean;
@@ -73,21 +75,14 @@ export async function runResponseLatencyExtraction(
   const manifestHash = (await manifest.manifestHash()) ?? '';
   const startedAt = new Date().toISOString();
 
-  const runRes = await env.DB.prepare(
-    `INSERT INTO extractor_runs (
-       investigation_id, extractor_name, extractor_version,
-       manifest_hash_at_run, started_at, status
-     ) VALUES (?, ?, ?, ?, ?, 'running')`
-  )
-    .bind(
-      options.investigationId,
-      ACCOUNT_RUNNER_NAME,
-      ACCOUNT_RUNNER_VERSION,
-      manifestHash,
-      startedAt
-    )
-    .run();
-  const extractorRunId = runRes.meta.last_row_id as number;
+  const extractorRunId = await beginExtractorRun(env.DB, {
+    investigationId: options.investigationId,
+    ingestJobId: options.ingestJobId,
+    extractorName: ACCOUNT_RUNNER_NAME,
+    extractorVersion: ACCOUNT_RUNNER_VERSION,
+    manifestHash,
+    startedAt,
+  });
 
   const archive = openArchiveStore(env.ARCHIVE, options.investigationId, options.encKey);
   const entries = await manifest.list({
@@ -184,14 +179,14 @@ export async function runResponseLatencyExtraction(
     await env.DB.prepare(
       `UPDATE extractor_runs SET completed_at = ?, status = 'completed',
          input_artifact_count = ?, output_feature_count = ?
-       WHERE id = ?`
+       WHERE id = ? AND status = 'running'`
     )
       .bind(new Date().toISOString(), entries.length, featuresWritten, extractorRunId)
       .run();
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     await env.DB.prepare(
-      `UPDATE extractor_runs SET completed_at = ?, status = 'failed', error_message = ? WHERE id = ?`
+      `UPDATE extractor_runs SET completed_at = ?, status = 'failed', error_message = ? WHERE id = ? AND status = 'running'`
     )
       .bind(new Date().toISOString(), message, extractorRunId)
       .run();
