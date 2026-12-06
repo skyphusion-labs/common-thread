@@ -37,6 +37,12 @@ import type { ExtractedFeature } from './types';
 import type { FeatureValue } from '../schema/db-types';
 import { deriveStoredConfidence } from './confidence';
 import {
+  collectPairProvenance,
+  loadFeatureProvenance,
+  type ArtifactProvenance,
+  type FeatureProvenanceIndex,
+} from './pair-provenance';
+import {
   preparePairFeatureWrite,
   withFeatureWriteTransaction,
   type FeatureWritePolicyOptions,
@@ -257,6 +263,14 @@ export async function runPairExtractors(
         ? extractor.buildContext(seedAccountInputs)
         : undefined;
 
+      const contributingIds = new Map(ready.map((candidate) => {
+        const key = candidateKey(candidate);
+        const idMap = accountFeatureIds.get(key)!;
+        const ids = extractor.requiredAccountFeatures.map(name => idMap.get(name)!);
+        return [key, ids] as const;
+      }));
+      let provenance: FeatureProvenanceIndex | undefined;
+
       // Iterate canonical pairs (account + platform travel together).
       for (let i = 0; i < ready.length - 1; i++) {
         for (let j = i + 1; j < ready.length; j++) {
@@ -276,17 +290,15 @@ export async function runPairExtractors(
             continue;
           }
 
-          // Collect contributing account_feature_ids for provenance.
-          const contributingIds: number[] = [];
-          for (const fname of extractor.requiredAccountFeatures) {
-            const idA = accountFeatureIds.get(candidateKey(canonLeft))?.get(fname);
-            const idB = accountFeatureIds.get(candidateKey(canonRight))?.get(fname);
-            if (idA !== undefined) contributingIds.push(idA);
-            if (idB !== undefined) contributingIds.push(idB);
-          }
-
-          // Gather artifact_hashes that produced those contributing features.
-          const artifactHashes = await tracProvenance(env.DB, contributingIds);
+          provenance ??= await loadFeatureProvenance(
+            env.DB,
+            'account',
+            [...contributingIds.values()].flat()
+          );
+          const artifactHashes = collectPairProvenance(provenance, [
+            ...contributingIds.get(candidateKey(canonLeft))!,
+            ...contributingIds.get(candidateKey(canonRight))!,
+          ]);
 
           for (const feature of pairFeatures) {
             await writePairFeature(env.DB, {
@@ -476,24 +488,6 @@ async function loadAccountFeatures(
   return deduped;
 }
 
-async function tracProvenance(
-  db: DatabaseClient,
-  accountFeatureIds: number[]
-): Promise<Array<{ artifact_hash: string; manifest_entry_hash: string | null }>> {
-  if (accountFeatureIds.length === 0) return [];
-  const placeholders = accountFeatureIds.map(() => '?').join(', ');
-  const sql = `
-    SELECT DISTINCT artifact_hash, manifest_entry_hash
-    FROM account_feature_provenance
-    WHERE account_feature_id IN (${placeholders})
-  `;
-  const res = await db
-    .prepare(sql)
-    .bind(...accountFeatureIds)
-    .all<{ artifact_hash: string; manifest_entry_hash: string | null }>();
-  return res.results ?? [];
-}
-
 async function writePairFeature(
   db: DatabaseClient,
   params: {
@@ -506,7 +500,7 @@ async function writePairFeature(
     extractorName: string;
     extractorVersion: string;
     extractorRunId: number;
-    artifactHashes: Array<{ artifact_hash: string; manifest_entry_hash: string | null }>;
+    artifactHashes: ArtifactProvenance[];
     encKey?: CryptoKey | null;
   } & FeatureWritePolicyOptions
 ): Promise<void> {
