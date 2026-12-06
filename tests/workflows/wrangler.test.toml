@@ -1,0 +1,13 @@
+name = "common-thread-workflow-proof"
+main = "./worker.ts"
+compatibility_date = "2026-11-28"
+workers_dev = false
+
+[[r2_buckets]]
+binding = "FIXTURES"
+bucket_name = "workflow-test-fixtures"
+
+[[workflows]]
+binding = "PROOF"
+name = "common-thread-workflow-proof"
+class_name = "IngestProof"
