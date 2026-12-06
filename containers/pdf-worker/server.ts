@@ -113,16 +113,14 @@ export const server = http.createServer(async (req, res) => {
 
   try {
     const pdf = await renderHtmlToPdfA(handoff.html);
-    const filename = packetPdfFilename(handoff.investigationId, handoff.attributionRunId);
+    const filename = packetPdfFilename(handoff.investigationId, String(handoff.attributionRunId));
     res.writeHead(200, {
       'Content-Type': 'application/pdf',
       'Content-Disposition': `inline; filename="${filename}"`,
       'X-PDF-A-Profile': handoff.pdfaProfile ?? '2b',
     });
     res.end(pdf);
-    console.log(
-      `[pdf] rendered ${filename} investigation=${handoff.investigationId} run=${handoff.attributionRunId}`
-    );
+    console.log(`[pdf] rendered ${filename}`);
   } catch (err) {
     console.error('[pdf] render failed: %s', JSON.stringify(errorCodes(err)));
     res.writeHead(500, { 'Content-Type': 'application/json' });

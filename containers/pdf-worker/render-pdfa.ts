@@ -11,6 +11,11 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 
 const execFileAsync = promisify(execFile);
+const renderProcessOptions = {
+  maxBuffer: 16 * 1024 * 1024,
+  timeout: 30_000,
+  killSignal: 'SIGKILL' as const,
+};
 
 const SRGB_ICC_CANDIDATES = [
   process.env.PDFA_SRGB_ICC_PROFILE,
@@ -111,7 +116,7 @@ export async function renderHtmlToPdfA(html: string): Promise<Uint8Array> {
         htmlPath,
         pdfPath,
       ],
-      { maxBuffer: 16 * 1024 * 1024 }
+      renderProcessOptions
     );
 
     const iccProfile = await resolveSrgbIccProfile();
@@ -135,7 +140,7 @@ export async function renderHtmlToPdfA(html: string): Promise<Uint8Array> {
       pdfPath,
     ];
 
-    await execFileAsync('gs', gsArgs, { maxBuffer: 16 * 1024 * 1024 });
+    await execFileAsync('gs', gsArgs, renderProcessOptions);
 
     const bytes = await readFile(pdfaPath);
     return new Uint8Array(bytes);
