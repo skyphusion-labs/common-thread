@@ -12,6 +12,7 @@ import {
 import {
   archivePostedImageCorpora,
   buildPostedImageCorporaFromTimelines,
+  enrichPostedImageCorpora,
 } from '../../implementation/ingest/apify-media-corpus';
 import { TwitterAccountMetadataExtractor } from '../../implementation/extractors/account-metadata/twitter';
 import { PostedImageCorpusExtractor } from '../../implementation/extractors/visual/posted-image-corpus-extractor';
@@ -42,6 +43,29 @@ describe('Apify profile and media corpus ingest', () => {
         paletteHist: null,
         sha256: expect.stringMatching(/^[0-9a-f]{64}$/),
       });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('counts only images still needing enrichment after the fetch cap', async () => {
+    const hashes = Array.from({ length: 14 }, (_, i) => ({
+      url: `${imageUrl}?image=${i}`,
+      tweet_id: String(i),
+    }));
+    const download = vi.fn(async () => new Response(fixturePng));
+    vi.stubGlobal('createImageBitmap', undefined);
+    vi.stubGlobal('fetch', download);
+    try {
+      const { imageDecodeCoverage } = await enrichPostedImageCorpora([{
+        account: 'alice_synth',
+        hashes: [
+          ...hashes,
+          { url: imageUrl, tweet_id: '14', dhash: '1', phash: '2', sha256: '3' },
+        ],
+      }]);
+      expect(download).toHaveBeenCalledTimes(12);
+      expect(imageDecodeCoverage).toMatchObject({ fetch_attempts: 12, skipped_by_cap: 2 });
     } finally {
       vi.unstubAllGlobals();
     }
@@ -83,6 +107,7 @@ describe('Apify profile and media corpus ingest', () => {
     expect(JSON.parse(row!.configuration_json)).toMatchObject({
       image_decode: {
         fetch_attempts: 1,
+        skipped_by_cap: 0,
         downloaded: 1,
         decoder_unavailable: 1,
         decode_failed: 0,

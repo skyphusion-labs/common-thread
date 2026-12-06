@@ -78,6 +78,7 @@ export interface EnrichedImageCorporaResult {
 
 interface ImageDecodeCoverage {
   fetch_attempts: number;
+  skipped_by_cap: number;
   downloaded: number;
   decoder_unavailable: number;
   decode_failed: number;
@@ -97,6 +98,7 @@ export async function enrichPostedImageCorpora(
   const out: AccountPostedImageCorpus[] = [];
   const exifCorpora: AccountExifCorpus[] = [];
   let fetchAttempts = 0;
+  let skippedByCap = 0;
   let downloaded = 0;
   let decoderUnavailable = 0;
   let decodeFailed = 0;
@@ -116,8 +118,11 @@ export async function enrichPostedImageCorpora(
     const resolvedType = corpus.imageType ?? 'posted';
 
     for (const entry of hashes) {
-      if (fetches >= MAX_DHASH_FETCHES_PER_ACCOUNT) break;
       if (entry.dhash && entry.sha256 && entry.phash) continue;
+      if (fetches >= MAX_DHASH_FETCHES_PER_ACCOUNT) {
+        skippedByCap++;
+        continue;
+      }
 
       fetches++;
       fetchAttempts++;
@@ -184,6 +189,7 @@ export async function enrichPostedImageCorpora(
     colorPaletteCorpora,
     imageDecodeCoverage: {
       fetch_attempts: fetchAttempts,
+      skipped_by_cap: skippedByCap,
       downloaded,
       decoder_unavailable: decoderUnavailable,
       decode_failed: decodeFailed,

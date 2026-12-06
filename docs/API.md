@@ -421,8 +421,9 @@ Requires capability token. Requires `status: active`.
 Default Twitter ingest in Workers and Node can download image bytes and
 compute SHA-256. It does not decode images for dHash, pHash, or palettes.
 The `posted_image_corpus` run records collection coverage in
-`extractor_runs.configuration_json.image_decode`. The hash null rates use
-downloaded images as the denominator. The palette null rate uses downloaded
+`extractor_runs.configuration_json.image_decode`. The `skipped_by_cap` count
+covers images that still need enrichment after the download limit is reached.
+The hash null rates use downloaded images as the denominator. The palette null rate uses downloaded
 posted images. A rate is `null` when its denominator is zero.
 
 Upload an Apify Twitter export. Always archives raw JSON and runs the full
