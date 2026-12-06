@@ -68,3 +68,54 @@ On a burstable tier, record CPU and the CPU credit balance before and after each
 Delete both bench Workers, the bench Hyperdrive config and the bucket.
 Redeploy the admin Worker with `ADMIN_DB` only, call `POST /drop-user`, and delete it.
 Drop the database through the control plane.
+
+## Local synthetic baseline
+
+Run the local driver when an isolated Hyperdrive benchmark is unavailable.
+It invokes the backend Worker handler directly against disposable MySQL and
+in-memory R2. It creates 12 synthetic posts per account and uses no model or
+media fetch. Each case runs three times. The output is one JSON object per run.
+
+Start a disposable MySQL 8.4 container with the general log directed to a
+table. The general log stores SQL with values, so use an empty local instance
+with synthetic data only.
+
+```bash
+docker run --rm -d --name ct-local-ingest-bench \
+  -e MYSQL_ALLOW_EMPTY_PASSWORD=yes -e MYSQL_DATABASE=common_thread_bench \
+  -p 127.0.0.1:33920:3306 mysql:8.4 --general-log=ON --log-output=TABLE
+export BENCH_MYSQL_URL='mysql://root@127.0.0.1:33920/common_thread_bench'
+MYSQL_URL="$BENCH_MYSQL_URL" npm run db:migrate
+npx tsx scripts/bench/local-ingest-baseline.mjs
+docker stop ct-local-ingest-bench
+```
+
+For another revision, install its dependencies and bootstrap its schema on a
+fresh local instance. Run the driver from this checkout with the other checkout
+path as the last argument. The driver reads only SQL command names from the log.
+Connection and transaction durations are measured between request arrivals on
+the server. They exclude client setup and network time before the first command.
+
+### Results from MySQL 8.4
+
+Measured on an Apple Silicon development machine using a local Docker
+database and Node 26. Each row reports the median of three runs. Duration
+columns for connections and transactions report the median of the per-run
+medians.
+
+| Checkout | Accounts | Ingest ms | Connections | Statements | INSERTs | Transactions | Connection p50 ms | Transaction p50 ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| v0.7.0 | 1 | 563 | 149 | 713 | 240 | 114 | 2.36 | 1.27 |
+| v0.7.0 | 4 | 3,217 | 932 | 4,940 | 1,836 | 744 | 2.39 | 1.35 |
+| v0.7.0 | 8 | 9,685 | 2,507 | 15,493 | 6,105 | 2,315 | 2.51 | 1.42 |
+| main at 3f5bbd4 | 1 | 550 | 152 | 722 | 240 | 117 | 2.50 | 1.36 |
+| main at 3f5bbd4 | 4 | 3,498 | 941 | 4,673 | 1,542 | 753 | 2.41 | 1.33 |
+| main at 3f5bbd4 | 8 | 9,278 | 2,524 | 14,127 | 4,688 | 2,332 | 2.38 | 1.28 |
+| main without #430 write batching | 1 | 553 | 152 | 722 | 240 | 117 | 2.15 | 1.21 |
+| main without #430 write batching | 4 | 2,917 | 941 | 4,967 | 1,836 | 753 | 2.24 | 1.25 |
+| main without #430 write batching | 8 | 8,672 | 2,524 | 15,544 | 6,105 | 2,332 | 2.44 | 1.42 |
+
+The third checkout reverses only the three production files changed by
+#430. At eight accounts, batching saves 1,417 INSERT statements while
+connection count stays at 2,524. The local results quantify SQL traffic.
+A separate Hyperdrive run is needed to measure network and pooling effects.
