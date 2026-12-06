@@ -1,7 +1,10 @@
 import { ManifestStore } from '../archive/manifest';
+import type { DatabaseClient } from '../db';
+import { lockActiveInvestigation } from '../investigations/write-guard';
 
 export interface ArchiveManifestBinding {
   ARCHIVE: R2Bucket;
+  manifestDatabase?: DatabaseClient;
   MANIFEST_COORDINATOR?: DurableObjectNamespace;
   MANIFEST_REMOTE_APPEND?: {
     appendUrl: string;
@@ -14,12 +17,21 @@ export function manifestStoreFor(
   investigationId: string,
   encKey?: CryptoKey | null
 ): ManifestStore {
+  const db = env.manifestDatabase;
   return new ManifestStore({
     bucket: env.ARCHIVE,
     investigationId,
     encKey: encKey ?? null,
     coordinator: env.MANIFEST_COORDINATOR,
     remoteAppend: env.MANIFEST_REMOTE_APPEND,
+    // The remote callback takes the guard. Holding it before the callback would
+    // block the receiver on a lock owned by its caller.
+    guardAppend: db && !env.MANIFEST_REMOTE_APPEND
+      ? (write) => db.withTransaction(async (transaction) => {
+        await lockActiveInvestigation(transaction, investigationId);
+        await write();
+      })
+      : undefined,
   });
 }
 
