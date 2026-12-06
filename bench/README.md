@@ -95,6 +95,9 @@ fresh local instance. Run the driver from this checkout with the other checkout
 path as the last argument. The driver reads only SQL command names from the log.
 Connection and transaction durations are measured between request arrivals on
 the server. They exclude client setup and network time before the first command.
+The general log does not guarantee event order when timestamps match to the
+microsecond. A tie can affect the pairing and duration of connection and
+transaction events.
 
 ### Results from MySQL 8.4
 
@@ -117,5 +120,8 @@ medians.
 
 The third checkout reverses only the three production files changed by
 #430. At eight accounts, batching saves 1,417 INSERT statements while
-connection count stays at 2,524. The local results quantify SQL traffic.
-A separate Hyperdrive run is needed to measure network and pooling effects.
+connection count stays at 2,524. The median ingest time was 9,278 ms with
+batching and 8,672 ms without it. Treat that difference as local timing
+variation for this baseline. Three runs per case are too few to establish a
+slowdown. A separate Hyperdrive run is needed to measure network and pooling
+effects.
