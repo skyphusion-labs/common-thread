@@ -18,16 +18,14 @@ scope. Trust this file and `main` over chat history.
 | Issue label | `paper-gap` |
 | Platforms | macOS / Linux only (Windows docs removed in #155) |
 
-## Shipped relative to paper (do not re-open)
-
-These were verified present on `main` at audit time (or landed in Sprints 6-10):
+## Current implementation status
 
 | Area | Status | Where |
 |------|--------|-------|
-| Default Twitter / Apify ingest signals (§4.1, §4.2.1, §4.2.3-5, §4.3 partial, §4.5.1-3, §4.6, §4.7 partial) | Active | Ingest + extractors |
+| Default Twitter / Apify ingest signals (§4.1, §4.2.1, §4.2.3-5, §4.3 partial, §4.6, §4.7 partial) | Active | Ingest + extractors |
 | Engagement reply/repost/quote (§4.4.3-4) | Active when ≥2 accounts | Event + pair extractors |
 | Response latency (§4.2.2) | Active when configured | `PATCH /investigations/:id/metadata` + web UI (`triggering_events`) |
-| Color palette (§4.5.6) | Active | Ingest builds color-palette corpus (#120) |
+| Perceptual image overlap (§4.5.1-3) and color palette (§4.5.6) | Collection gap | Default Twitter ingest lacks image decoding in Workers and Node. Extractors can use precomputed inputs. See [#372](https://github.com/skyphusion-labs/common-thread/issues/372). |
 | Evidence packet JSON/Markdown/PDF/A + Ed25519 (§8.1) | Active | `docs/API.md`, `docs/PDF-A.md` |
 | Async attribution job path | Active | `202` + `GET .../attribution-jobs/:job_id` |
 | `DELETE /investigations/:id` (active only) | Active | Manifest sidecars purged; `sha256/` retained |
@@ -40,14 +38,14 @@ Paper §6.4.6 table must stay consistent with the rows above when extractors shi
 ## Paper-gap campaign #139-#154 (closed 2026-07-16)
 
 Epic [#164](https://github.com/skyphusion-labs/common-thread/issues/164) closed when all
-implementable gaps landed on `main`. No open `paper-gap` issues remain; #147 (AI face
-detector) is **deferred** per issue comment (Workers cannot host the model in v1).
+the original campaign changes landed on `main`. Issue #372 tracks the
+remaining image decode gap. Issue #147 tracks the deferred face detector.
 
 | Issue | Paper § | Summary | Status |
 |-------|---------|---------|--------|
 | [#139](https://github.com/skyphusion-labs/common-thread/issues/139) | §4.3.4 | Code-switching / register-pattern extractor | **Done** |
 | [#140](https://github.com/skyphusion-labs/common-thread/issues/140) | §4.3.5 | Typo / error-pattern extractor | **Done** |
-| [#141](https://github.com/skyphusion-labs/common-thread/issues/141) | §4.5.1 / §6.2.5 | pHash alongside dHash | **Done** |
+| [#141](https://github.com/skyphusion-labs/common-thread/issues/141) | §4.5.1 / §6.2.5 | pHash alongside dHash | **Partial**. Default ingest needs an image decoder (#372). |
 | [#142](https://github.com/skyphusion-labs/common-thread/issues/142) | §6.2.3 | Pairwise JSD (sentence / punct / caps) | **Done** |
 | [#143](https://github.com/skyphusion-labs/common-thread/issues/143) | §4.3.2-3 | Background-corpus TF-IDF / novelty n-grams | **Done** |
 | [#144](https://github.com/skyphusion-labs/common-thread/issues/144) | §6.2.6 | Rarity-weighted bio + posted-URL overlap | **Done** |
@@ -57,7 +55,7 @@ detector) is **deferred** per issue comment (Workers cannot host the model in v1
 | [#148](https://github.com/skyphusion-labs/common-thread/issues/148) | §4.5.4 | Image `source_class` from manifest | **Done** |
 | [#149](https://github.com/skyphusion-labs/common-thread/issues/149) | §4.7.4 | Link shortener fingerprint | **Done** |
 | [#150](https://github.com/skyphusion-labs/common-thread/issues/150) | §5.2.1 | Enforce `time_bounds` at ingest | **Done** |
-| [#151](https://github.com/skyphusion-labs/common-thread/issues/151) | §5.5 | Re-collection + tombstones | **Done** (`recollection.ts`, `tombstones.ts`, #181) |
+| [#151](https://github.com/skyphusion-labs/common-thread/issues/151) | §5.5 | Re-collection + tombstones | **Partial**. Timeline uploads record partial coverage. Automatic deletion detection needs a separate source check (#399). |
 | [#152](https://github.com/skyphusion-labs/common-thread/issues/152) | §6.1.2 | Refuse silent overwrite across extractor versions | **Done** |
 | [#153](https://github.com/skyphusion-labs/common-thread/issues/153) | §4.5.3 / §4.6 | Same-identifier cross-platform `pair_features` | **Done** |
 | [#154](https://github.com/skyphusion-labs/common-thread/issues/154) | §5.4.4 | Optional archive dual-write / sync | **Done** |

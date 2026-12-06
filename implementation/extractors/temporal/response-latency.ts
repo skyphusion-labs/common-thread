@@ -25,7 +25,7 @@ import { inferPlatform } from '../platform';
 import { parseTimestamp } from './helpers';
 import type { PairFeatureExtractor, AccountFeatureMap } from '../pair-types';
 import type { ExtractedFeature } from '../types';
-import { prepareAccountFeatureWrite } from '../feature-write-policy';
+import { prepareAccountFeatureWrite, withFeatureWriteTransaction } from '../feature-write-policy';
 
 const ACCOUNT_RUNNER_NAME = 'response_latency_temporal';
 const ACCOUNT_RUNNER_VERSION = '1.0.0';
@@ -100,8 +100,9 @@ export async function runResponseLatencyExtraction(
 
   try {
     for (const entry of entries) {
-      if (!entry.account) continue;
-      if (filter && !filter.has(entry.account)) continue;
+      const account = entry.account;
+      if (!account) continue;
+      if (filter && !filter.has(account)) continue;
 
       const tool = entry.collectionMethod.tool.toLowerCase();
       if (!tool.includes('timeline') && !tool.includes('tweets')) continue;
@@ -129,51 +130,53 @@ export async function runResponseLatencyExtraction(
       const extractedAt = new Date().toISOString();
       const confidence = latencies.length === 0 ? 'insufficient' : 'sufficient';
 
-      await prepareAccountFeatureWrite(
-        env.DB,
-        {
-          investigationId: options.investigationId,
-          platform,
-          accountIdentifier: entry.account,
-          featureCategory: 'temporal',
-          featureName: 'trigger_response_latencies',
-          extractorName: ACCOUNT_RUNNER_NAME,
-          extractorVersion: ACCOUNT_RUNNER_VERSION,
-        },
-        { replacePriorVersions: options.replacePriorVersions }
-      );
+      await withFeatureWriteTransaction(env.DB, options.investigationId, async (transaction) => {
+        await prepareAccountFeatureWrite(
+          transaction,
+          {
+            investigationId: options.investigationId,
+            platform,
+            accountIdentifier: account,
+            featureCategory: 'temporal',
+            featureName: 'trigger_response_latencies',
+            extractorName: ACCOUNT_RUNNER_NAME,
+            extractorVersion: ACCOUNT_RUNNER_VERSION,
+          },
+          { replacePriorVersions: options.replacePriorVersions }
+        );
 
-      const ins = await env.DB.prepare(
-        `INSERT INTO account_features (
-           investigation_id, platform, account_identifier,
-           feature_category, feature_name,
-           feature_value_text, feature_value_numeric, feature_value_json,
-           extracted_at, extractor_name, extractor_version, extractor_run_id,
-           confidence_flag
-         ) VALUES (?, ?, ?, 'temporal', 'trigger_response_latencies', ?, ?, ?, ?, ?, ?, ?, ?)`
-      )
-        .bind(
-          options.investigationId,
-          platform,
-          entry.account,
-          packed.feature_value_text,
-          packed.feature_value_numeric,
-          packed.feature_value_json,
-          extractedAt,
-          ACCOUNT_RUNNER_NAME,
-          ACCOUNT_RUNNER_VERSION,
-          extractorRunId,
-          confidence
+        const ins = await transaction.prepare(
+          `INSERT INTO account_features (
+             investigation_id, platform, account_identifier,
+             feature_category, feature_name,
+             feature_value_text, feature_value_numeric, feature_value_json,
+             extracted_at, extractor_name, extractor_version, extractor_run_id,
+             confidence_flag
+           ) VALUES (?, ?, ?, 'temporal', 'trigger_response_latencies', ?, ?, ?, ?, ?, ?, ?, ?)`
         )
-        .run();
+          .bind(
+            options.investigationId,
+            platform,
+            account,
+            packed.feature_value_text,
+            packed.feature_value_numeric,
+            packed.feature_value_json,
+            extractedAt,
+            ACCOUNT_RUNNER_NAME,
+            ACCOUNT_RUNNER_VERSION,
+            extractorRunId,
+            confidence
+          )
+          .run();
 
-      const featureId = ins.meta.last_row_id as number;
-      await env.DB.prepare(
-        `INSERT INTO account_feature_provenance (account_feature_id, artifact_hash)
-         VALUES (?, ?)`
-      )
-        .bind(featureId, entry.hash)
-        .run();
+        const featureId = ins.meta.last_row_id as number;
+        await transaction.prepare(
+          `INSERT INTO account_feature_provenance (account_feature_id, artifact_hash)
+           VALUES (?, ?)`
+        )
+          .bind(featureId, entry.hash)
+          .run();
+      });
 
       featuresWritten++;
     }

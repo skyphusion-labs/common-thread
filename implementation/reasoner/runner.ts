@@ -28,7 +28,9 @@
  *     sufficient/degraded flags in the signal table.
  */
 
+import { LEGACY_DELETION_EVENT_TYPE, LEGACY_DELETION_EXTRACTOR_NAME } from '../features/legacy-recollection';
 import { loadActiveSeedAccounts } from '../investigations/seeds';
+import { lockActiveInvestigation } from '../investigations/write-guard';
 import { ManifestStore } from '../archive/manifest';
 import type { DatabaseClient } from '../db';
 import {
@@ -135,6 +137,7 @@ export interface AttributionRunSummary {
   platform_b: string;
   attributionRunId: number;
   confidence_band: ConfidenceBand;
+  warning?: 'no_scoped_signals';
   /** Set when triage ran. Undefined when skipTriage=true. */
   triage_verdict?: TriageOutput['verdict'];
   /** True if reasoning was called (triage escalated or skipTriage). */
@@ -155,6 +158,11 @@ export async function runAttribution(
   env: ReasonerRunnerEnv,
   options: RunAttributionOptions
 ): Promise<AttributionRunSummary[]> {
+  // Reject jobs that started after the seal before reading evidence or calling a model.
+  await env.DB.withTransaction((transaction) =>
+    lockActiveInvestigation(transaction, options.investigationId)
+  );
+
   const manifest = new ManifestStore({
     bucket: env.ARCHIVE,
     investigationId: options.investigationId,
@@ -344,6 +352,8 @@ export async function runAttribution(
             isNonEnglish: languageProfile.is_non_english,
           });
 
+      // Paper §7.4.1: record when the scoped signal table has no evidence to present.
+      const noScopedSignals = signalTable.signals.length === 0;
       const attributionRunId = await writeAttributionRun(env.DB, options.encKey ?? null, {
         investigation_id: options.investigationId,
         accounts: [left.account, right.account],
@@ -361,7 +371,9 @@ export async function runAttribution(
         randomization_seed: seed,
         input_feature_count: signalTable.signals.length,
         confidence_band: band,
-        output_summary: summary,
+        output_summary: noScopedSignals
+          ? `No signals matched the account platforms for this pair. ${summary}`
+          : summary,
         output: outputJson,
         started_at: startedAt,
         completed_at: completedAt,
@@ -375,6 +387,7 @@ export async function runAttribution(
         platform_b: right.platform,
         attributionRunId,
         confidence_band: band,
+        warning: noScopedSignals ? 'no_scoped_signals' : undefined,
         triage_verdict: triageOut?.verdict,
         reasoning_invoked: !!reasoningOutput,
         reasoning_declined: reasoningDeclined,
@@ -728,6 +741,7 @@ async function loadPairSignals(
     FROM pair_features pf
     LEFT JOIN extractor_runs er ON er.id = pf.extractor_run_id
     WHERE pf.investigation_id = ?
+      AND pf.superseded_at IS NULL
       AND pf.platform_a = ? AND pf.account_a = ?
       AND pf.platform_b = ? AND pf.account_b = ?
     ORDER BY pf.feature_category, pf.feature_name, pf.id
@@ -819,6 +833,7 @@ async function loadAccountSignals(
     FROM account_features af
     LEFT JOIN extractor_runs er ON er.id = af.extractor_run_id
     WHERE af.investigation_id = ?
+      AND af.superseded_at IS NULL
       AND af.platform = ? AND af.account_identifier = ?
     ORDER BY af.feature_category, af.feature_name, af.id
   `;
@@ -889,6 +904,7 @@ async function loadEventSignals(
   identity: AccountIdentity,
   encKey: CryptoKey | null = null
 ): Promise<PresentedSignal[]> {
+  // §5.5.2: legacy Twitter timeline diffs recorded omissions without a source check.
   const sql = `
     SELECT
       ef.id,
@@ -903,13 +919,18 @@ async function loadEventSignals(
     FROM event_features ef
     LEFT JOIN extractor_runs er ON er.id = ef.extractor_run_id
     WHERE ef.investigation_id = ?
+      AND ef.superseded_at IS NULL
       AND ef.platform = ? AND ef.account_identifier = ?
+      AND NOT (ef.event_type = ? AND ef.extractor_name = ?)
     ORDER BY ef.event_timestamp, ef.event_type, ef.id
     LIMIT ${MAX_PAIR_EVENT_SIGNALS}
   `;
   const res = await db
     .prepare(sql)
-    .bind(investigationId, identity.platform, identity.account)
+    .bind(
+      investigationId, identity.platform, identity.account,
+      LEGACY_DELETION_EVENT_TYPE, LEGACY_DELETION_EXTRACTOR_NAME
+    )
     .all<EventSignalRow>();
   const rows = res.results ?? [];
   if (rows.length === 0) return [];
@@ -1141,6 +1162,7 @@ async function resolveAccountPlatforms(
         `SELECT DISTINCT account_identifier, platform
          FROM account_features
          WHERE investigation_id = ?
+           AND superseded_at IS NULL
            AND account_identifier IN (${fbPlaceholders})
          ORDER BY account_identifier ASC, platform ASC`
       )
@@ -1195,38 +1217,42 @@ async function writeAttributionRun(
   const outputSummaryCell = await packTextCell(row.output_summary, ctx);
   const outputJsonCell = await packTextCell(JSON.stringify(row.output), ctx);
 
-  const result = await db
-    .prepare(
-      `INSERT INTO attribution_runs (
-         investigation_id, account_a, account_b, platform_a, platform_b,
-         model_name, model_version, reasoning_prompt_version,
-         prompt_sha256, randomization_seed,
-         input_feature_count, confidence_band,
-         output_summary, output_json,
-         started_at, completed_at, manifest_hash_at_run
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    )
-    .bind(
-      row.investigation_id,
-      left.account,
-      right.account,
-      left.platform,
-      right.platform,
-      row.model_name,
-      row.model_version,
-      row.reasoning_prompt_version,
-      row.prompt_sha256 ?? null,
-      row.randomization_seed,
-      row.input_feature_count,
-      row.confidence_band,
-      outputSummaryCell,
-      outputJsonCell,
-      row.started_at,
-      row.completed_at,
-      row.manifest_hash_at_run
-    )
-    .run();
-  return result.meta.last_row_id as number;
+  // Paper §3.1: the seal and each evidence write serialize on the investigation row.
+  return db.withTransaction(async (transaction) => {
+    await lockActiveInvestigation(transaction, row.investigation_id);
+    const result = await transaction
+      .prepare(
+        `INSERT INTO attribution_runs (
+           investigation_id, account_a, account_b, platform_a, platform_b,
+           model_name, model_version, reasoning_prompt_version,
+           prompt_sha256, randomization_seed,
+           input_feature_count, confidence_band,
+           output_summary, output_json,
+           started_at, completed_at, manifest_hash_at_run
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .bind(
+        row.investigation_id,
+        left.account,
+        right.account,
+        left.platform,
+        right.platform,
+        row.model_name,
+        row.model_version,
+        row.reasoning_prompt_version,
+        row.prompt_sha256 ?? null,
+        row.randomization_seed,
+        row.input_feature_count,
+        row.confidence_band,
+        outputSummaryCell,
+        outputJsonCell,
+        row.started_at,
+        row.completed_at,
+        row.manifest_hash_at_run
+      )
+      .run();
+    return result.meta.last_row_id as number;
+  });
 }
 
 // ---------------------------------------------------------------------------

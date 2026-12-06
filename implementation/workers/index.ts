@@ -47,6 +47,7 @@ import {
   updateInvestigationMetadataIfActive,
 } from '../investigations/write-guard';
 import { purgeInvestigation } from '../investigations/purge';
+import { isExtractorPlatform } from '../extractors/platform';
 import {
   canonicalPairCount,
   ingestCapExceeded,
@@ -54,10 +55,8 @@ import {
   resolveResourceCaps,
   seedCapExceeded,
 } from './resource-caps';
-import {
-  DEFAULT_MAX_JSON_BODY_BYTES,
-  flattenIngestItems,
-} from '../ingest/collect-limit';
+import { flattenIngestItems } from '../ingest/collect-limit';
+import { readRequestBytes } from './request-body';
 import { isValidInvestigationId, packetPdfFilename } from '../archive/paths';
 import { checkInvestigationCreateCap } from './create-cap';
 import { publicJobErrorMessage } from './job-error';
@@ -107,7 +106,7 @@ import {
   HOSTED_API_CONTACT_NOTICE,
 } from './contact';
 // Driver-error fields that are safe to log (no message, no stack, no err.sql).
-import { errorCodes } from '../../bench/error-codes';
+import { errorCodes } from '../error-codes';
 
 export interface Env {
   DB: Hyperdrive;
@@ -949,8 +948,13 @@ async function handleAddSeed(ctx: RouteContext): Promise<Response> {
   }>(request);
   if (body instanceof Response) return body;
 
-  if (!body.account || !body.platform) {
+  if (!body?.account || !body.platform) {
     return jsonResponse({ error: 'platform and account are required' }, 400);
+  }
+
+  const platform = typeof body.platform === 'string' ? body.platform.trim().toLowerCase() : '';
+  if (!isExtractorPlatform(platform)) {
+    return jsonResponse({ error: 'Unsupported seed account platform', code: 'unsupported_seed_platform' }, 400);
   }
 
   const caps = resolveResourceCaps(env);
@@ -971,7 +975,7 @@ async function handleAddSeed(ctx: RouteContext): Promise<Response> {
          AND platform = ?
          AND account_identifier = ?
          AND removed_at IS NULL`,
-      [investigationId, body.platform, body.account]
+      [investigationId, platform, body.account]
     );
     if (!existing?.count) {
       return jsonResponse(seedCapExceeded(caps.maxSeedAccounts, current), 400);
@@ -990,7 +994,7 @@ async function handleAddSeed(ctx: RouteContext): Promise<Response> {
   // Gate the insert on committed active status (§3.1).
   const inserted = await insertSeedIfActive(env.DB, {
     investigationId,
-    platform: body.platform,
+    platform,
     account: body.account,
     basis,
     now,
@@ -1005,12 +1009,12 @@ async function handleAddSeed(ctx: RouteContext): Promise<Response> {
        WHERE i.id = ? AND i.status = 'active'
          AND s.platform = ? AND s.account_identifier = ? AND s.removed_at IS NULL
        ORDER BY s.id LIMIT 1 FOR UPDATE`,
-      [investigationId, body.platform, body.account]
+      [investigationId, platform, body.account]
     );
     if (!existing) return readOnlyResponse();
     return jsonResponse({
       investigationId,
-      platform: body.platform,
+      platform,
       account: body.account,
       is_control: Boolean(existing.is_control),
       added_at: existing.added_at,
@@ -1021,7 +1025,7 @@ async function handleAddSeed(ctx: RouteContext): Promise<Response> {
   return jsonResponse(
     {
       investigationId,
-      platform: body.platform,
+      platform,
       account: body.account,
       is_control: Boolean(isControl),
       added_at: now,
@@ -1128,12 +1132,13 @@ async function handleAttribute(ctx: RouteContext): Promise<Response> {
   if (guard) return guard;
 
   let body: Record<string, unknown> = {};
-  if (request.headers.get('content-type')?.includes('application/json')) {
-    try {
-      body = (await request.json()) as Record<string, unknown>;
-    } catch {
-      body = {};
-    }
+  if (request.body && request.headers.get('content-type')?.includes('application/json')) {
+    const parsed = await parseJsonBody<Record<string, unknown> | null>(request);
+    if (parsed instanceof Response) return parsed;
+    body = parsed ?? {};
+  } else {
+    const bytes = await readRequestBytes(request);
+    if (bytes instanceof Response) return bytes;
   }
 
   const accountFilterParam = url.searchParams.get('accountFilter');
@@ -1258,7 +1263,13 @@ async function handleAttribute(ctx: RouteContext): Promise<Response> {
       randomizationSeed,
       encKey: ctx.encKey ?? null,
     }
-  );
+  ).catch((err: unknown) => {
+    if (err instanceof InvestigationAccessError) {
+      return jsonResponse({ error: err.message, code: err.code }, accessErrorStatus(err.code));
+    }
+    throw err;
+  });
+  if (summaries instanceof Response) return summaries;
 
   return jsonResponse({
     investigationId,
@@ -1645,49 +1656,7 @@ function readOnlyResponse(): Response {
   );
 }
 
-/**
- * Parse a JSON request body, returning a 400 with a typed error code rather
- * than letting a malformed body bubble up as a generic 500 (#67).
- */
-async function readRequestBytes(request: Request): Promise<ArrayBuffer | Response> {
-  const limit = DEFAULT_MAX_JSON_BODY_BYTES;
-  const oversized = (attempted: number) => jsonResponse(
-    { error: 'Request body exceeds the ingest size limit', code: 'body_too_large', limit, attempted },
-    413
-  );
-
-  const declared = Number(request.headers.get('content-length'));
-  if (declared > limit) return oversized(declared);
-  if (!request.body) return new ArrayBuffer(0);
-
-  const reader = request.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let size = 0;
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (value.byteLength === 0) continue;
-      size += value.byteLength;
-      if (size > limit) {
-        void reader.cancel().catch(() => {});
-        return oversized(size);
-      }
-      chunks.push(value);
-    }
-  } finally {
-    reader.releaseLock();
-  }
-
-  const bytes = new Uint8Array(size);
-  let offset = 0;
-  for (const chunk of chunks) {
-    bytes.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return bytes.buffer;
-}
-
+/** Parse a JSON request body with the shared size limit and typed errors. */
 async function parseJsonBody<T>(request: Request): Promise<T | Response> {
   const buf = await readRequestBytes(request);
   if (buf instanceof Response) return buf;
@@ -1743,6 +1712,7 @@ async function countAttributionAccounts(
         env.DB,
         `SELECT DISTINCT account_identifier, platform FROM account_features
          WHERE investigation_id = ?
+           AND superseded_at IS NULL
            AND account_identifier IN (${unresolved.map(() => '?').join(', ')})`,
         [investigationId, ...unresolved]
       );

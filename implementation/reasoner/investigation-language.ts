@@ -69,6 +69,7 @@ export async function determineInvestigationLanguage(
       `SELECT feature_name, feature_value_text, feature_value_numeric, feature_value_json
        FROM account_features
        WHERE investigation_id = ?
+         AND superseded_at IS NULL
          AND feature_name IN ('tweet_language_distribution', 'profile_lang')`
     )
     .bind(investigationId)

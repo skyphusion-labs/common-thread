@@ -242,6 +242,9 @@ capability token. Requires `status: active`.
 Mark an investigation read-only. Requires capability token. Idempotent when
 already sealed.
 
+If the investigation is sealed while attribution is running, the run
+stops at its next write. Pairs already saved remain readable.
+
 **Response `200`**
 
 ```json
@@ -324,6 +327,10 @@ Add a seed account.
 ```
 
 `basisStatement` is accepted as an alias for `basis_statement`.
+Use a platform the extractors support: `twitter`, `reddit`, `bluesky`,
+`mastodon`, `instagram`, `tiktok`, `youtube`, or `facebook`.
+The API trims whitespace and stores the platform in lowercase.
+It returns `400 unsupported_seed_platform` for other platforms.
 
 **Response `201`**: added a new active seed.
 
@@ -360,7 +367,8 @@ Soft-delete active seeds for a platform + account (sets `removed_at`,
 
 Requires capability token.
 
-Query extracted features from MySQL.
+Query current extracted features from MySQL. Evidence packets can still
+include older features cited by attribution runs.
 
 | Query | Description |
 |-------|-------------|
@@ -384,6 +392,10 @@ Query extracted features from MySQL.
   "count": { "account": 0, "pair": 0, "event": 0, "total": 0 }
 }
 ```
+
+The API marks legacy Twitter deletion rows with `unverified: true` in
+`event_features`. Those rows record a post missing from a later collection.
+New attribution runs exclude those rows.
 
 ---
 
@@ -417,9 +429,22 @@ inline otherwise).
 
 Requires capability token. Requires `status: active`.
 
+Default Twitter ingest in Workers and Node can download image bytes and
+compute SHA-256. It does not decode images for dHash, pHash, or palettes.
+The `posted_image_corpus` run records collection coverage in
+`extractor_runs.configuration_json.image_decode`. The `skipped_by_cap` count
+covers images that still need enrichment after the download limit is reached.
+The hash null rates use downloaded images as the denominator. The palette null rate uses downloaded
+posted images. A rate is `null` when its denominator is zero.
+
 Upload an Apify Twitter export. Always archives raw JSON and runs the full
 extractor pipeline (container when `VPC_INGEST`, `INGEST_WORKER_URL`, and
 `INGEST_SECRET` are configured; inline otherwise).
+
+The manifest records uploaded Twitter timelines with `coverage: "partial"`.
+A separate check at the source is needed before treating a missing post as a
+deletion. New attribution runs exclude unverified deletion events from older
+timeline comparisons.
 
 ### `POST /investigations/:id/ingest/apify-instagram`
 
@@ -466,9 +491,9 @@ session cookies, likes, friends lists, and emails are out of scope.
 - `application/json`,  array of items, or `{ "items": [...] }` / `{ "data": [...] }`
 - `multipart/form-data`, up to 16 `file` fields containing JSON
 
-The request body limit is 8 MiB, including multipart boundaries and fields.
-The API returns `413 body_too_large` above that limit and
-`413 too_many_files` above the file count limit.
+The API and web proxy limit the full request body to 8 MiB. This includes
+multipart boundaries and fields. Both return `413 body_too_large` above
+that limit. The API returns `413 too_many_files` above the file count limit.
 
 **Response `400` `ingest_cap_exceeded`**: item count exceeds `MAX_INGEST_ITEMS`
 (default 5000 per request; wrangler var). Split the upload.
@@ -502,6 +527,8 @@ Requires `AI_GATEWAY_URL` and `ANTHROPIC_API_KEY` on the Worker.
 Requires capability token. Requires `status: active`.
 
 Run attribution for all active seed pairs (or a filtered subset).
+The body limit is 8 MiB. The API and web proxy return
+`413 body_too_large` above this limit.
 
 Requires Anthropic credentials via **server secrets** or **request BYOK**
 (see below).
@@ -537,6 +564,8 @@ Request credentials override server secrets when provided. Keys are used
 only for the attribution call and are not persisted.
 
 **Response `200`**:  `{ investigationId, pair_count, credential_source, runs: [...] }` per-pair summaries.
+A pair with zero scoped signals includes `warning: "no_scoped_signals"`.
+The stored run summary also records this warning.
 
 **Response `202`** (VPC with attribution executor, server credentials only):
 `{ investigationId, jobId, status, mode: "async" }`. Poll

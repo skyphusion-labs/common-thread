@@ -20,7 +20,7 @@ import {
   createR2BucketFromS3Config,
   r2S3ConfigFromEnv,
 } from '../ingest-worker/r2-bucket';
-import { createDatabaseClient, parseMysqlUrl } from '../../implementation/db';
+import { createDatabaseClient, parseMysqlUrl, type DatabaseClient } from '../../implementation/db';
 import {
   unsealInvestigationKeyFromVpcHandoff,
   verifyKeyCheck,
@@ -32,6 +32,9 @@ import {
   failAttributionJob,
 } from '../../implementation/attribution/jobs';
 import type { AttributionJobHandoff } from '../../implementation/attribution/handoff';
+import { InvestigationAccessError } from '../../implementation/investigations/access';
+import { GENERIC_JOB_ERROR } from '../../implementation/workers/job-error';
+import { errorCodes } from '../../implementation/error-codes';
 
 const PORT = Number(process.env.PORT ?? 8082);
 const ATTRIBUTION_SECRET = process.env.ATTRIBUTION_SECRET ?? '';
@@ -103,17 +106,31 @@ async function processJob(handoff: AttributionJobHandoff): Promise<void> {
   if (!MYSQL_URL) {
     throw new Error('MYSQL_URL is required');
   }
+  const db = createDatabaseClient(parseMysqlUrl(MYSQL_URL));
+  const claimed = await claimAttributionJob(db, handoff.jobId, handoff.investigationId, CONTAINER_NAME);
+  if (!claimed) return;
+
+  try {
+    await runClaimedJob(db, handoff);
+  } catch (err) {
+    const message = err instanceof InvestigationAccessError && err.code === 'read_only'
+      ? 'Investigation is read-only. Attribution stopped.'
+      : GENERIC_JOB_ERROR;
+    await failAttributionJob(db, handoff.jobId, message, CONTAINER_NAME).catch((recordError) => {
+      console.error('[attribution] could not record job failure: %s', JSON.stringify(errorCodes(recordError)));
+    });
+    throw err;
+  }
+}
+
+async function runClaimedJob(db: DatabaseClient, handoff: AttributionJobHandoff): Promise<void> {
   if (!AI_GATEWAY_URL || !(CF_AIG_TOKEN || ANTHROPIC_API_KEY)) {
     throw new Error(
       'AI_GATEWAY_URL and one of CF_AIG_TOKEN (keyless Unified Billing) or ANTHROPIC_API_KEY are required'
     );
   }
 
-  const db = createDatabaseClient(parseMysqlUrl(MYSQL_URL));
   const archive = createR2BucketFromS3Config(r2S3ConfigFromEnv());
-
-  await claimAttributionJob(db, handoff.jobId, CONTAINER_NAME);
-
   const inv = await db
     .prepare(
       'SELECT crypto_version, key_check FROM investigations WHERE id = ?'
@@ -168,18 +185,10 @@ async function processJob(handoff: AttributionJobHandoff): Promise<void> {
       }
     );
 
-    await completeAttributionJob(db, handoff.jobId, summaries.length);
-
-    // Pass the user-controlled ids as args, not inside the format string, so a
-    // crafted jobId cannot inject console format directives (CodeQL
-    // js/tainted-format-string).
-    console.log(
-      '[attribution] completed job %s investigation=%s pairs=%d encrypted=%s',
-      handoff.jobId,
-      handoff.investigationId,
-      summaries.length,
-      isEncrypted
-    );
+    const completed = await completeAttributionJob(db, handoff.jobId, summaries.length, CONTAINER_NAME);
+    if (completed) {
+      console.log('[attribution] completed job with %d pairs (encrypted=%s)', summaries.length, isEncrypted);
+    }
   } finally {
     encKey = null;
   }
@@ -224,17 +233,8 @@ const server = http.createServer(async (req, res) => {
   // processJob reads encryptionKeyMaterial first then clears it; do not strip here
   // (same #246 live miss as ingest-worker).
   const jobId = handoff.jobId;
-  processJob(handoff).catch(async (err) => {
-    const message = err instanceof Error ? err.message : String(err);
-    console.error('[attribution] job %s failed: %s', jobId, message);
-    try {
-      if (MYSQL_URL) {
-        const db = createDatabaseClient(parseMysqlUrl(MYSQL_URL));
-        await failAttributionJob(db, jobId, message);
-      }
-    } catch {
-      console.error('[attribution] failed to record job failure for %s', jobId);
-    }
+  processJob(handoff).catch((err) => {
+    console.error('[attribution] job failed: %s', JSON.stringify(errorCodes(err)));
   });
 
   res.writeHead(202, { 'Content-Type': 'application/json' });

@@ -20,7 +20,14 @@ import type {
 import type { ExtractedFeature } from './types';
 import { parseEngagementEventData } from './network/engagement-parse';
 import {
+  collectPairProvenance,
+  loadFeatureProvenance,
+  type ArtifactProvenance,
+  type FeatureProvenanceIndex,
+} from './pair-provenance';
+import {
   preparePairFeatureWrite,
+  withFeatureWriteTransaction,
   type FeatureWritePolicyOptions,
 } from './feature-write-policy';
 
@@ -202,6 +209,7 @@ export async function runEngagementPairExtractors(
         isControl: controlFlags.get(acct) ?? false,
       }));
       const context = extractor.buildContext ? extractor.buildContext(seedInputs) : undefined;
+      let provenance: FeatureProvenanceIndex | undefined;
 
       for (let i = 0; i < ready.length - 1; i++) {
         for (let j = i + 1; j < ready.length; j++) {
@@ -229,11 +237,15 @@ export async function runEngagementPairExtractors(
 
           if (pairFeatures.length === 0) continue;
 
-          const contributingIds = [
+          provenance ??= await loadFeatureProvenance(
+            env.DB,
+            'event',
+            ready.flatMap(account => eventIdsByAccount.get(account) ?? [])
+          );
+          const artifactHashes = collectPairProvenance(provenance, [
             ...(eventIdsByAccount.get(a) ?? []),
             ...(eventIdsByAccount.get(b) ?? []),
-          ];
-          const artifactHashes = await traceEventProvenance(env.DB, contributingIds);
+          ]);
 
           for (const feature of pairFeatures) {
             await writePairFeature(env.DB, {
@@ -324,6 +336,7 @@ async function resolveAccountPlatforms(
         `SELECT DISTINCT account_identifier, platform
          FROM event_features
          WHERE investigation_id = ?
+           AND superseded_at IS NULL
            AND account_identifier IN (${fbPlaceholders})
          ORDER BY account_identifier ASC, platform ASC`
       )
@@ -366,6 +379,7 @@ async function loadEngagementEvents(
       `SELECT id, platform, account_identifier, event_timestamp, event_type, event_data_json
        FROM event_features
        WHERE investigation_id = ?
+         AND superseded_at IS NULL
          AND account_identifier IN (${acctPh})
          AND event_type IN (${typePh})
        ORDER BY event_timestamp ASC`
@@ -373,23 +387,6 @@ async function loadEngagementEvents(
     .bind(investigationId, ...accounts, ...eventTypes)
     .all<EventFeatureRow>();
 
-  return res.results ?? [];
-}
-
-async function traceEventProvenance(
-  db: DatabaseClient,
-  eventFeatureIds: number[]
-): Promise<Array<{ artifact_hash: string; manifest_entry_hash: string | null }>> {
-  if (eventFeatureIds.length === 0) return [];
-  const placeholders = eventFeatureIds.map(() => '?').join(', ');
-  const res = await db
-    .prepare(
-      `SELECT DISTINCT artifact_hash, manifest_entry_hash
-       FROM event_feature_provenance
-       WHERE event_feature_id IN (${placeholders})`
-    )
-    .bind(...eventFeatureIds)
-    .all<{ artifact_hash: string; manifest_entry_hash: string | null }>();
   return res.results ?? [];
 }
 
@@ -405,26 +402,10 @@ async function writePairFeature(
     extractorName: string;
     extractorVersion: string;
     extractorRunId: number;
-    artifactHashes: Array<{ artifact_hash: string; manifest_entry_hash: string | null }>;
+    artifactHashes: ArtifactProvenance[];
     encKey?: CryptoKey | null;
   } & FeatureWritePolicyOptions
 ): Promise<void> {
-  await preparePairFeatureWrite(
-    db,
-    {
-      investigationId: params.investigationId,
-      platformA: params.platformA,
-      platformB: params.platformB,
-      accountA: params.accountA,
-      accountB: params.accountB,
-      featureCategory: params.feature.category,
-      featureName: params.feature.name,
-      extractorName: params.extractorName,
-      extractorVersion: params.extractorVersion,
-    },
-    { replacePriorVersions: params.replacePriorVersions }
-  );
-
   const packed = await packFeatureCell(params.feature.value, {
     key: params.encKey ?? null,
     investigationId: params.investigationId,
@@ -432,45 +413,63 @@ async function writePairFeature(
   });
   const extractedAt = new Date().toISOString();
 
-  const result = await db
-    .prepare(
-      `INSERT INTO pair_features (
-         investigation_id, platform_a, platform_b, account_a, account_b,
-         feature_category, feature_name,
-         feature_value_text, feature_value_numeric, feature_value_json,
-         extracted_at, extractor_name, extractor_version, extractor_run_id
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    )
-    .bind(
-      params.investigationId,
-      params.platformA,
-      params.platformB,
-      params.accountA,
-      params.accountB,
-      params.feature.category,
-      params.feature.name,
-      packed.feature_value_text,
-      packed.feature_value_numeric,
-      packed.feature_value_json,
-      extractedAt,
-      params.extractorName,
-      params.extractorVersion,
-      params.extractorRunId
-    )
-    .run();
+  await withFeatureWriteTransaction(db, params.investigationId, async (transaction) => {
+    await preparePairFeatureWrite(
+      transaction,
+      {
+        investigationId: params.investigationId,
+        platformA: params.platformA,
+        platformB: params.platformB,
+        accountA: params.accountA,
+        accountB: params.accountB,
+        featureCategory: params.feature.category,
+        featureName: params.feature.name,
+        extractorName: params.extractorName,
+        extractorVersion: params.extractorVersion,
+      },
+      { replacePriorVersions: params.replacePriorVersions }
+    );
 
-  const pairFeatureId = result.meta.last_row_id as number;
-
-  for (const prov of params.artifactHashes) {
-    await db
+    const result = await transaction
       .prepare(
-        `INSERT IGNORE INTO pair_feature_provenance (
-           pair_feature_id, artifact_hash, manifest_entry_hash
-         ) VALUES (?, ?, ?)`
+        `INSERT INTO pair_features (
+           investigation_id, platform_a, platform_b, account_a, account_b,
+           feature_category, feature_name,
+           feature_value_text, feature_value_numeric, feature_value_json,
+           extracted_at, extractor_name, extractor_version, extractor_run_id
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
-      .bind(pairFeatureId, prov.artifact_hash, prov.manifest_entry_hash)
+      .bind(
+        params.investigationId,
+        params.platformA,
+        params.platformB,
+        params.accountA,
+        params.accountB,
+        params.feature.category,
+        params.feature.name,
+        packed.feature_value_text,
+        packed.feature_value_numeric,
+        packed.feature_value_json,
+        extractedAt,
+        params.extractorName,
+        params.extractorVersion,
+        params.extractorRunId
+      )
       .run();
-  }
+
+    const pairFeatureId = result.meta.last_row_id as number;
+
+    for (const prov of params.artifactHashes) {
+      await transaction
+        .prepare(
+          `INSERT IGNORE INTO pair_feature_provenance (
+             pair_feature_id, artifact_hash, manifest_entry_hash
+           ) VALUES (?, ?, ?)`
+        )
+        .bind(pairFeatureId, prov.artifact_hash, prov.manifest_entry_hash)
+        .run();
+    }
+  });
 }
 
 async function loadSeedControlFlags(

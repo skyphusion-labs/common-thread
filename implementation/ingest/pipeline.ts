@@ -12,6 +12,7 @@ import { archiveColorPaletteCorpora } from './apify-color-palette-corpus';
 import type { R2BucketLike } from '../archive/store';
 import type { DatabaseClient } from '../db';
 import { runAccountExtractors } from '../extractors/runner';
+import { POSTED_IMAGE_CORPUS_EXTRACTOR_NAME } from '../extractors/visual/posted-image-corpus-extractor';
 import { runPairExtractors } from '../extractors/pair-runner';
 import { runEventExtractors } from '../extractors/event-runner';
 import { NETWORK_EXTRACTORS } from '../extractors/network';
@@ -52,10 +53,6 @@ import {
   TWITTER_ENGAGEMENT_PAIR_EXTRACTORS,
 } from './twitter-extractors';
 import { completeIngestJob } from './jobs';
-import {
-  buildPriorTimelineByAccount,
-  runTimelineRecollection,
-} from './recollection';
 import { readTextCell } from '../crypto/feature-cells';
 
 export interface IngestPipelineEnv {
@@ -151,12 +148,6 @@ export async function runTwitterIngestPipeline(
     timelines = applyTimeBoundsToTimelines(timelines, timeBounds);
   }
 
-  const priorPresentEntries = await manifest.list({ status: 'present' });
-  const priorTimelineByAccount = buildPriorTimelineByAccount(
-    priorPresentEntries,
-    timelines.map((t) => t.account)
-  );
-
   const timelineArchive = await archiveAccountTimelines(archiveEnv, {
       investigationId: ctx.investigationId,
       encKey: ctx.encKey ?? null,
@@ -166,14 +157,6 @@ export async function runTwitterIngestPipeline(
       tweetCountRawByAccount,
     }
   );
-
-  const recollection = await runTimelineRecollection(archiveEnv, env.db, {
-    investigationId: ctx.investigationId,
-    encKey: ctx.encKey ?? null,
-    timelines,
-    priorTimelineByAccount,
-    discoveredAt: now,
-  });
 
   const profiles = aggregateProfilesFromParsedTweets(parsedTweets);
   const profileArchive = await archiveAccountProfiles(archiveEnv, {
@@ -187,7 +170,7 @@ export async function runTwitterIngestPipeline(
   const imageCorpora = buildPostedImageCorporaFromTimelines(timelines);
   const profileImageCorpora = buildProfileImageCorporaFromProfiles(profiles);
   const bannerImageCorpora = buildBannerImageCorporaFromProfiles(profiles);
-  const { corpora: allImageCorpora, exifCorpora, colorPaletteCorpora } =
+  const { corpora: allImageCorpora, exifCorpora, colorPaletteCorpora, imageDecodeCoverage } =
     await enrichPostedImageCorpora([
     ...imageCorpora,
     ...profileImageCorpora,
@@ -227,7 +210,6 @@ export async function runTwitterIngestPipeline(
 
   const manifestHashes = [
     ...timelineArchive.manifestHashes,
-    ...recollection.tombstoneManifestHashes,
     ...profileArchive.manifestHashes,
     ...imageCorpusArchive.manifestHashes,
     ...exifCorpusArchive.manifestHashes,
@@ -265,6 +247,9 @@ export async function runTwitterIngestPipeline(
   const accountRuns = await runAccountExtractors(runnerEnv, {
     investigationId: ctx.investigationId,
     extractors: accountExtractors,
+    configurationByExtractor: new Map([
+      [POSTED_IMAGE_CORPUS_EXTRACTOR_NAME, { image_decode: imageDecodeCoverage }],
+    ]),
     accountFilter: handles.length > 0 ? handles : undefined,
     encKey,
   });
