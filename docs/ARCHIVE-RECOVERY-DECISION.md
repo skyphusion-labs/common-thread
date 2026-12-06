@@ -18,7 +18,7 @@ Publish a candidate in a short SQL transaction. Lock the investigation row
 and check its generation and active status. For an append, also match the
 previous published manifest version. In that transaction, update the manifest
 pointer and record the operation ID. If the previous version has changed, read
-the current version and retry the append with the same operation ID. A retry
+the current version and stage a new candidate with the same operation ID. A retry
 that finds a committed operation returns its outcome.
 
 The published manifest keeps its existing JSONL bytes and hash input
@@ -28,6 +28,25 @@ citations. Keep investigation tokens, derived keys, and executor handoffs
 out of the SQL operation record. Stage encrypted artifact bytes for encrypted
 investigations (§3.5). The manifest can reference an artifact only after its
 write has completed.
+
+## Cleanup in an active generation
+
+Before staging, register the candidate in MySQL with a unique R2 key for
+that attempt and an expiry 24 hours after registration. Use MySQL time.
+Publication requires an unexpired candidate and marks it published in the
+same transaction that updates the manifest pointer.
+
+For an expired candidate, cleanup takes the investigation lock and checks
+that the candidate is still unpublished. It marks the candidate for deletion
+in that transaction, then deletes the object from R2 and its replica.
+Publication takes the same lock and rejects candidates marked for deletion.
+If publication wins the lock and commits before expiry, cleanup skips the
+published candidate, even if a later append has moved the pointer.
+
+If an attempt expires, retry with a new candidate key and the same operation
+ID. Keep the deletion record and revisit the key if an earlier R2 write may
+still finish. A late write can recreate only an object that publication will
+reject.
 
 ## Seal and purge
 
@@ -50,6 +69,12 @@ responsibility while a retired generation has work outstanding.
 
 - Interrupt a write after staging in R2 and before the SQL transaction
   commits. Verify the prior manifest remains visible and a retry can finish.
+- Crash after staging and leave the investigation active. Advance the clock
+  past the 24-hour expiry. Verify cleanup deletes the candidate in R2 and
+  the replica. Race cleanup against publication at expiry in both lock orders.
+  Verify cleanup preserves a published candidate and publication rejects a
+  candidate marked for deletion. Complete a delayed R2 write after an initial
+  delete and verify a later cleanup pass removes it.
 - Interrupt the response after the SQL commit. Verify retrying the operation
   returns the recorded outcome and adds one line total.
 - Test seal and purge during staging, including an investigation ID reused
