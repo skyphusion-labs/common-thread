@@ -1,4 +1,5 @@
 import { ManifestStore } from '../archive/manifest';
+import { openArchiveStore, type R2BucketLike } from '../archive/store';
 import type { DatabaseClient } from '../db';
 import { lockActiveInvestigation } from '../investigations/write-guard';
 
@@ -10,6 +11,25 @@ export interface ArchiveManifestBinding {
     appendUrl: string;
     secret: string;
   };
+}
+
+function guardInvestigationWrite(db: DatabaseClient, investigationId: string) {
+  return <T>(write: () => Promise<T>): Promise<T> => db.withTransaction(async (transaction) => {
+    await lockActiveInvestigation(transaction, investigationId);
+    return write();
+  });
+}
+
+/** Prevent new encrypted artifacts after the investigation is sealed or purged (§3.1.1, §3.5). */
+export function ingestArchiveStoreFor(
+  bucket: R2BucketLike,
+  investigationId: string,
+  encKey: CryptoKey | null | undefined,
+  db: DatabaseClient | undefined
+) {
+  return openArchiveStore(
+    bucket, investigationId, encKey, db && encKey ? guardInvestigationWrite(db, investigationId) : undefined
+  );
 }
 
 export function manifestStoreFor(
@@ -29,10 +49,7 @@ export function manifestStoreFor(
     // Keep guarded appends sequential within each ingest invocation so waiting
     // database connections leave room for the lock holder's archive request.
     guardAppend: db && !env.MANIFEST_REMOTE_APPEND
-      ? (write) => db.withTransaction(async (transaction) => {
-        await lockActiveInvestigation(transaction, investigationId);
-        await write();
-      })
+      ? guardInvestigationWrite(db, investigationId)
       : undefined,
   });
 }

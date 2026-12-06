@@ -2,8 +2,7 @@
  * EXIF corpus building and archiving for Apify Twitter ingest (§4.7.1).
  */
 
-import { openArchiveStore } from '../archive/store';
-import { manifestStoreFor, type ArchiveManifestBinding } from './manifest-env';
+import { ingestArchiveStoreFor, manifestStoreFor, type ArchiveManifestBinding } from './manifest-env';
 import type { ParsedExif } from '../extractors/visual/exif-parser';
 
 export const APIFY_TWITTER_EXIF_CORPUS_TOOL = 'apify-twitter-exif-corpus';
@@ -35,7 +34,7 @@ export async function archiveExifCorpora(
     toolVersion?: string;
   }
 ): Promise<ArchiveExifCorporaResult> {
-  const archive = openArchiveStore(env.ARCHIVE, options.investigationId, options.encKey);
+  const archive = ingestArchiveStoreFor(env.ARCHIVE, options.investigationId, options.encKey, env.manifestDatabase);
   const manifest = manifestStoreFor(env, options.investigationId, options.encKey);
   const toolVersion = options.toolVersion ?? '1';
   const manifestHashes: string[] = [];

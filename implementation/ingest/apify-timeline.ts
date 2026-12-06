@@ -6,9 +6,8 @@
  * lists; this module groups them by author before archival.
  */
 
-import { openArchiveStore } from '../archive/store';
 import type { InvestigationTimeBounds } from '../investigations/metadata';
-import { manifestStoreFor, type ArchiveManifestBinding } from './manifest-env';
+import { ingestArchiveStoreFor, manifestStoreFor, type ArchiveManifestBinding } from './manifest-env';
 import type { ParsedTweet } from './apify-twitter-parser';
 import { tweetText } from './apify-tweet-fields';
 
@@ -143,7 +142,7 @@ export async function archiveAccountTimelines(
     itemCountKey?: string;
   }
 ): Promise<ArchiveTimelinesResult> {
-  const archive = openArchiveStore(env.ARCHIVE, options.investigationId, options.encKey);
+  const archive = ingestArchiveStoreFor(env.ARCHIVE, options.investigationId, options.encKey, env.manifestDatabase);
   const manifest = manifestStoreFor(env, options.investigationId, options.encKey);
   const toolVersion = options.toolVersion ?? '1';
   const tool = options.tool ?? APIFY_TWITTER_TIMELINE_TOOL;

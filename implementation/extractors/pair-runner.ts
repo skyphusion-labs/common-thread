@@ -25,6 +25,7 @@
  * through to writePairFeature.
  */
 
+import { beginExtractorRun } from './run-record';
 import { loadActiveSeedAccounts } from '../investigations/seeds';
 import {
   canonicalPlatformedPair,
@@ -56,6 +57,7 @@ export interface PairRunnerEnv {
 
 export interface RunPairExtractorsOptions {
   investigationId: string;
+  ingestJobId?: string;
 
   /** Optional: restrict to this subset of seed accounts. */
   accountFilter?: string[];
@@ -143,21 +145,14 @@ export async function runPairExtractors(
     const startedAt = new Date().toISOString();
     const startMs = Date.now();
 
-    const runRes = await env.DB.prepare(
-      `INSERT INTO extractor_runs (
-         investigation_id, extractor_name, extractor_version,
-         manifest_hash_at_run, started_at, status
-       ) VALUES (?, ?, ?, ?, ?, 'running')`
-    )
-      .bind(
-        options.investigationId,
-        extractor.name,
-        extractor.version,
-        manifestHash,
-        startedAt
-      )
-      .run();
-    const extractorRunId = runRes.meta.last_row_id as number;
+    const extractorRunId = await beginExtractorRun(env.DB, {
+      investigationId: options.investigationId,
+      ingestJobId: options.ingestJobId,
+      extractorName: extractor.name,
+      extractorVersion: extractor.version,
+      manifestHash,
+      startedAt,
+    });
 
     let pairCount = 0;
     let outputCount = 0;
@@ -342,7 +337,7 @@ export async function runPairExtractors(
            completed_at = ?, status = 'failed',
            input_artifact_count = ?, output_feature_count = ?,
            error_message = ?
-         WHERE id = ?`
+         WHERE id = ? AND status = 'running'`
       )
         .bind(completedAt, pairCount, outputCount, message, extractorRunId)
         .run();
@@ -606,7 +601,7 @@ async function markRunCompleted(
       `UPDATE extractor_runs SET
          completed_at = ?, status = 'completed',
          input_artifact_count = ?, output_feature_count = ?
-       WHERE id = ?`
+       WHERE id = ? AND status = 'running'`
     )
     .bind(completedAt, inputCount, outputCount, extractorRunId)
     .run();

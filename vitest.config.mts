@@ -62,6 +62,7 @@ const nodeSuites = [
   'tests/bench/error-codes.test.ts',
   'tests/containers/pdf-worker.test.ts',
   'tests/bench/admin-sql.test.ts',
+  'tests/scripts/inspect-apify-run.test.ts',
   'tests/extractors/twitter-scrapes.test.ts',
   'tests/extractors/engagement.test.ts',
   'tests/extractors/runner.test.ts',
