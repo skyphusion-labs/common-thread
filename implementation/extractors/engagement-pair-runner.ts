@@ -20,6 +20,12 @@ import type {
 import type { ExtractedFeature } from './types';
 import { parseEngagementEventData } from './network/engagement-parse';
 import {
+  collectPairProvenance,
+  loadFeatureProvenance,
+  type ArtifactProvenance,
+  type FeatureProvenanceIndex,
+} from './pair-provenance';
+import {
   preparePairFeatureWrite,
   withFeatureWriteTransaction,
   type FeatureWritePolicyOptions,
@@ -203,6 +209,7 @@ export async function runEngagementPairExtractors(
         isControl: controlFlags.get(acct) ?? false,
       }));
       const context = extractor.buildContext ? extractor.buildContext(seedInputs) : undefined;
+      let provenance: FeatureProvenanceIndex | undefined;
 
       for (let i = 0; i < ready.length - 1; i++) {
         for (let j = i + 1; j < ready.length; j++) {
@@ -230,11 +237,15 @@ export async function runEngagementPairExtractors(
 
           if (pairFeatures.length === 0) continue;
 
-          const contributingIds = [
+          provenance ??= await loadFeatureProvenance(
+            env.DB,
+            'event',
+            ready.flatMap(account => eventIdsByAccount.get(account) ?? [])
+          );
+          const artifactHashes = collectPairProvenance(provenance, [
             ...(eventIdsByAccount.get(a) ?? []),
             ...(eventIdsByAccount.get(b) ?? []),
-          ];
-          const artifactHashes = await traceEventProvenance(env.DB, contributingIds);
+          ]);
 
           for (const feature of pairFeatures) {
             await writePairFeature(env.DB, {
@@ -379,23 +390,6 @@ async function loadEngagementEvents(
   return res.results ?? [];
 }
 
-async function traceEventProvenance(
-  db: DatabaseClient,
-  eventFeatureIds: number[]
-): Promise<Array<{ artifact_hash: string; manifest_entry_hash: string | null }>> {
-  if (eventFeatureIds.length === 0) return [];
-  const placeholders = eventFeatureIds.map(() => '?').join(', ');
-  const res = await db
-    .prepare(
-      `SELECT DISTINCT artifact_hash, manifest_entry_hash
-       FROM event_feature_provenance
-       WHERE event_feature_id IN (${placeholders})`
-    )
-    .bind(...eventFeatureIds)
-    .all<{ artifact_hash: string; manifest_entry_hash: string | null }>();
-  return res.results ?? [];
-}
-
 async function writePairFeature(
   db: DatabaseClient,
   params: {
@@ -408,7 +402,7 @@ async function writePairFeature(
     extractorName: string;
     extractorVersion: string;
     extractorRunId: number;
-    artifactHashes: Array<{ artifact_hash: string; manifest_entry_hash: string | null }>;
+    artifactHashes: ArtifactProvenance[];
     encKey?: CryptoKey | null;
   } & FeatureWritePolicyOptions
 ): Promise<void> {
