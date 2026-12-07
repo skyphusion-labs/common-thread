@@ -6,6 +6,7 @@ import { lockActiveInvestigation } from '../investigations/write-guard';
 export interface ArchiveManifestBinding {
   ARCHIVE: R2Bucket;
   manifestDatabase?: DatabaseClient;
+  expectedAccessTokenHash?: string;
   MANIFEST_COORDINATOR?: DurableObjectNamespace;
   MANIFEST_REMOTE_APPEND?: {
     appendUrl: string;
@@ -13,9 +14,13 @@ export interface ArchiveManifestBinding {
   };
 }
 
-function guardInvestigationWrite(db: DatabaseClient, investigationId: string) {
+function guardInvestigationWrite(
+  db: DatabaseClient,
+  investigationId: string,
+  expectedAccessTokenHash?: string
+) {
   return <T>(write: () => Promise<T>): Promise<T> => db.withTransaction(async (transaction) => {
-    await lockActiveInvestigation(transaction, investigationId);
+    await lockActiveInvestigation(transaction, investigationId, expectedAccessTokenHash);
     return write();
   });
 }
@@ -25,10 +30,12 @@ export function ingestArchiveStoreFor(
   bucket: R2BucketLike,
   investigationId: string,
   encKey: CryptoKey | null | undefined,
-  db: DatabaseClient | undefined
+  db: DatabaseClient | undefined,
+  expectedAccessTokenHash?: string
 ) {
   return openArchiveStore(
-    bucket, investigationId, encKey, db && encKey ? guardInvestigationWrite(db, investigationId) : undefined
+    bucket, investigationId, encKey,
+    db && encKey ? guardInvestigationWrite(db, investigationId, expectedAccessTokenHash) : undefined
   );
 }
 
@@ -49,7 +56,7 @@ export function manifestStoreFor(
     // Keep guarded appends sequential within each ingest invocation so waiting
     // database connections leave room for the lock holder's archive request.
     guardAppend: db && !env.MANIFEST_REMOTE_APPEND
-      ? guardInvestigationWrite(db, investigationId)
+      ? guardInvestigationWrite(db, investigationId, env.expectedAccessTokenHash)
       : undefined,
   });
 }

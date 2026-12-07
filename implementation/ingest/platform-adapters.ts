@@ -158,6 +158,7 @@ async function runTimelineIngest<Post>(
   const archiveEnv = {
     ARCHIVE: env.archive as R2Bucket,
     manifestDatabase: env.db,
+    expectedAccessTokenHash: ctx.expectedAccessTokenHash,
     MANIFEST_COORDINATOR: env.manifestCoordinator,
     MANIFEST_REMOTE_APPEND: env.manifestRemoteAppend,
   };

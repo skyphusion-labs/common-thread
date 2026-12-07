@@ -412,6 +412,56 @@ describe('sealed investigation refuses every guarded mutation end-to-end', () =>
     expect(put).not.toHaveBeenCalled();
   });
 
+  it.each(['raw archive', 'media download'] as const)(
+    'keeps the replacement untouched when inline ingest resumes from %s',
+    async (pausedAt) => {
+      const id = uid('reused-inline');
+      const db = testDb();
+      const { accessToken } = await createInvestigation(db, { id, encrypted: true });
+      const previousHash = await hashAccessToken(accessToken);
+      let replacementHash: string | undefined;
+      const replaceInvestigation = async () => {
+        await purgeInvestigation(env.DB, env.ARCHIVE, id, previousHash);
+        const replacement = await createInvestigation(db, { id, encrypted: true });
+        replacementHash = await hashAccessToken(replacement.accessToken);
+      };
+      const archive = {
+        ...env.ARCHIVE,
+        async head(key: string) {
+          if (pausedAt === 'raw archive' && !replacementHash) await replaceInvestigation();
+          return env.ARCHIVE.head(key);
+        },
+      } as R2Bucket;
+      const download = vi.fn(async () => {
+        await replaceInvestigation();
+        return new Response(Uint8Array.of(1, 2, 3));
+      });
+      if (pausedAt === 'media download') vi.stubGlobal('fetch', download);
+
+      try {
+        const response = await worker.fetch(new Request(`http://localhost/investigations/${id}/ingest/apify-twitter`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify([{
+            type: 'tweet', id: '101', url: 'https://x.com/fixture/status/101', text: 'Synthetic fixture',
+            author: { userName: 'fixture' }, createdAt: '2026-01-01T00:00:00.000Z',
+            media: [{ media_url_https: 'https://pbs.twimg.com/media/fixture.png' }],
+          }]),
+        }), { ...env, ARCHIVE: archive });
+        expect(response.status).toBe(401);
+        expect(await response.json()).toMatchObject({ code: 'invalid_token' });
+        expect(replacementHash).toBeDefined();
+        expect(await db.prepare('SELECT access_token_hash FROM investigations WHERE id = ?')
+          .bind(id).first<string>('access_token_hash')).toBe(replacementHash);
+        expect(await db.prepare('SELECT job_id FROM ingest_jobs WHERE investigation_id = ?')
+          .bind(id).first()).toBeNull();
+        expect((await env.ARCHIVE.list({ prefix: `investigations/${id}/` })).objects).toEqual([]);
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    }
+  );
+
   it('leaves the encrypted artifact prefix empty when a stale writer arrives after purge', async () => {
     const id = uid('purge-encrypted-writer');
     const { accessToken, encKey } = await createInvestigation(testDb(), { id, encrypted: true });

@@ -71,6 +71,7 @@ export interface RunTwitterIngestPipelineContext {
   jobId: string;
   parsedTweets?: ParsedTweet[];
   handles?: string[];
+  expectedAccessTokenHash?: string;
   now?: string;
   /** Per-investigation encryption key (§3.5 / #228). */
   encKey?: CryptoKey | null;
@@ -101,10 +102,13 @@ function hasNetworkData(payload: unknown): boolean {
   return payloadHasNetworkLists(payload);
 }
 
-function manifestBinding(env: IngestPipelineEnv): ArchiveManifestBinding {
+function manifestBinding(
+  env: IngestPipelineEnv, expectedAccessTokenHash?: string
+): ArchiveManifestBinding {
   return {
     ARCHIVE: env.archive as R2Bucket,
     manifestDatabase: env.db,
+    expectedAccessTokenHash,
     MANIFEST_COORDINATOR: env.manifestCoordinator,
     MANIFEST_REMOTE_APPEND: env.manifestRemoteAppend,
   };
@@ -117,7 +121,7 @@ export async function runTwitterIngestPipeline(
   const now = ctx.now ?? new Date().toISOString();
   const parsedTweets = ctx.parsedTweets ?? parseApifyTwitterItems(ctx.payload);
   const handles = ctx.handles ?? extractAllHandlesFromApifyTwitter(ctx.payload);
-  const archiveEnv = manifestBinding(env);
+  const archiveEnv = manifestBinding(env, ctx.expectedAccessTokenHash);
 
   const manifest = manifestStoreFor(archiveEnv, ctx.investigationId, ctx.encKey ?? null);
 

@@ -36,9 +36,11 @@ write has completed.
 ## Bind writes to the original investigation
 
 Purge rechecks the authorized capability under the investigation lock.
-Manifest and artifact writes, extraction, and attribution still have write
-guards that check only the public ID and active status. The generation
-column alone cannot stop an older writer from reaching a replacement row.
+HTTP upload registration, inline manifest writes, and encrypted artifact
+writes in that request also recheck the capability. The remote append path
+and downstream extraction and attribution still need write-time identity
+checks. The generation column alone cannot stop an older writer from
+reaching a replacement row.
 
 Capture the generation when authorizing the request or dispatching the job.
 Check that same generation at each write boundary while holding the
