@@ -25,10 +25,12 @@ import { hashAccessToken, InvestigationAccessError } from '../../implementation/
 import { persistAttributionMetadata } from '../../implementation/investigations/attribution-metadata';
 import { investigationManifestPath } from '../../implementation/archive/paths';
 import { MAX_MANIFEST_ENTRY_BYTES } from '../../implementation/workers/index';
-import { ingestArchiveStoreFor, manifestStoreFor } from '../../implementation/ingest/manifest-env';
+import { buildManifestRemoteAppend, ingestArchiveStoreFor, manifestStoreFor } from '../../implementation/ingest/manifest-env';
 import { purgeInvestigation } from '../../implementation/investigations/purge';
-import { buildManifestRemoteAppend } from '../../implementation/ingest/manifest-env';
 import * as ingestSeeds from '../../implementation/ingest/register-seeds';
+import { runTwitterIngestPipeline } from '../../implementation/ingest/pipeline';
+import { APIFY_PLATFORM_ADAPTERS } from '../../implementation/ingest/platform-adapters';
+import blueskyFixture from '../fixtures/bluesky-posts.json';
 
 function uid(prefix: string): string {
   return `${prefix}-${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
@@ -504,7 +506,7 @@ describe('sealed investigation refuses every guarded mutation end-to-end', () =>
   });
 
   it('rejects artifacts and seeds from a retired ingest job after purge and ID reuse', async () => {
-    const id = uid('remote-write-identity');
+    const id = uid('local-write-identity');
     const db = testDb();
     const { accessToken, encKey } = await createInvestigation(db, { id, encrypted: true });
     const jobId = await createManifestJob(id);
@@ -530,6 +532,62 @@ describe('sealed investigation refuses every guarded mutation end-to-end', () =>
     expect(await db.prepare('SELECT id FROM seed_accounts WHERE investigation_id = ?')
       .bind(id).first()).toBeNull();
     expect((await env.ARCHIVE.list({ prefix: `investigations/${id}/` })).objects).toEqual([]);
+  });
+
+  it.each([
+    { platform: 'twitter', pause: 'media' },
+    { platform: 'twitter', pause: 'seeds' },
+    { platform: 'bluesky', pause: 'seeds' },
+  ] as const)('refuses $platform pipeline writes after its job is retired at $pause', async ({ platform, pause }) => {
+    const id = uid('pipeline-write-identity');
+    const db = testDb();
+    const { accessToken, encKey } = await createInvestigation(db, { id, encrypted: true });
+    const accessTokenHash = await hashAccessToken(accessToken);
+    const jobId = await createManifestJob(id);
+    const replaceInvestigation = vi.fn(async () => {
+      await purgeInvestigation(env.DB, env.ARCHIVE, id, accessTokenHash);
+      await createInvestigation(db, { id, encrypted: true });
+      return createManifestJob(id);
+    });
+    const registerSeeds = ingestSeeds.registerIngestSeeds;
+    const seedPause = pause === 'seeds'
+      ? vi.spyOn(ingestSeeds, 'registerIngestSeeds').mockImplementationOnce(async (...args) => {
+          await replaceInvestigation();
+          return registerSeeds(...args);
+        })
+      : undefined;
+    if (pause === 'media') {
+      vi.stubGlobal('fetch', async () => {
+        await replaceInvestigation();
+        return new Response(Uint8Array.of(1, 2, 3));
+      });
+    }
+
+    const pipelineEnv = { db, archive: env.ARCHIVE };
+    const common = { investigationId: id, rawHash: 'a'.repeat(64), jobId, requireRunningJob: true, encKey };
+    try {
+      const result = platform === 'bluesky'
+        ? APIFY_PLATFORM_ADAPTERS.bluesky.run(pipelineEnv, { ...common, payload: blueskyFixture })
+        : runTwitterIngestPipeline(pipelineEnv, {
+            ...common,
+            payload: [{
+              type: 'tweet', id: '101', url: 'https://x.com/fixture/status/101',
+              text: 'Synthetic fixture', author: { userName: 'fixture' },
+              createdAt: '2026-01-01T00:00:00.000Z',
+              ...(pause === 'media' ? { media: [{ media_url_https: 'https://pbs.twimg.com/media/fixture.png' }] } : {}),
+            }],
+          });
+      await expect(result).rejects.toMatchObject({ code: 'not_found', message: 'Running ingest job not found.' });
+      expect(replaceInvestigation).toHaveBeenCalledOnce();
+      const replacementJob = await replaceInvestigation.mock.results[0]?.value;
+      expect(await db.prepare('SELECT job_id FROM ingest_jobs WHERE investigation_id = ?')
+        .bind(id).first<string>('job_id')).toBe(replacementJob);
+      expect(await activeSeedCount(id)).toBe(0);
+      expect((await env.ARCHIVE.list({ prefix: `investigations/${id}/` })).objects).toEqual([]);
+    } finally {
+      seedPause?.mockRestore();
+      vi.unstubAllGlobals();
+    }
   });
 
   it('binds remote manifest writes to their running ingest job across purge and ID reuse', async () => {
