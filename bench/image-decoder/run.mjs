@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { makeFixtures } from './fixtures.mjs';
-import { probe, verifyLimit } from './probe.mjs';
+import { probe, probeImageFeatures, verifyLimit } from './probe.mjs';
 
 const server = process.argv[2];
 if (server) {
@@ -13,8 +14,8 @@ const module = server ? null : await WebAssembly.compile(await readFile(
   new URL('target/wasm32-unknown-unknown/release/ct_image_probe.wasm', import.meta.url),
 ));
 
-async function readProbe(body) {
-  const response = await fetch(server, {
+async function readProbe(body, path = '/') {
+  const response = await fetch(new URL(path, server), {
     method: body ? 'POST' : 'GET',
     body,
     redirect: 'error',
@@ -57,4 +58,35 @@ for (const [file, decodedBytes] of Object.entries(cases)) {
 
 if (server) {
   await Promise.all([check('near.png', cases['near.png']), check('near-progressive.jpg', cases['near-progressive.jpg'])]);
+}
+
+for (const [file, decodeStatus] of Object.entries({
+  'tiny.png': 'decoded',
+  'tiny.jpg': 'decoded',
+  'progressive.jpg': 'decoded',
+  'gradient.png': 'decoded',
+  'texture.png': 'decoded',
+  'grayscale.png': 'failed',
+  'over.png': 'failed',
+})) {
+  const bytes = fixtures[file];
+  const result = server ? await readProbe(bytes, '/features') : await probeImageFeatures(module, bytes);
+  assert.equal(result.decodeStatus, decodeStatus);
+  assert.equal(result.sha256, createHash('sha256').update(bytes).digest('hex'));
+  if (decodeStatus === 'decoded') {
+    assert.match(result.dhash, /^[a-f0-9]{16}$/);
+    assert.match(result.phash, /^[a-f0-9]{16}$/);
+    assert.match(result.rgbaSha256, /^[a-f0-9]{64}$/);
+    if (file === 'gradient.png' || file === 'texture.png') {
+      assert.ok(result.paletteColors > 1);
+    } else {
+      assert.equal(result.paletteColors, 1);
+    }
+  } else {
+    assert.equal(result.rgbaSha256, null);
+    assert.equal(result.dhash, null);
+    assert.equal(result.phash, null);
+    assert.equal(result.paletteColors, 0);
+  }
+  console.log('features', file, result);
 }
