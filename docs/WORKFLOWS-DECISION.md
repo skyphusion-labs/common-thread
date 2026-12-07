@@ -54,6 +54,12 @@ loses access needs a new authorized handoff from the caller. Encrypted
 investigations continue to use the existing path until this design is
 reviewed and verified.
 
+The MySQL test uses a synthetic envelope and an in-memory wrapping key
+authority. It checks the job row at unwrap and exercises the scope,
+completion, and expiry rules with the envelope still present. A deployed
+key authority and provider retention tests remain part of the product
+prototype.
+
 ## Retry and rollout
 
 - Keep the current job ID as the Workflow instance ID. On a duplicate create,

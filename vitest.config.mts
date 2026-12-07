@@ -116,6 +116,7 @@ const nodeSuites = [
   'tests/attribution/jobs.test.ts',
   'tests/workers/job-recovery.test.ts',
   'tests/workflows/mysql-batch.test.ts',
+  'tests/workflows/handoff-expiry.test.ts',
   'tests/attribution/async-dispatch.test.ts',
   // Pure unit suites that import ingest/archive modules (avoid workers-pool mysql2 load).
   'tests/extractors/profile-banner-visual.test.ts',
