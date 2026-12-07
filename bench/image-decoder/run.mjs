@@ -1,0 +1,60 @@
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { makeFixtures } from './fixtures.mjs';
+import { probe, verifyLimit } from './probe.mjs';
+
+const server = process.argv[2];
+if (server) {
+  const url = new URL(server);
+  assert.equal(url.protocol, 'http:');
+  assert.ok(['127.0.0.1', 'localhost'].includes(url.hostname));
+}
+const module = server ? null : await WebAssembly.compile(await readFile(
+  new URL('target/wasm32-unknown-unknown/release/ct_image_probe.wasm', import.meta.url),
+));
+
+async function readProbe(body) {
+  const response = await fetch(server, {
+    method: body ? 'POST' : 'GET',
+    body,
+    redirect: 'error',
+    signal: AbortSignal.timeout(15_000),
+  });
+  assert.equal(response.status, 200);
+  return response.json();
+}
+
+const limit = server ? await readProbe() : verifyLimit(module);
+assert.equal(limit.maxBytes, 48 * 1024 * 1024);
+
+const fixtures = makeFixtures();
+const cases = {
+  'tiny.png': 256,
+  'tiny.jpg': 256,
+  'progressive.jpg': 256,
+  'near.png': 16_000_000,
+  'near.jpg': 16_000_000,
+  'near-progressive.jpg': 16_000_000,
+  'grayscale.png': 0,
+  'bad-png': 0,
+  'bad-jpeg': 0,
+  'over.png': 0,
+  'over-bytes': 0,
+};
+
+async function check(file, decodedBytes) {
+  const bytes = fixtures[file];
+  const result = server ? await readProbe(bytes) : probe(module, bytes);
+  assert.equal(result.length, decodedBytes);
+  assert.equal(result.trap, false);
+  if (decodedBytes) assert.deepEqual(result.sample, [14, 81, 188, 255]);
+  console.log(file, result);
+}
+
+for (const [file, decodedBytes] of Object.entries(cases)) {
+  await check(file, decodedBytes);
+}
+
+if (server) {
+  await Promise.all([check('near.png', cases['near.png']), check('near-progressive.jpg', cases['near-progressive.jpg'])]);
+}

@@ -1,0 +1,17 @@
+[package]
+name = "ct_image_probe"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+zune-core = "=0.5.4"
+zune-jpeg = "=0.5.15"
+zune-png = "=0.5.2"
+
+[profile.release]
+panic = "abort"
+lto = true
+opt-level = "s"
