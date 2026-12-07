@@ -73,6 +73,9 @@ it('rejects a checkpoint for different bytes even when the counts match', async 
 
   expect((await enqueue({ jobId, archiveKey })).status).toBe(202);
   await instance.waitForStatus('errored');
+  expect(await instance.getError()).toMatchObject({
+    message: 'Synthetic checkpoint does not match the archive fixture.',
+  });
   const saved = await env.FIXTURES.get(marker);
   expect(await saved?.text()).toBe(previous);
 });
