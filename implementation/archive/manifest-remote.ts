@@ -12,12 +12,14 @@ import { timingSafeEqual } from '../crypto/timing-safe';
 export interface RemoteManifestAppendOptions {
   appendUrl: string;
   secret: string;
+  jobId: string;
   entry: ManifestEntry;
 }
 
 export interface RemoteManifestLineOptions {
   appendUrl: string;
   secret: string;
+  jobId: string;
   /** One JSONL record, including the trailing newline. May be an enc:1: cell. */
   line: string;
 }
@@ -36,7 +38,7 @@ export async function appendManifestPreparedLine(
       'Content-Type': 'application/json',
       Authorization: `Bearer ${options.secret}`,
     },
-    body: JSON.stringify({ line: options.line }),
+    body: JSON.stringify({ jobId: options.jobId, line: options.line }),
   });
 
   if (!response.ok) {
@@ -56,7 +58,7 @@ export async function appendManifestEntryRemote(
       'Content-Type': 'application/json',
       Authorization: `Bearer ${options.secret}`,
     },
-    body: JSON.stringify({ entry: options.entry }),
+    body: JSON.stringify({ jobId: options.jobId, entry: options.entry }),
   });
 
   if (!response.ok) {
