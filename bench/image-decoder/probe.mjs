@@ -30,21 +30,36 @@ export function probe(module, bytes) {
 }
 
 export async function probeImageFeatures(module, bytes) {
-  let rgbaSha256 = null;
-  let integerPhash = null;
+  const start = performance.now();
+  let decoded = null;
+  const dimensions = readImageDimensions(bytes);
   const { paletteHist, ...features } = await extractDownloadedImageFeatures(bytes, async (input) => {
-    const dimensions = readImageDimensions(input);
     if (!dimensions) throw new Error('Unsupported image dimensions');
     checkImagePixelCount(dimensions);
-    const { rgba } = decode(module, input);
-    if (rgba?.byteLength !== dimensions.width * dimensions.height * 4) {
+    decoded = decode(module, input);
+    if (decoded.rgba?.byteLength !== dimensions.width * dimensions.height * 4) {
       throw new Error('Decoder declined the image');
     }
-    rgbaSha256 = await sha256(rgba);
-    integerPhash = fixedPointPhash(rgba, dimensions.width, dimensions.height);
-    return { rgba, ...dimensions };
+    return { rgba: decoded.rgba, ...dimensions };
   });
-  return { ...features, rgbaSha256, integerPhash, paletteColors: paletteHist?.size ?? 0 };
+  const featureElapsedMs = performance.now() - start;
+
+  // The comparison hashes are probe diagnostics. Exclude them from feature timing.
+  let rgbaSha256 = null;
+  let integerPhash = null;
+  if (features.decodeStatus === 'decoded') {
+    rgbaSha256 = await sha256(decoded.rgba);
+    integerPhash = fixedPointPhash(decoded.rgba, dimensions.width, dimensions.height);
+  }
+  return {
+    ...features,
+    rgbaSha256,
+    integerPhash,
+    paletteColors: paletteHist?.size ?? 0,
+    featureElapsedMs,
+    decodeElapsedMs: decoded?.elapsedMs ?? null,
+    wasmBytes: decoded?.wasmBytes ?? null,
+  };
 }
 
 export function verifyLimit(module) {
