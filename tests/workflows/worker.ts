@@ -1,21 +1,37 @@
 import { WorkflowEntrypoint, type WorkflowEvent, type WorkflowStep } from 'cloudflare:workers';
+import { sha256 } from '../../implementation/archive/hash';
+import { parseApifyTwitterItems } from '../../implementation/ingest/apify-twitter-parser';
+import { DEFAULT_MAX_JSON_BODY_BYTES, flattenIngestItems } from '../../implementation/ingest/collect-limit';
+import { DEFAULT_MAX_INGEST_ITEMS } from '../../implementation/workers/resource-caps';
 
 type Job = { archiveKey: string };
 type ProofEnv = { FIXTURES: R2Bucket; PROOF: Workflow<Job> };
 
 export class IngestProof extends WorkflowEntrypoint<ProofEnv, Job> {
   async run(event: WorkflowEvent<Job>, step: WorkflowStep) {
-    const byteCount = await step.do('read fixture', async () => {
-      const artifact = await this.env.FIXTURES.head(event.payload.archiveKey);
-      if (!artifact) throw new Error('Synthetic archive fixture is missing.');
-      return artifact.size;
+    const summary = await step.do('parse fixture', async () => {
+      const artifact = await this.env.FIXTURES.get(event.payload.archiveKey);
+      if (!artifact || artifact.size > DEFAULT_MAX_JSON_BODY_BYTES) {
+        throw new Error('Synthetic archive fixture is missing or exceeds the ingest byte limit.');
+      }
+      const bytes = await artifact.arrayBuffer();
+      const payload = JSON.parse(new TextDecoder().decode(bytes));
+      const { items, truncated } = flattenIngestItems(payload, DEFAULT_MAX_INGEST_ITEMS);
+      if (truncated) throw new Error('Synthetic archive fixture exceeds the ingest item limit.');
+      const tweets = parseApifyTwitterItems(items);
+      return {
+        archiveSha256: await sha256(bytes),
+        itemCount: tweets.length,
+        accountCount: new Set(tweets.map(tweet => tweet.account)).size,
+      };
     });
 
     return step.do('record completed batch', {
       retries: { limit: 2, delay: '1 second', backoff: 'constant' },
     }, async () => {
       const marker = `checkpoints/${event.instanceId}`;
-      const inserted = await this.env.FIXTURES.put(marker, String(byteCount), {
+      const checkpoint = JSON.stringify(summary);
+      const inserted = await this.env.FIXTURES.put(marker, checkpoint, {
         onlyIf: { etagDoesNotMatch: '*' },
       });
       if (inserted) {
@@ -23,10 +39,10 @@ export class IngestProof extends WorkflowEntrypoint<ProofEnv, Job> {
         throw new Error('Synthetic interruption after the checkpoint write.');
       }
       const saved = await this.env.FIXTURES.get(marker);
-      if (!saved || await saved.text() !== String(byteCount)) {
+      if (!saved || await saved.text() !== checkpoint) {
         throw new Error('Synthetic checkpoint does not match the archive fixture.');
       }
-      return { completedBatches: 1, byteCount };
+      return { completedBatches: 1, ...summary };
     });
   }
 }
