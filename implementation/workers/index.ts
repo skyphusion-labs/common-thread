@@ -530,12 +530,15 @@ async function handleCreateInvestigation(ctx: RouteContext): Promise<Response> {
   const encKey = await deriveInvestigationKey(accessToken, body.id);
   const keyCheck = await computeKeyCheck(encKey);
 
+  // Give each creation its own archive identity for paper sections 3.1.1 and 3.1.2.
+  // A later investigation that uses the same public id must have a new identity.
+  const archiveGeneration = crypto.randomUUID();
   await execute(
     env.DB,
     `INSERT INTO investigations (
        id, name, description, status, created_at, updated_at, access_token_hash,
-       crypto_version, key_check
-     ) VALUES (?, ?, ?, 'active', ?, ?, ?, ?, ?)`,
+       crypto_version, key_check, archive_generation
+     ) VALUES (?, ?, ?, 'active', ?, ?, ?, ?, ?, ?)`,
     [
       body.id,
       body.name,
@@ -545,6 +548,7 @@ async function handleCreateInvestigation(ctx: RouteContext): Promise<Response> {
       accessTokenHash,
       CRYPTO_VERSION,
       keyCheck,
+      archiveGeneration,
     ]
   );
 

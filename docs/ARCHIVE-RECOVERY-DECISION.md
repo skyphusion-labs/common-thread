@@ -14,6 +14,10 @@ investigation that reuses an ID receives a new generation. Give each operation
 a stable ID and write the candidate bytes to an immutable R2 object in the
 generation. Keep the staged object outside the manifest path used by readers.
 
+Migration 0019 adds a nullable generation column. The create route sets it
+for new investigations. Add generation-aware readers and define how to
+initialize older rows before switching writers to the new archive layout.
+
 Publish a candidate in a short SQL transaction. Lock the investigation row
 and check its generation and active status. For an append, also match the
 previous published manifest version. In that transaction, update the manifest
