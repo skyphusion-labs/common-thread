@@ -437,7 +437,9 @@ inline otherwise).
 Requires capability token. Requires `status: active`.
 
 Default Twitter ingest in Workers and Node can download image bytes and
-compute SHA-256. It does not decode images for dHash, pHash, or palettes. Where the
+compute SHA-256. Each download has a 15-second limit for headers and body.
+A download that times out contributes no image fingerprint. Default ingest
+does not decode images for dHash, pHash, or palettes. Where the
 runtime provides an image decoder, it decodes only static PNG and JPEG images
 within the four-million-pixel limit. Other formats, including WebP, GIF, and
 animated PNG, keep their SHA-256 byte hash.
