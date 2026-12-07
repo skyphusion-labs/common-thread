@@ -64,6 +64,8 @@ for (const [file, decodeStatus] of Object.entries({
   'tiny.png': 'decoded',
   'tiny.jpg': 'decoded',
   'progressive.jpg': 'decoded',
+  'gradient.png': 'decoded',
+  'texture.png': 'decoded',
   'grayscale.png': 'failed',
   'over.png': 'failed',
 })) {
@@ -75,7 +77,11 @@ for (const [file, decodeStatus] of Object.entries({
     assert.match(result.dhash, /^[a-f0-9]{16}$/);
     assert.match(result.phash, /^[a-f0-9]{16}$/);
     assert.match(result.rgbaSha256, /^[a-f0-9]{64}$/);
-    assert.equal(result.paletteColors, 1);
+    if (file === 'gradient.png' || file === 'texture.png') {
+      assert.ok(result.paletteColors > 1);
+    } else {
+      assert.equal(result.paletteColors, 1);
+    }
   } else {
     assert.equal(result.rgbaSha256, null);
     assert.equal(result.dhash, null);

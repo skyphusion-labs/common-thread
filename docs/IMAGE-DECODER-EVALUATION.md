@@ -78,11 +78,13 @@ runtimes. An ingest integration test separately verifies that the current
 path saves the hash and records the failure when a decoder rejects an image.
 
 The decoded RGBA bytes, dHash, and SHA-256 matched across both runtimes
-for the solid-color fixtures. The pHash differed by four bits. The
-floating-point DCT can rank coefficients differently near the median.
-Check pHash repeatability across runtimes before choosing a production
-decoder. Any change to persisted feature values needs a version and
-compatibility plan.
+for the solid-color, gradient, and textured fixtures. The pHash differed
+by four bits on the solids and 12 bits on the 64 by 64 gradient. It
+matched on the deterministic 64 by 64 textured fixture. The floating-point
+DCT can rank coefficients differently near the median. The gradient result
+shows that the difference is not limited to solid images. Check pHash
+repeatability across runtimes before choosing a production decoder. Any
+change to persisted feature values needs a version and compatibility plan.
 
 ### Run the probe
 

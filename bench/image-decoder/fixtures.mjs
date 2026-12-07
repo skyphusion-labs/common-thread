@@ -17,6 +17,25 @@ function solidPng(width, height, grayscale = false) {
   const scanlines = Buffer.alloc(row.length * height);
   for (let y = 0; y < height; y++) row.copy(scanlines, y * row.length);
 
+  return encodePng(width, height, scanlines, grayscale);
+}
+
+function patternedPng(width, height, textured) {
+  const stride = width * 3 + 1;
+  const scanlines = Buffer.alloc(stride * height);
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const offset = y * stride + 1 + x * 3;
+      const detail = textured ? (x * 37 ^ y * 57 ^ x * y * 11) & 63 : 0;
+      scanlines[offset] = (x * 4 + detail) & 255;
+      scanlines[offset + 1] = (y * 4 + detail) & 255;
+      scanlines[offset + 2] = ((x + y) * 2 + detail) & 255;
+    }
+  }
+  return encodePng(width, height, scanlines, false);
+}
+
+function encodePng(width, height, scanlines, grayscale) {
   const header = Buffer.alloc(13);
   header.writeUInt32BE(width, 0);
   header.writeUInt32BE(height, 4);
@@ -43,6 +62,8 @@ export function makeFixtures() {
     'tiny.jpg': tinyJpeg,
     'progressive.jpg': encodeJpeg(tinyPng, 'plane'),
     'near.png': nearPng,
+    'gradient.png': patternedPng(64, 64, false),
+    'texture.png': patternedPng(64, 64, true),
     'near.jpg': encodeJpeg(nearPng, 'none'),
     'near-progressive.jpg': encodeJpeg(nearPng, 'plane'),
     'grayscale.png': solidPng(8, 8, true),
