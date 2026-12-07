@@ -48,12 +48,19 @@ export async function assertInvestigationActiveForWrite(
 /** Check and lock the investigation on the caller's write transaction (§3.1). */
 export async function lockActiveInvestigation(
   transaction: Pick<DatabaseClient, 'prepare'>,
-  investigationId: string
+  investigationId: string,
+  expectedAccessTokenHash?: string
 ): Promise<void> {
-  const row = await transaction
-    .prepare('SELECT status FROM investigations WHERE id = ? FOR UPDATE')
-    .bind(investigationId)
-    .first<{ status: string }>();
+  const statement = expectedAccessTokenHash === undefined
+    ? transaction.prepare('SELECT status FROM investigations WHERE id = ? FOR UPDATE')
+      .bind(investigationId)
+    : transaction.prepare(
+      'SELECT status FROM investigations WHERE id = ? AND CAST(access_token_hash AS BINARY) = ? FOR UPDATE'
+    ).bind(investigationId, expectedAccessTokenHash);
+  const row = await statement.first<{ status: string }>();
+  if (!row && expectedAccessTokenHash !== undefined) {
+    throw new InvestigationAccessError('invalid_token', 'Invalid investigation access token.');
+  }
   requireActiveInvestigation(row, investigationId);
 }
 

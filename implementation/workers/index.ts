@@ -579,7 +579,9 @@ async function handleDeleteInvestigation(ctx: RouteContext): Promise<Response> {
   const investigationId = ctx.investigationId;
 
   try {
-    const result = await purgeInvestigation(env.DB, env.ARCHIVE, investigationId);
+    const result = await purgeInvestigation(
+      env.DB, env.ARCHIVE, investigationId, ctx.auth!.access_token_hash
+    );
     return jsonResponse({
       investigationId,
       deleted: true,

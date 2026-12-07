@@ -21,7 +21,7 @@ import {
   softDeleteSeedIfActive,
   updateInvestigationMetadataIfActive,
 } from '../../implementation/investigations/write-guard';
-import { InvestigationAccessError } from '../../implementation/investigations/access';
+import { hashAccessToken, InvestigationAccessError } from '../../implementation/investigations/access';
 import { persistAttributionMetadata } from '../../implementation/investigations/attribution-metadata';
 import { investigationManifestPath } from '../../implementation/archive/paths';
 import { MAX_MANIFEST_ENTRY_BYTES } from '../../implementation/workers/index';
@@ -335,7 +335,8 @@ describe('sealed investigation refuses every guarded mutation end-to-end', () =>
 
   it.each(['seal', 'purge'] as const)('orders an in-flight manifest append before %s', async (operation) => {
     const id = uid('manifest-lifecycle');
-    await createInvestigation(testDb(), { id });
+    const { accessToken } = await createInvestigation(testDb(), { id });
+    const accessTokenHash = await hashAccessToken(accessToken);
     const key = investigationManifestPath(id);
     const started = Promise.withResolvers<void>();
     const resume = Promise.withResolvers<void>();
@@ -363,7 +364,7 @@ describe('sealed investigation refuses every guarded mutation end-to-end', () =>
 
     const lifecycle = operation === 'seal'
       ? sealInvestigationIfActive(env.DB, id, new Date().toISOString())
-      : purgeInvestigation(env.DB, archive, id);
+      : purgeInvestigation(env.DB, archive, id, accessTokenHash);
     try {
       const wentFirst = await Promise.race([
         lifecycle.then(() => true),
@@ -413,10 +414,10 @@ describe('sealed investigation refuses every guarded mutation end-to-end', () =>
 
   it('leaves the encrypted artifact prefix empty when a stale writer arrives after purge', async () => {
     const id = uid('purge-encrypted-writer');
-    const { encKey } = await createInvestigation(testDb(), { id, encrypted: true });
+    const { accessToken, encKey } = await createInvestigation(testDb(), { id, encrypted: true });
     expect(encKey).toBeTruthy();
     const archive = ingestArchiveStoreFor(env.ARCHIVE, id, encKey, testDb());
-    await purgeInvestigation(env.DB, env.ARCHIVE, id);
+    await purgeInvestigation(env.DB, env.ARCHIVE, id, await hashAccessToken(accessToken));
 
     await expect(archive.put(new TextEncoder().encode('Synthetic fixture'), { extension: 'json' }))
       .rejects.toMatchObject({ code: 'not_found' });

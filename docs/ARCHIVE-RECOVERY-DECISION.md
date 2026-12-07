@@ -33,6 +33,19 @@ out of the SQL operation record. Stage encrypted artifact bytes for encrypted
 investigations (§3.5). The manifest can reference an artifact only after its
 write has completed.
 
+## Bind writes to the original investigation
+
+Purge rechecks the authorized capability under the investigation lock.
+Manifest and artifact writes, extraction, and attribution still have write
+guards that check only the public ID and active status. The generation
+column alone cannot stop an older writer from reaching a replacement row.
+
+Capture the generation when authorizing the request or dispatching the job.
+Check that same generation at each write boundary while holding the
+investigation lock. For a legacy row with no generation, establish its
+identity from the original authorization or job before writing. Refuse the
+write if the identity is absent or changed.
+
 ## Cleanup in an active generation
 
 Before staging, register the candidate in MySQL with a unique R2 key for
@@ -87,6 +100,9 @@ responsibility while a retired generation has work outstanding.
 - Test seal and purge during staging, including an investigation ID reused
   after purge. Check the published manifest, signature, and ciphertext
   retention rules.
+- Purge and recreate an investigation while a previously authorized write is
+  delayed. Verify the delayed write leaves the replacement's archive and SQL
+  rows intact. Cover inline and remote ingest, extraction, and attribution.
 - Verify the migration reads legacy manifests and signatures. Deploy readers
   that understand both layouts before switching writers. Measure the R2
   storage cost of snapshots and set a cleanup schedule before rollout.
