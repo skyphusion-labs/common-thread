@@ -3,7 +3,7 @@
 Migrations **0001 through 0006** are folded into the base schema at
 [`mysql-schema.sql`](../mysql-schema.sql). Fresh installs via
 `npm run db:migrate` or the docker-entrypoint init hook already include
-everything through schema version **0015**.
+everything through schema version **0019**.
 
 `npm run db:migrate` applies the squashed schema, then runs any pending
 incremental scripts (same pattern as vivijure's `wrangler d1 migrations apply`:
@@ -26,6 +26,7 @@ databases that were created before those columns landed:
 | `0016_superseded_feature_rows.sql` | Retain replaced features for historical citations (§8.1) |
 | `0017_job_heartbeats.sql` | Track executor heartbeats and index job recovery |
 | `0018_extractor_run_ingest_jobs.sql` | Link extractor runs to ingest jobs (§3.4) |
+| `0019_investigation_archive_generation.sql` | Store the archive generation for each new investigation (§3.1.1, §3.1.2) |
 
 Pause seed writes before applying migration 0015 so new duplicate rows
 cannot arrive between cleanup and index creation. Apply it before deploying
@@ -39,6 +40,9 @@ Apply migration 0017 before deploying workers and containers that write job
 heartbeats. Apply migration 0018 before updating the Worker and ingest
 container to link extractor runs. Enable the recovery trigger after updating
 the executors.
+
+Apply migration 0019 before updating the Worker that creates investigations.
+The new column allows NULL for investigations created before this update.
 
 For an existing database, run `node scripts/apply-mysql-migrations.mjs`
 with `MYSQL_URL` set, or apply the pending migrations in order:
@@ -56,6 +60,7 @@ mysql -h HOST -u USER -p common_thread < mysql-migrations/0015_unique_active_see
 mysql -h HOST -u USER -p common_thread < mysql-migrations/0016_superseded_feature_rows.sql
 mysql -h HOST -u USER -p common_thread < mysql-migrations/0017_job_heartbeats.sql
 mysql -h HOST -u USER -p common_thread < mysql-migrations/0018_extractor_run_ingest_jobs.sql
+mysql -h HOST -u USER -p common_thread < mysql-migrations/0019_investigation_archive_generation.sql
 ```
 
 Verify:
