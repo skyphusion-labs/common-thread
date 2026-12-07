@@ -10,7 +10,7 @@ if (server) {
   assert.equal(url.protocol, 'http:');
   assert.ok(['127.0.0.1', 'localhost'].includes(url.hostname));
 }
-const module = server ? null : await WebAssembly.compile(await readFile(
+const module = await WebAssembly.compile(await readFile(
   new URL('target/wasm32-unknown-unknown/release/ct_image_probe.wasm', import.meta.url),
 ));
 
@@ -77,6 +77,17 @@ for (const [file, decodeStatus] of Object.entries({
     assert.match(result.dhash, /^[a-f0-9]{16}$/);
     assert.match(result.phash, /^[a-f0-9]{16}$/);
     assert.match(result.rgbaSha256, /^[a-f0-9]{64}$/);
+    assert.match(result.integerPhash, /^[a-f0-9]{16}$/);
+    if (server) {
+      const local = await probeImageFeatures(module, bytes);
+      assert.equal(result.rgbaSha256, local.rgbaSha256);
+      assert.equal(result.integerPhash, local.integerPhash);
+      console.log('pHash comparison', file, {
+        previousNode: local.phash,
+        previousWorker: result.phash,
+        candidate: result.integerPhash,
+      });
+    }
     if (file === 'gradient.png' || file === 'texture.png') {
       assert.ok(result.paletteColors > 1);
     } else {
@@ -84,6 +95,7 @@ for (const [file, decodeStatus] of Object.entries({
     }
   } else {
     assert.equal(result.rgbaSha256, null);
+    assert.equal(result.integerPhash, null);
     assert.equal(result.dhash, null);
     assert.equal(result.phash, null);
     assert.equal(result.paletteColors, 0);

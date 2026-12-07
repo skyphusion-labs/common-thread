@@ -77,14 +77,27 @@ a pixel-limit rejection keep SHA-256 and report a failed decode in both
 runtimes. An ingest integration test separately verifies that the current
 path saves the hash and records the failure when a decoder rejects an image.
 
-The decoded RGBA bytes, dHash, and SHA-256 matched across both runtimes
-for the solid-color, gradient, and textured fixtures. The pHash differed
-by four bits on the solids and 12 bits on the 64 by 64 gradient. It
-matched on the deterministic 64 by 64 textured fixture. The floating-point
-DCT can rank coefficients differently near the median. The gradient result
-shows that the difference is not limited to solid images. Check pHash
-repeatability across runtimes before choosing a production decoder. Any
-change to persisted feature values needs a version and compatibility plan.
+The decoded RGBA bytes, dHash, and SHA-256 matched across both runtimes.
+The floating-point pHash differed by four bits on the solid-color fixtures
+and 12 bits on the 64 by 64 gradient. It matched on the textured fixture.
+The flat colors and the smooth gradient both have many mathematically zero
+DCT coefficients. Floating-point rounding can put those coefficients on
+different sides of the median in each runtime.
+
+### Fixed-point pHash candidate
+
+The local probe also computes a pHash with a fixed integer cosine table
+and exact integer arithmetic. The result matched in Node and workerd for
+all five decoded fixtures. The solid fixtures have 63 zero AC coefficients.
+The smooth gradient has 55 zero AC coefficients and eight negative AC
+coefficients. The median is zero in both cases. The hash sets bits only for
+coefficients above the median. Only the DC bit is set in these fixtures.
+
+In a separate Node check, reversing the gradient along both axes changed
+the candidate hash from `8000000000000000` to `d580008000800080`.
+The textured fixture matched its existing pHash. Compare the current and
+candidate algorithms on a broader photo corpus before enabling the
+candidate. Version any change to persisted output.
 
 ### Run the probe
 
@@ -102,6 +115,8 @@ cargo build --locked --release --target wasm32-unknown-unknown
 ```
 
 In a second terminal, run the same fixtures against the local Worker.
+The runner also decodes the feature fixtures in Node and checks that the
+fixed-point hash and decoded bytes match.
 
 ```bash
 ./node_modules/.bin/tsx bench/image-decoder/run.mjs http://127.0.0.1:38227/
