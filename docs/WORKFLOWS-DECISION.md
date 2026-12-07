@@ -94,10 +94,14 @@ Run `npm test -- --project workflows-proof`. The test uses the Workers
 runtime and a local R2 binding. Its Workflow input contains only a synthetic
 archive reference. The job ID names the instance and its checkpoint.
 
+The Workflow reads the synthetic upload from R2 and runs the ingest
+normalizer and Twitter parser. Its step output and checkpoint contain a
+SHA-256 digest and item and account counts. Raw posts stay in R2.
 The first attempt creates one checkpoint and then raises a synthetic error.
-The retry reads that checkpoint and completes. The test verifies that repeated
-submission uses the same job ID and leaves the checkpoint unchanged. A second
-test verifies that a request with additional fields never creates an instance.
+The retry verifies the same checkpoint and completes. The test verifies that repeated
+submission uses the same job ID and leaves the checkpoint unchanged.
+The retry also refuses a checkpoint with the same counts and a different
+digest. Requests with additional fields never create an instance.
 
 This exercises provider retry and duplicate submission in local tests. The
 prototype uses an isolated test configuration. The eventual ingest path must
