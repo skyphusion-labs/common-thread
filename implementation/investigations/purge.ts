@@ -3,7 +3,7 @@
  *
  * Sealed and archived investigations are immutable evidence records and cannot
  * be deleted through this path. Content-addressed R2 blobs are global dedup
- * storage; archive-purge.ts removes only the per-investigation manifest keys.
+ * storage. Archive cleanup removes per-investigation objects.
  */
 
 import { resolveDatabase } from '../db';
@@ -41,6 +41,14 @@ export async function purgeInvestigation(
         .bind(investigationId)
         .run();
     }
+
+    // Paper §3.1. Retain the opaque generation after the investigation row
+    // is gone so recovery can target the retired archive independently of its ID.
+    await transaction.prepare(
+      `INSERT INTO retired_archive_generations (archive_generation)
+       SELECT archive_generation FROM investigations
+       WHERE id = ? AND archive_generation IS NOT NULL`
+    ).bind(investigationId).run();
 
     const result = await transaction.prepare("DELETE FROM investigations WHERE id = ? AND status = 'active'")
       .bind(investigationId)

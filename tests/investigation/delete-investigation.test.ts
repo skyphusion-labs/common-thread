@@ -102,6 +102,12 @@ describe('DELETE /investigations/:id', () => {
     const id = uid('del-archive-error');
     const db = testDb();
     const { accessToken } = await createInvestigation(db, { id });
+    const generation = crypto.randomUUID();
+    await db.prepare('UPDATE investigations SET archive_generation = ? WHERE id = ?')
+      .bind(generation, id).run();
+    const readRetiredGeneration = () => db.prepare(
+      'SELECT archive_generation FROM retired_archive_generations WHERE archive_generation = ?'
+    ).bind(generation).first<string>('archive_generation');
     await addSeedAccount(db, { investigationId: id, platform: 'twitter', account: 'alpha_synth' });
     const manifestKey = investigationManifestPath(id);
     await env.ARCHIVE.put(manifestKey, new TextEncoder().encode('{"hash":"synthetic"}\n'));
@@ -122,9 +128,11 @@ describe('DELETE /investigations/:id', () => {
       .bind(id)
       .first();
     expect(seed).not.toBeNull();
+    expect(await readRetiredGeneration()).toBeNull();
     expect(await env.ARCHIVE.head(manifestKey)).not.toBeNull();
 
     expect((await worker.fetch(request(), env)).status).toBe(200);
+    expect(await readRetiredGeneration()).toBe(generation);
     expect(await env.ARCHIVE.head(manifestKey)).toBeNull();
   });
 
