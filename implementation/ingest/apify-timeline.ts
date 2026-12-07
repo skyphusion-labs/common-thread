@@ -142,7 +142,9 @@ export async function archiveAccountTimelines(
     itemCountKey?: string;
   }
 ): Promise<ArchiveTimelinesResult> {
-  const archive = ingestArchiveStoreFor(env.ARCHIVE, options.investigationId, options.encKey, env.manifestDatabase);
+  const archive = ingestArchiveStoreFor(
+    env.ARCHIVE, options.investigationId, options.encKey, env.manifestDatabase, env.expectedAccessTokenHash
+  );
   const manifest = manifestStoreFor(env, options.investigationId, options.encKey);
   const toolVersion = options.toolVersion ?? '1';
   const tool = options.tool ?? APIFY_TWITTER_TIMELINE_TOOL;

@@ -1496,6 +1496,7 @@ async function runIngestUpload(
     const result = await ingest(env, investigationId, flattened.items, {
       encKey: ctx.encKey ?? null,
       accessToken: extractAccessToken(ctx.request, ctx.url) ?? undefined,
+      expectedAccessTokenHash: ctx.auth!.access_token_hash,
     });
     return jsonResponse(result, result.delegatedToContainer ? 202 : 200);
   } catch (err) {

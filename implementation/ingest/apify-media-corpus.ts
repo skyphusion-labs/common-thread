@@ -290,7 +290,9 @@ export async function archivePostedImageCorpora(
     toolVersion?: string;
   }
 ): Promise<ArchivePostedImageCorporaResult> {
-  const archive = ingestArchiveStoreFor(env.ARCHIVE, options.investigationId, options.encKey, env.manifestDatabase);
+  const archive = ingestArchiveStoreFor(
+    env.ARCHIVE, options.investigationId, options.encKey, env.manifestDatabase, env.expectedAccessTokenHash
+  );
   const manifest = manifestStoreFor(env, options.investigationId, options.encKey);
   const toolVersion = options.toolVersion ?? '1';
   const manifestHashes: string[] = [];

@@ -1,6 +1,6 @@
 // implementation/ingest/apify-ingest.ts
 
-import { execute, readCommittedRow, resolveDatabase, type DatabaseClient } from '../db';
+import { readCommittedRow, resolveDatabase, type DatabaseClient } from '../db';
 import { errorCodes } from '../error-codes';
 import { JOB_UTC_TIMESTAMP_SQL, withJobHeartbeat } from '../workers/job-recovery';
 import { GENERIC_JOB_ERROR } from '../workers/job-error';
@@ -8,6 +8,7 @@ import type { IngestJobHandoff } from './handoff';
 import { sealInvestigationKeyForVpcHandoff } from '../crypto/investigation-key';
 import { dispatchIngestJob } from './dispatch';
 import { ingestArchiveStoreFor } from './manifest-env';
+import { lockActiveInvestigation } from '../investigations/write-guard';
 import {
   parseApifyTwitterItems,
   extractAllHandlesFromApifyTwitter,
@@ -29,6 +30,39 @@ export {
 } from './twitter-extractors';
 
 import type { ApifyIngestResult } from './apify-ingest-types';
+
+interface IngestOptions {
+  encKey?: CryptoKey | null;
+  /** Access token for sealing VPC handoff material (#246). */
+  accessToken?: string;
+  /** The capability accepted by the upload request. Keep it in request memory. */
+  expectedAccessTokenHash?: string;
+}
+
+async function registerIngestJob(db: DatabaseClient, job: {
+  investigationId: string;
+  jobId: string;
+  provider: DetectedPlatform | 'mixed';
+  itemCount: number;
+  rawHash: string;
+  now: string;
+  useVpc: boolean;
+  expectedAccessTokenHash?: string;
+}): Promise<void> {
+  await db.withTransaction(async tx => {
+    // Paper §3.1. Bind the upload to the original investigation before writing.
+    await lockActiveInvestigation(tx, job.investigationId, job.expectedAccessTokenHash);
+    await tx.prepare(
+      `INSERT INTO ingest_jobs
+       (job_id, investigation_id, provider, status, item_count, manifest_hashes, raw_file_hashes, created_at, started_at, heartbeat_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, IF(?, NULL, ${JOB_UTC_TIMESTAMP_SQL}))`
+    ).bind(
+      job.jobId, job.investigationId, job.provider, job.useVpc ? 'queued' : 'running',
+      job.itemCount, JSON.stringify([]), JSON.stringify([job.rawHash]), job.now,
+      job.useVpc ? null : job.now, job.useVpc,
+    ).run();
+  });
+}
 
 function vpcIngestEnabled(env: Env): boolean {
   return Boolean(env.VPC_INGEST && env.INGEST_WORKER_URL && env.INGEST_SECRET);
@@ -102,14 +136,11 @@ export async function ingestApifyTwitter(
   env: Env,
   investigationId: string,
   payload: unknown,
-  options?: {
-    encKey?: CryptoKey | null;
-    /** Access token for sealing VPC handoff material (#246). Required when encrypted + VPC. */
-    accessToken?: string;
-  }
+  options?: IngestOptions
 ): Promise<ApifyIngestResult> {
   const encKey = options?.encKey ?? null;
   const accessToken = options?.accessToken;
+  const expectedAccessTokenHash = options?.expectedAccessTokenHash;
   const detected = detectDominant(splitApifyPayload(payload));
   if (detected && detected !== 'twitter') throw new ApifyPlatformMismatchError('twitter');
   const parsedTweets = parseApifyTwitterItems(payload);
@@ -138,30 +169,16 @@ export async function ingestApifyTwitter(
     ? await prepareVpcKeyMaterial(env, investigationId, isEncrypted, accessToken)
     : undefined;
   const db = resolveDatabase(env.DB);
-  const archive = ingestArchiveStoreFor(env.ARCHIVE, investigationId, encKey, db);
+  const archive = ingestArchiveStoreFor(env.ARCHIVE, investigationId, encKey, db, expectedAccessTokenHash);
   const rawBytes = new TextEncoder().encode(JSON.stringify(payload, null, 2));
   const { hash: rawHash } = await archive.put(rawBytes, {
     mimeType: 'application/json',
     extension: 'json',
   });
 
-  await execute(
-    env.DB,
-    `INSERT INTO ingest_jobs
-     (job_id, investigation_id, provider, status, item_count, manifest_hashes, raw_file_hashes, created_at, started_at, heartbeat_at)
-     VALUES (?, ?, 'twitter', ?, ?, ?, ?, ?, ?, IF(?, NULL, ${JOB_UTC_TIMESTAMP_SQL}))`,
-    [
-      jobId,
-      investigationId,
-      useVpc ? 'queued' : 'running',
-      parsedTweets.length,
-      JSON.stringify([]),
-      JSON.stringify([rawHash]),
-      now,
-      useVpc ? null : now,
-      useVpc,
-    ]
-  );
+  await registerIngestJob(db, {
+    jobId, investigationId, provider: 'twitter', itemCount: parsedTweets.length, rawHash, now, useVpc, expectedAccessTokenHash,
+  });
 
   if (useVpc) {
     await dispatchQueuedIngest(env, db, {
@@ -199,6 +216,7 @@ export async function ingestApifyTwitter(
       jobId,
       parsedTweets,
       requireRunningJob: true,
+      expectedAccessTokenHash,
       handles,
       now,
       encKey,
@@ -226,10 +244,7 @@ export async function ingestApify(
   env: Env,
   investigationId: string,
   payload: unknown,
-  options?: {
-    encKey?: CryptoKey | null;
-    accessToken?: string;
-  }
+  options?: IngestOptions
 ): Promise<ApifyIngestResult> {
   const split = splitApifyPayload(payload);
   const provider = detectDominant(split);
@@ -245,10 +260,7 @@ export async function ingestApifyPlatform(
   env: Env,
   investigationId: string,
   payload: unknown,
-  options?: {
-    encKey?: CryptoKey | null;
-    accessToken?: string;
-  }
+  options?: IngestOptions
 ): Promise<ApifyIngestResult> {
   if (platform === 'twitter') {
     return ingestApifyTwitter(env, investigationId, payload, options);
@@ -261,13 +273,11 @@ async function ingestApifyExport(
   investigationId: string,
   payload: unknown,
   provider: Exclude<DetectedPlatform, 'twitter'> | 'mixed',
-  options?: {
-    encKey?: CryptoKey | null;
-    accessToken?: string;
-  }
+  options?: IngestOptions
 ): Promise<ApifyIngestResult> {
   const encKey = options?.encKey ?? null;
   const accessToken = options?.accessToken;
+  const expectedAccessTokenHash = options?.expectedAccessTokenHash;
   const split = splitApifyPayload(payload);
   const detected = detectDominant(split);
   if (!detected) throw new EmptyApifyIngestError();
@@ -297,31 +307,16 @@ async function ingestApifyExport(
     ? await prepareVpcKeyMaterial(env, investigationId, isEncrypted, accessToken)
     : undefined;
   const db = resolveDatabase(env.DB);
-  const archive = ingestArchiveStoreFor(env.ARCHIVE, investigationId, encKey, db);
+  const archive = ingestArchiveStoreFor(env.ARCHIVE, investigationId, encKey, db, expectedAccessTokenHash);
   const rawBytes = new TextEncoder().encode(JSON.stringify(payload, null, 2));
   const { hash: rawHash } = await archive.put(rawBytes, {
     mimeType: 'application/json',
     extension: 'json',
   });
 
-  await execute(
-    env.DB,
-    `INSERT INTO ingest_jobs
-     (job_id, investigation_id, provider, status, item_count, manifest_hashes, raw_file_hashes, created_at, started_at, heartbeat_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, IF(?, NULL, ${JOB_UTC_TIMESTAMP_SQL}))`,
-    [
-      jobId,
-      investigationId,
-      provider,
-      useVpc ? 'queued' : 'running',
-      itemCount,
-      JSON.stringify([]),
-      JSON.stringify([rawHash]),
-      now,
-      useVpc ? null : now,
-      useVpc,
-    ]
-  );
+  await registerIngestJob(db, {
+    jobId, investigationId, provider, itemCount, rawHash, now, useVpc, expectedAccessTokenHash,
+  });
 
   if (useVpc) {
     await dispatchQueuedIngest(env, db, {
@@ -351,7 +346,7 @@ async function ingestApifyExport(
   }
 
   return recordIngestFailure(db, jobId, 'running', () => runInlineApifyExport({
-    env, db, investigationId, batches, rawHash, jobId, now, encKey,
+    env, db, investigationId, batches, rawHash, jobId, now, encKey, expectedAccessTokenHash,
   }));
 }
 
@@ -364,8 +359,9 @@ async function runInlineApifyExport(options: {
   jobId: string;
   now: string;
   encKey: CryptoKey | null;
+  expectedAccessTokenHash?: string;
 }): Promise<ApifyIngestResult> {
-  const { env, db, investigationId, batches, rawHash, jobId, now, encKey } = options;
+  const { env, db, investigationId, batches, rawHash, jobId, now, encKey, expectedAccessTokenHash } = options;
   const pipelineEnv = {
     db,
     archive: env.ARCHIVE,
@@ -375,7 +371,8 @@ async function runInlineApifyExport(options: {
   const results: ApifyIngestResult[] = [];
   for (const { adapter, payload } of batches) {
     results.push(await adapter.run(pipelineEnv, {
-      investigationId, payload, rawHash, jobId, now, encKey, skipComplete, requireRunningJob: true,
+      investigationId, payload, rawHash, jobId, now, encKey, expectedAccessTokenHash,
+      skipComplete, requireRunningJob: true,
     }));
   }
 
