@@ -126,6 +126,43 @@ from 32 to 36 bits. These four photos and two transformations give a small
 comparison. They do not establish accuracy for a production corpus or
 resolve the ties observed with the synthetic fixtures.
 
+### Feature cost at the pixel limit
+
+The feature cost probe uses a synthetic texture at 2,000 by 2,000 pixels.
+It encodes that texture as RGB PNG, baseline JPEG, and progressive JPEG.
+The samples use Node 26.14 and local workerd via Wrangler 4.169 on an
+Apple A18 Pro. Each runtime runs one warmup and three measured trials
+per format.
+
+| Fixture | Encoded MiB | Wasm linear MiB | Node decode / features, ms | workerd decode / features, ms |
+| --- | ---: | ---: | ---: | ---: |
+| Textured PNG | 0.78 | 30.3 | 17 / 112 | 20 / 84 |
+| Textured baseline JPEG | 4.58 | 21.0 | 73 / 146 | 76 / 140 |
+| Textured progressive JPEG | 4.47 | 43.9 | 119 / 189 | 132 / 195 |
+
+The times are medians. Feature time includes decode, SHA-256 of the
+encoded bytes, EXIF parsing, dHash, the current pHash, and palette
+extraction. The probe checks matching RGBA digests, dHashes, fixed-point
+pHashes, and palette counts in both runtimes. It measures feature time
+before computing the RGBA digest and fixed-point pHash for comparison.
+
+A PNG request and a progressive JPEG request submitted together to
+local workerd returned features in 293 ms total on this run. Linear
+memory is the allocation reported per Wasm instance after decode. The
+probe measures neither isolate-wide peak memory nor production CPU
+usage. The progressive JPEG reached 43.9 MiB of the 48 MiB per-instance
+limit. If two decodes hold that allocation at the same time in one
+isolate, they use about 88 MiB of Wasm memory. The RGBA view uses that
+same memory. The 128 MB isolate limit also includes the JavaScript heap
+and its input buffers. The PNG and JPEG test did not measure two
+progressive JPEGs in one isolate.
+[Workers memory limit](https://developers.cloudflare.com/workers/platform/limits/#memory)
+
+Keep this decoder in the probe until load tests show that the full feature
+path fits the CPU and memory budgets. Measure peak memory with concurrent
+progressive JPEGs in one isolate, or limit each isolate to one active
+image feature extraction before validation.
+
 ### Run the probe
 
 Run the optional build with Rust 1.92, Node 26, and ImageMagick.
@@ -154,4 +191,11 @@ the pinned public fixtures and sends them only to the local Worker.
 
 ```bash
 ./node_modules/.bin/tsx bench/image-decoder/run-photos.mjs http://127.0.0.1:38227/
+```
+
+Run the feature cost probe against the same local Worker. It generates
+the texture locally and makes no request to an external image service.
+
+```bash
+./node_modules/.bin/tsx bench/image-decoder/run-feature-cost.mjs http://127.0.0.1:38227/
 ```

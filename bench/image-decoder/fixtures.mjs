@@ -50,7 +50,9 @@ function encodePng(width, height, scanlines, grayscale) {
 }
 
 function encodeJpeg(png, interlace) {
-  return execFileSync('magick', ['png:-', '-interlace', interlace, 'jpeg:-'], { input: png });
+  return execFileSync('magick', ['png:-', '-interlace', interlace, 'jpeg:-'], {
+    input: png, maxBuffer: 8 * 1024 * 1024,
+  });
 }
 
 export function makeFixtures() {
@@ -71,5 +73,14 @@ export function makeFixtures() {
     'bad-jpeg': tinyJpeg.subarray(0, tinyJpeg.indexOf(Buffer.from([0xff, 0xda])) + 10),
     'over.png': solidPng(2001, 2000),
     'over-bytes': Buffer.alloc(9 * 1024 * 1024),
+  };
+}
+
+export function makeFeatureCostFixtures() {
+  const texture = patternedPng(2000, 2000, true);
+  return {
+    'texture.png': texture,
+    'texture.jpg': encodeJpeg(texture, 'none'),
+    'texture-progressive.jpg': encodeJpeg(texture, 'plane'),
   };
 }
