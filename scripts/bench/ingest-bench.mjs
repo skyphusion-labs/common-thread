@@ -122,23 +122,40 @@ function delta(before, after) {
   return d;
 }
 
+function metricsBetween(before, after, observer) {
+  const transactions = after.transactions - before.transactions - observer.transactions;
+  const transactionUs = after.transaction_us - before.transaction_us - observer.transaction_us;
+  const connections = after.origin_connections !== null && before.origin_connections !== null
+    ? after.origin_connections - before.origin_connections
+    : null;
+  return {
+    origin_connections: connections !== null && connections >= 0 ? connections : null,
+    transactions: transactions >= 0 ? transactions : null,
+    mean_transaction_ms: transactions > 0 && transactionUs >= 0
+      ? transactionUs / transactions / 1000
+      : null,
+  };
+}
+
 let seq = 0;
 async function oneRun(accounts, attributable) {
   const id = `bench-${args.label}-${Date.now().toString(36)}-${seq++}`;
   const items = timelines.slice(0, accounts).flat();
 
-  const before = attributable ? await bench('/__bench/status') : null;
   const created = await timed('POST', '/investigations', { body: { id, name: `bench ${args.label}` } });
   const token = created.json.access_token;
 
   let ingest;
+  let before;
+  let after;
   let error = null;
   try {
+    before = attributable ? await bench('/__bench/status') : null;
     ingest = await timed('POST', `/investigations/${id}/ingest/apify-twitter`, { token, body: items });
+    after = attributable ? await bench('/__bench/status') : null;
   } catch (err) {
     error = String(err.message ?? err);
   }
-  const after = attributable && !error ? await bench('/__bench/status') : null;
 
   let del = null;
   let deleteError = null;
@@ -160,6 +177,7 @@ async function oneRun(accounts, attributable) {
     delete_ms: del ? Math.round(del.ms) : null,
     run_colo: before?.run_colo ?? null,
     counters_delta: before && after ? delta(before, after) : null,
+    database_metrics: before && after ? metricsBetween(before, after, observer) : null,
     error,
     delete_error: deleteError,
   };
@@ -187,7 +205,11 @@ console.log(
 const s1 = await bench('/__bench/status');
 const s2 = await bench('/__bench/status');
 const statusOverhead = delta(s1, s2).total;
-record({ kind: 'status_overhead', statements: statusOverhead });
+const observer = {
+  transactions: s2.transactions - s1.transactions,
+  transaction_us: s2.transaction_us - s1.transaction_us,
+};
+record({ kind: 'status_overhead', statements: statusOverhead, ...observer });
 
 // Positive control. The status read runs START TRANSACTION, SELECT and
 // COMMIT as the bench user, so a zero means the instrument is blind
@@ -198,6 +220,12 @@ if (!(statusOverhead > 0)) {
     'status_overhead is 0: per-user statement counters are not recording. ' +
       'Check the performance_schema SELECT grant (/create-user granted:false) and statement instrumentation.'
   );
+  process.exit(2);
+}
+
+if (concurrency === 1 && (!(observer.transactions > 0) || !(observer.transaction_us > 0)
+    || !(s2.origin_connections > 0))) {
+  console.error('Performance Schema is missing per-user connections or timed transactions. Check its grants and instrumentation.');
   process.exit(2);
 }
 
@@ -255,6 +283,9 @@ for (const accounts of accountSteps) {
     items: rows.find((r) => r.items)?.items ?? null,
     ...Object.fromEntries(Object.entries(t).map(([k, v]) => [`ingest_${k}`, v])),
     statements_p50: q.p50 ?? null,
+    origin_connections_p50: summarize(rows.map((r) => r.database_metrics?.origin_connections)).p50 ?? null,
+    transactions_p50: summarize(rows.map((r) => r.database_metrics?.transactions)).p50 ?? null,
+    mean_transaction_ms_p50: summarize(rows.map((r) => r.database_metrics?.mean_transaction_ms)).p50 ?? null,
     // Error bar: idle background statements expected during one p50 ingest.
     background_per_ingest:
       backgroundPerSecond !== null && t.p50 ? Math.round(backgroundPerSecond * (t.p50 / 1000) * 10) / 10 : null,

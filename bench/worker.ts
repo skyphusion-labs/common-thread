@@ -8,7 +8,7 @@
  * - GET /__bench/probe?n=20  times n `SELECT 1` statements two ways:
  *   one new connection per statement (the pattern in implementation/db.ts)
  *   and one reused connection. The gap is the per-statement connect cost.
- * - GET /__bench/status  returns this database user's statement counters
+ * - GET /__bench/status  returns this database user's aggregate counters
  *   from performance_schema and the colo the Worker runs in. The driver
  *   diffs two reads around an ingest to count statements per ingest.
  *   Counters are per user, not global, because the origin may be shared
@@ -22,6 +22,7 @@
 import worker, { type Env } from '../implementation/workers/index';
 import { createMysqlConnection, hyperdriveToConfig } from '../implementation/db';
 import type { RowDataPacket } from 'mysql2/promise';
+import { statementTable, transactionTable, connectionTable } from './performance-schema';
 import { timingSafeEqual } from '../implementation/crypto/timing-safe';
 
 export { ManifestCoordinator } from '../implementation/archive/manifest-coordinator';
@@ -29,8 +30,6 @@ export { ManifestCoordinator } from '../implementation/archive/manifest-coordina
 interface BenchEnv extends Env {
   BENCH_SECRET?: string;
 }
-
-const PERF_TABLE = 'performance_schema.events_statements_summary_by_user_by_event_name';
 
 function json(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -98,7 +97,7 @@ async function probe(env: BenchEnv, n: number) {
 /**
  * Statement counts for the database user this Worker logs in as, by event
  * name (statement/sql/insert, statement/sql/select, ...). Needs SELECT on
- * PERF_TABLE; bench/admin-worker.ts grants it.
+ * the aggregate performance_schema tables granted by bench/admin-worker.ts.
  */
 async function status(env: BenchEnv) {
   const conn = await createMysqlConnection(hyperdriveToConfig(env.DB));
@@ -106,9 +105,20 @@ async function status(env: BenchEnv) {
     // A transaction keeps Hyperdrive from serving the counters from cache.
     await conn.query('START TRANSACTION');
     const [rows] = await conn.query<RowDataPacket[]>(
-      `SELECT EVENT_NAME AS event, COUNT_STAR AS n FROM ${PERF_TABLE}
+      `SELECT EVENT_NAME AS event, COUNT_STAR AS n FROM ${statementTable}
         WHERE USER = SUBSTRING_INDEX(CURRENT_USER(), '@', 1) AND COUNT_STAR > 0`
     );
+    const [[metrics]] = await conn.query<RowDataPacket[]>(`
+      SELECT
+        COALESCE(SUM(COUNT_STAR), 0) AS transactions,
+        COALESCE(SUM(SUM_TIMER_WAIT) DIV 1000000, 0) AS transaction_us,
+        (
+          SELECT TOTAL_CONNECTIONS FROM ${connectionTable}
+          WHERE USER = SUBSTRING_INDEX(CURRENT_USER(), '@', 1)
+        ) AS origin_connections
+      FROM ${transactionTable}
+      WHERE USER = SUBSTRING_INDEX(CURRENT_USER(), '@', 1)
+    `);
     await conn.query('COMMIT');
     const counters: Record<string, number> = {};
     let total = 0;
@@ -118,7 +128,12 @@ async function status(env: BenchEnv) {
       total += n;
     }
     counters.total = total;
-    return counters;
+    return {
+      counters,
+      transactions: Number(metrics.transactions),
+      transaction_us: Number(metrics.transaction_us),
+      origin_connections: metrics.origin_connections === null ? null : Number(metrics.origin_connections),
+    };
   } finally {
     await conn.end();
   }
@@ -158,7 +173,7 @@ export default {
         ingress_colo: ingressColo,
         run_colo: await runColo(),
         at: new Date().toISOString(),
-        counters: await status(env),
+        ...await status(env),
       });
     }
 

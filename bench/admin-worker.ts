@@ -18,7 +18,7 @@
  * - POST /create-user  body {"password": "..."}; creates the user (fails if
  *   it already exists) with MAX_USER_CONNECTIONS, grants BENCH_PRIVILEGES on
  *   BENCH_DB_NAME.* only (`_` escaped, so no wildcard match), and SELECT on
- *   the one performance_schema table that the bench reads for per-user
+ *   the performance_schema tables that the bench reads for per-user
  *   statement counts. That table lists every account on the server with its
  *   statement counts by type (no statement text, no data).
  *
@@ -34,6 +34,7 @@
  * the cloud provider's control plane.
  */
 
+import { counterTables } from './performance-schema';
 import type { ResultSetHeader, RowDataPacket } from 'mysql2/promise';
 import { createMysqlConnection, hyperdriveToConfig } from '../implementation/db';
 import { timingSafeEqual } from '../implementation/crypto/timing-safe';
@@ -56,7 +57,6 @@ const MAX_USER_CONNECTIONS = 25;
 // What migrate and ingest need. Not ALL: that would add EVENT, TRIGGER and
 // CREATE ROUTINE, which could leave stored code on a shared server (ernst N5).
 const BENCH_PRIVILEGES = 'SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER, INDEX, DROP, REFERENCES';
-const PERF_TABLE = 'performance_schema.events_statements_summary_by_user_by_event_name';
 
 function json(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -105,9 +105,11 @@ async function createUser(env: AdminEnv, request: Request): Promise<Response> {
     // covers this database only, not look-alike names (ernst N1).
     await q(`GRANT ${BENCH_PRIVILEGES} ON \`${grantDbPattern(db)}\`.* TO ?@'%'`, [user]);
     // A managed server can refuse grants on performance_schema. The bench
-    // then has no per-user statement counts; timings still work.
+    // then cannot use its per-user counter collection.
     try {
-      await q(`GRANT SELECT ON ${PERF_TABLE} TO ?@'%'`, [user]);
+      for (const table of counterTables) {
+        await q(`GRANT SELECT ON ${table} TO ?@'%'`, [user]);
+      }
       return { granted: true };
     } catch (err) {
       return { granted: false, ...errorCodes(err) };
