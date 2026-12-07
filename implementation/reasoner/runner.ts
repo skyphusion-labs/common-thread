@@ -100,6 +100,9 @@ export interface ReasonerRunnerEnv {
 export interface RunAttributionOptions {
   investigationId: string;
 
+  /** Keep inline request authorization bound to this investigation at each write (§3.1). */
+  expectedAccessTokenHash?: string;
+
   /** Optional: restrict to this subset of seed accounts. */
   accountFilter?: string[];
 
@@ -160,7 +163,7 @@ export async function runAttribution(
 ): Promise<AttributionRunSummary[]> {
   // Reject jobs that started after the seal before reading evidence or calling a model.
   await env.DB.withTransaction((transaction) =>
-    lockActiveInvestigation(transaction, options.investigationId)
+    lockActiveInvestigation(transaction, options.investigationId, options.expectedAccessTokenHash)
   );
 
   const manifest = new ManifestStore({
@@ -354,7 +357,7 @@ export async function runAttribution(
 
       // Paper §7.4.1: record when the scoped signal table has no evidence to present.
       const noScopedSignals = signalTable.signals.length === 0;
-      const attributionRunId = await writeAttributionRun(env.DB, options.encKey ?? null, {
+      const attributionRunId = await writeAttributionRun(env.DB, options.encKey ?? null, options.expectedAccessTokenHash, {
         investigation_id: options.investigationId,
         accounts: [left.account, right.account],
         platforms: [left.platform, right.platform],
@@ -419,7 +422,8 @@ export async function runAttribution(
       investigation_language: languageProfile,
       cluster_composition: composition,
     },
-    encKey
+    encKey,
+    options.expectedAccessTokenHash
   );
 
   return summaries;
@@ -1197,6 +1201,7 @@ async function resolveAccountPlatforms(
 async function writeAttributionRun(
   db: DatabaseClient,
   encKey: CryptoKey | null,
+  expectedAccessTokenHash: string | undefined,
   row: NewAttributionRun
 ): Promise<number> {
   // Use the same platform-aware ordering as the features and the SQL constraint.
@@ -1219,7 +1224,7 @@ async function writeAttributionRun(
 
   // Paper §3.1: the seal and each evidence write serialize on the investigation row.
   return db.withTransaction(async (transaction) => {
-    await lockActiveInvestigation(transaction, row.investigation_id);
+    await lockActiveInvestigation(transaction, row.investigation_id, expectedAccessTokenHash);
     const result = await transaction
       .prepare(
         `INSERT INTO attribution_runs (

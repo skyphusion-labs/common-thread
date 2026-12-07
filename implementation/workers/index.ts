@@ -1288,6 +1288,7 @@ async function handleAttribute(ctx: RouteContext): Promise<Response> {
       maxRetries,
       randomizationSeed,
       encKey: ctx.encKey ?? null,
+      expectedAccessTokenHash: ctx.auth!.access_token_hash,
     }
   ).catch((err: unknown) => {
     if (err instanceof InvestigationAccessError) {
