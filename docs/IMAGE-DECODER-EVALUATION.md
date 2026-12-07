@@ -151,8 +151,17 @@ local workerd returned features in 293 ms total on this run. Linear
 memory is the allocation reported per Wasm instance after decode. The
 probe measures neither isolate-wide peak memory nor production CPU
 usage. The progressive JPEG reached 43.9 MiB of the 48 MiB per-instance
-limit. Keep this decoder in the probe until runtime measurements can
-show that the full feature path fits the budget under load.
+limit. If two decodes hold that allocation at the same time in one
+isolate, they use about 88 MiB of Wasm memory. The RGBA view uses that
+same memory. The 128 MB isolate limit also includes the JavaScript heap
+and its input buffers. The PNG and JPEG test did not measure two
+progressive JPEGs in one isolate.
+[Workers memory limit](https://developers.cloudflare.com/workers/platform/limits/#memory)
+
+Keep this decoder in the probe until load tests show that the full feature
+path fits the CPU and memory budgets. Measure peak memory with concurrent
+progressive JPEGs in one isolate, or limit each isolate to one active
+image feature extraction before validation.
 
 ### Run the probe
 
