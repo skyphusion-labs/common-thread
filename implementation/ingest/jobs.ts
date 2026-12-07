@@ -1,10 +1,24 @@
 import type { DatabaseClient } from '../db';
 import { InvestigationAccessError } from '../investigations/access';
+import { lockActiveInvestigation } from '../investigations/write-guard';
 import { sanitizeJobErrorMessage } from '../workers/job-error';
 import { JOB_UTC_TIMESTAMP_SQL } from '../workers/job-recovery';
 
+/** Serialize an ingest write with purge, seal, and the job's terminal transition (§3.1). */
+export async function lockIngestWrite(
+  tx: Pick<DatabaseClient, 'prepare'>,
+  investigationId: string,
+  expectedAccessTokenHash?: string,
+  runningIngestJobId?: string
+): Promise<void> {
+  await lockActiveInvestigation(tx, investigationId, expectedAccessTokenHash);
+  if (runningIngestJobId !== undefined) {
+    await lockRunningIngestJob(tx, investigationId, runningIngestJobId);
+  }
+}
+
 /** Check the original job under the investigation lock (paper §3.1). */
-export async function lockRunningIngestJob(
+async function lockRunningIngestJob(
   tx: Pick<DatabaseClient, 'prepare'>,
   investigationId: string,
   jobId: string

@@ -503,6 +503,35 @@ describe('sealed investigation refuses every guarded mutation end-to-end', () =>
     expect((await env.ARCHIVE.list({ prefix: `investigations/${id}/artifacts/` })).objects).toEqual([]);
   });
 
+  it('rejects artifacts and seeds from a retired ingest job after purge and ID reuse', async () => {
+    const id = uid('remote-write-identity');
+    const db = testDb();
+    const { accessToken, encKey } = await createInvestigation(db, { id, encrypted: true });
+    const jobId = await createManifestJob(id);
+    const archive = ingestArchiveStoreFor(env.ARCHIVE, id, encKey, db, undefined, jobId);
+    const register = () => ingestSeeds.registerIngestSeeds(db, ['fixture'], {
+      investigationId: id,
+      platform: 'twitter',
+      basisStatement: 'Synthetic fixture',
+      now: new Date().toISOString(),
+      encKey,
+      runningIngestJobId: jobId,
+    });
+    await expect(register()).resolves.toBe(1);
+
+    await purgeInvestigation(env.DB, env.ARCHIVE, id, await hashAccessToken(accessToken));
+    await createInvestigation(db, { id, encrypted: true });
+    // A different running job for this public ID cannot authorize old writes.
+    await createManifestJob(id);
+
+    await expect(archive.put(new TextEncoder().encode('Synthetic delayed artifact')))
+      .rejects.toMatchObject({ code: 'not_found' });
+    await expect(register()).rejects.toMatchObject({ code: 'not_found' });
+    expect(await db.prepare('SELECT id FROM seed_accounts WHERE investigation_id = ?')
+      .bind(id).first()).toBeNull();
+    expect((await env.ARCHIVE.list({ prefix: `investigations/${id}/` })).objects).toEqual([]);
+  });
+
   it('binds remote manifest writes to their running ingest job across purge and ID reuse', async () => {
     const id = uid('remote-manifest-job');
     const other = uid('other-remote-manifest-job');

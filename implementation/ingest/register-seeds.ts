@@ -1,6 +1,7 @@
 import type { DatabaseClient } from '../db';
 import { packTextCell } from '../crypto/feature-cells';
-import { insertSeedIfActive, lockActiveInvestigation } from '../investigations/write-guard';
+import { insertSeedIfActive } from '../investigations/write-guard';
+import { lockIngestWrite } from './jobs';
 
 export async function registerIngestSeeds(
   db: DatabaseClient,
@@ -12,6 +13,7 @@ export async function registerIngestSeeds(
     now: string;
     encKey?: CryptoKey | null;
     expectedAccessTokenHash?: string;
+    runningIngestJobId?: string;
   }
 ): Promise<number> {
   if (handles.length === 0) return 0;
@@ -39,13 +41,13 @@ export async function registerIngestSeeds(
     return inserted;
   }
 
-  const { investigationId, expectedAccessTokenHash } = options;
-  if (expectedAccessTokenHash === undefined) return register(db);
+  const { investigationId, expectedAccessTokenHash, runningIngestJobId } = options;
+  if (expectedAccessTokenHash === undefined && runningIngestJobId === undefined) return register(db);
 
   // Paper §3.1 and §5.1. Keep the identity check and the seed writes under
   // the same lock so the basis can never reach a replacement investigation.
   return db.withTransaction(async tx => {
-    await lockActiveInvestigation(tx, investigationId, expectedAccessTokenHash);
+    await lockIngestWrite(tx, investigationId, expectedAccessTokenHash, runningIngestJobId);
     return register(tx);
   });
 }
