@@ -103,12 +103,13 @@ function hasNetworkData(payload: unknown): boolean {
 }
 
 function manifestBinding(
-  env: IngestPipelineEnv, expectedAccessTokenHash?: string
+  env: IngestPipelineEnv, ctx: RunTwitterIngestPipelineContext
 ): ArchiveManifestBinding {
   return {
     ARCHIVE: env.archive as R2Bucket,
     manifestDatabase: env.db,
-    expectedAccessTokenHash,
+    expectedAccessTokenHash: ctx.expectedAccessTokenHash,
+    runningIngestJobId: ctx.requireRunningJob ? ctx.jobId : undefined,
     MANIFEST_COORDINATOR: env.manifestCoordinator,
     MANIFEST_REMOTE_APPEND: env.manifestRemoteAppend,
   };
@@ -121,7 +122,7 @@ export async function runTwitterIngestPipeline(
   const now = ctx.now ?? new Date().toISOString();
   const parsedTweets = ctx.parsedTweets ?? parseApifyTwitterItems(ctx.payload);
   const handles = ctx.handles ?? extractAllHandlesFromApifyTwitter(ctx.payload);
-  const archiveEnv = manifestBinding(env, ctx.expectedAccessTokenHash);
+  const archiveEnv = manifestBinding(env, ctx);
 
   const manifest = manifestStoreFor(archiveEnv, ctx.investigationId, ctx.encKey ?? null);
 
@@ -238,6 +239,7 @@ export async function runTwitterIngestPipeline(
     now,
     encKey: ctx.encKey,
     expectedAccessTokenHash: ctx.expectedAccessTokenHash,
+    runningIngestJobId: archiveEnv.runningIngestJobId,
   });
 
   await env.db

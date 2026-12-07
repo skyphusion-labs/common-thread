@@ -1,8 +1,7 @@
 import { ManifestStore } from '../archive/manifest';
 import { openArchiveStore, type R2BucketLike } from '../archive/store';
 import type { DatabaseClient } from '../db';
-import { lockActiveInvestigation } from '../investigations/write-guard';
-import { lockRunningIngestJob } from './jobs';
+import { lockIngestWrite } from './jobs';
 
 export interface ArchiveManifestBinding {
   ARCHIVE: R2Bucket;
@@ -24,10 +23,7 @@ function guardInvestigationWrite(
   runningIngestJobId?: string
 ) {
   return <T>(write: () => Promise<T>): Promise<T> => db.withTransaction(async (transaction) => {
-    await lockActiveInvestigation(transaction, investigationId, expectedAccessTokenHash);
-    if (runningIngestJobId !== undefined) {
-      await lockRunningIngestJob(transaction, investigationId, runningIngestJobId);
-    }
+    await lockIngestWrite(transaction, investigationId, expectedAccessTokenHash, runningIngestJobId);
     return write();
   });
 }
@@ -43,7 +39,9 @@ export function ingestArchiveStoreFor(
 ) {
   return openArchiveStore(
     bucket, investigationId, encKey,
-    db && encKey ? guardInvestigationWrite(db, investigationId, expectedAccessTokenHash) : undefined
+    db && encKey
+      ? guardInvestigationWrite(db, investigationId, expectedAccessTokenHash, runningIngestJobId)
+      : undefined
   );
 }
 

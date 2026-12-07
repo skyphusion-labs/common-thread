@@ -143,7 +143,8 @@ export async function archiveAccountTimelines(
   }
 ): Promise<ArchiveTimelinesResult> {
   const archive = ingestArchiveStoreFor(
-    env.ARCHIVE, options.investigationId, options.encKey, env.manifestDatabase, env.expectedAccessTokenHash
+    env.ARCHIVE, options.investigationId, options.encKey, env.manifestDatabase,
+    env.expectedAccessTokenHash, env.runningIngestJobId
   );
   const manifest = manifestStoreFor(env, options.investigationId, options.encKey);
   const toolVersion = options.toolVersion ?? '1';

@@ -31,7 +31,8 @@ export async function archiveColorPaletteCorpora(
   }
 ): Promise<ArchiveColorPaletteCorporaResult> {
   const archive = ingestArchiveStoreFor(
-    env.ARCHIVE, options.investigationId, options.encKey, env.manifestDatabase, env.expectedAccessTokenHash
+    env.ARCHIVE, options.investigationId, options.encKey, env.manifestDatabase,
+    env.expectedAccessTokenHash, env.runningIngestJobId
   );
   const manifest = manifestStoreFor(env, options.investigationId, options.encKey);
   const toolVersion = options.toolVersion ?? '1';

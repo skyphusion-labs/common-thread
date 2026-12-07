@@ -159,6 +159,7 @@ async function runTimelineIngest<Post>(
     ARCHIVE: env.archive as R2Bucket,
     manifestDatabase: env.db,
     expectedAccessTokenHash: ctx.expectedAccessTokenHash,
+    runningIngestJobId: ctx.requireRunningJob ? ctx.jobId : undefined,
     MANIFEST_COORDINATOR: env.manifestCoordinator,
     MANIFEST_REMOTE_APPEND: env.manifestRemoteAppend,
   };
@@ -213,6 +214,7 @@ async function runTimelineIngest<Post>(
     now,
     encKey: ctx.encKey,
     expectedAccessTokenHash: ctx.expectedAccessTokenHash,
+    runningIngestJobId: archiveEnv.runningIngestJobId,
   });
   await env.db.prepare('UPDATE ingest_jobs SET manifest_hashes = ? WHERE job_id = ?')
     .bind(JSON.stringify(timelineArchive.manifestHashes), ctx.jobId).run();
