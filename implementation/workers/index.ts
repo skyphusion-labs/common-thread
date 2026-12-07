@@ -676,22 +676,17 @@ async function handleInternalManifestAppend(ctx: RouteContext): Promise<Response
     return jsonResponse({ error: 'Unauthorized' }, 401);
   }
 
-  try {
-    await assertInvestigationActiveForWrite(env.DB, investigationId);
-  } catch (err) {
-    if (err instanceof InvestigationAccessError) {
-      return jsonResponse({ error: err.message, code: err.code }, accessErrorStatus(err.code));
-    }
-    throw err;
-  }
-
-  const body = await parseJsonBody<{ entry?: ManifestEntry; line?: string }>(request);
+  const body = await parseJsonBody<{ jobId?: unknown; entry?: ManifestEntry; line?: string }>(request);
   if (body instanceof Response) return body;
+  if (typeof body?.jobId !== 'string' || body.jobId.length === 0 || body.jobId.length > 255) {
+    return jsonResponse({ error: 'jobId is required', code: 'bad_ingest_job' }, 400);
+  }
 
   const manifest = manifestStoreFor(
     {
       ARCHIVE: env.ARCHIVE,
       manifestDatabase: resolveDatabase(env.DB),
+      runningIngestJobId: body.jobId,
       MANIFEST_COORDINATOR: env.MANIFEST_COORDINATOR,
     },
     investigationId

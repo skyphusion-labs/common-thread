@@ -27,10 +27,19 @@ import { investigationManifestPath } from '../../implementation/archive/paths';
 import { MAX_MANIFEST_ENTRY_BYTES } from '../../implementation/workers/index';
 import { ingestArchiveStoreFor, manifestStoreFor } from '../../implementation/ingest/manifest-env';
 import { purgeInvestigation } from '../../implementation/investigations/purge';
+import { buildManifestRemoteAppend } from '../../implementation/ingest/manifest-env';
 import * as ingestSeeds from '../../implementation/ingest/register-seeds';
 
 function uid(prefix: string): string {
   return `${prefix}-${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
+}
+
+async function createManifestJob(id: string, status = 'running'): Promise<string> {
+  const jobId = `job_${crypto.randomUUID()}`;
+  await testDb().prepare(
+    "INSERT INTO ingest_jobs (job_id, investigation_id, provider, status, created_at) VALUES (?, ?, 'twitter', ?, ?)"
+  ).bind(jobId, id, status, new Date().toISOString()).run();
+  return jobId;
 }
 
 async function statusOf(id: string): Promise<string | null> {
@@ -338,6 +347,7 @@ describe('sealed investigation refuses every guarded mutation end-to-end', () =>
     const id = uid('manifest-lifecycle');
     const { accessToken } = await createInvestigation(testDb(), { id });
     const accessTokenHash = await hashAccessToken(accessToken);
+    const jobId = await createManifestJob(id);
     const key = investigationManifestPath(id);
     const started = Promise.withResolvers<void>();
     const resume = Promise.withResolvers<void>();
@@ -356,7 +366,7 @@ describe('sealed investigation refuses every guarded mutation end-to-end', () =>
     const remote = () => worker.fetch(new Request(`http://localhost/internal/manifest/${id}/append`, {
       method: 'POST',
       headers: { Authorization: 'Bearer fixture-ingest-secret', 'Content-Type': 'application/json' },
-      body: JSON.stringify({ line }),
+      body: JSON.stringify({ jobId, line }),
     }), { ...env, ARCHIVE: archive, INGEST_SECRET: 'fixture-ingest-secret' });
     const append = operation === 'seal' ? manifest.writeLine(line) : remote().then(res => {
       expect(res.status).toBe(204);
@@ -493,9 +503,62 @@ describe('sealed investigation refuses every guarded mutation end-to-end', () =>
     expect((await env.ARCHIVE.list({ prefix: `investigations/${id}/artifacts/` })).objects).toEqual([]);
   });
 
+  it('binds remote manifest writes to their running ingest job across purge and ID reuse', async () => {
+    const id = uid('remote-manifest-job');
+    const other = uid('other-remote-manifest-job');
+    const { accessToken } = await createInvestigation(testDb(), { id });
+    await createInvestigation(testDb(), { id: other });
+    const oldJob = await createManifestJob(id);
+    const foreignJob = await createManifestJob(other);
+    const manifestKey = investigationManifestPath(id);
+    const line = '{"hash":"synthetic"}\n';
+    const ingestEnv = { ...env, INGEST_SECRET: 'synthetic-ingest-secret' };
+    const append = (jobId?: string) => worker.fetch(
+      new Request(`http://localhost/internal/manifest/${id}/append`, {
+        method: 'POST',
+        headers: { Authorization: 'Bearer synthetic-ingest-secret', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ jobId, line }),
+      }),
+      ingestEnv
+    );
+
+    expect(await append()).toMatchObject({ status: 400 });
+    expect(await append(foreignJob)).toMatchObject({ status: 404 });
+    expect(await env.ARCHIVE.head(manifestKey)).toBeNull();
+
+    await purgeInvestigation(env.DB, env.ARCHIVE, id, await hashAccessToken(accessToken));
+    await createInvestigation(testDb(), { id });
+    const currentJob = await createManifestJob(id);
+    expect(await append(oldJob)).toMatchObject({ status: 404 });
+    expect(await append(await createManifestJob(id, 'completed'))).toMatchObject({ status: 404 });
+    expect(await env.ARCHIVE.head(manifestKey)).toBeNull();
+
+    const remoteAppend = buildManifestRemoteAppend(
+      'http://localhost/internal/manifest', ingestEnv.INGEST_SECRET, id, currentJob
+    );
+    const manifest = manifestStoreFor({ ARCHIVE: env.ARCHIVE, MANIFEST_REMOTE_APPEND: remoteAppend }, id);
+    const send = vi.fn((url: string, init: RequestInit) => worker.fetch(new Request(url, init), ingestEnv));
+    vi.stubGlobal('fetch', send);
+    try {
+      await manifest.append({
+        hash: 'a'.repeat(64),
+        source: 'https://x.com/fixture/status/1',
+        collectedAt: '2026-01-01T00:00:00.000Z',
+        investigationId: id,
+        collectionMethod: { tool: 'apify', version: '1' },
+        status: 'present',
+      });
+      expect(await manifest.list()).toHaveLength(1);
+      expect(send).toHaveBeenCalledOnce();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('POST /internal/manifest/:id/append is refused on sealed', async () => {
     const id = uid('seal-manifest-e2e');
     await createInvestigation(testDb(), { id, status: 'sealed' });
+    const jobId = await createManifestJob(id);
     const manifestKey = investigationManifestPath(id);
     await env.ARCHIVE.put(manifestKey, new TextEncoder().encode('{"hash":"planted"}\n'));
     const ingestEnv = { ...env, INGEST_SECRET: 'test-ingest-secret' };
@@ -507,6 +570,7 @@ describe('sealed investigation refuses every guarded mutation end-to-end', () =>
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({
+          jobId,
           entry: {
             hash: 'a'.repeat(64),
             source: 'https://x.com/alice/status/1',
@@ -543,6 +607,7 @@ describe('sealed investigation refuses every guarded mutation end-to-end', () =>
   ])('$caseName', async ({ line, status, error, code }) => {
     const id = uid('manifest-write-error');
     await createInvestigation(testDb(), { id, status: 'active' });
+    const jobId = await createManifestJob(id);
     const get = vi.fn(async () => {
       throw Object.assign(new Error('Synthetic storage error with internal detail'), {
         code: 'ETIMEDOUT',
@@ -559,7 +624,7 @@ describe('sealed investigation refuses every guarded mutation end-to-end', () =>
             Authorization: 'Bearer test-ingest-secret',
             'Content-Type': 'application/json',
           },
-          body: JSON.stringify({ line }),
+          body: JSON.stringify({ jobId, line }),
         }),
         { ...env, ARCHIVE: archive, INGEST_SECRET: 'test-ingest-secret' }
       );
@@ -585,6 +650,7 @@ describe('sealed investigation refuses every guarded mutation end-to-end', () =>
   it('POST /internal/manifest/:id/append rejects an oversized entry', async () => {
     const id = uid('seal-manifest-cap');
     await createInvestigation(testDb(), { id, status: 'active' });
+    const jobId = await createManifestJob(id);
     const ingestEnv = { ...env, INGEST_SECRET: 'test-ingest-secret' };
     const res = await worker.fetch(
       new Request(`http://localhost/internal/manifest/${id}/append`, {
@@ -594,6 +660,7 @@ describe('sealed investigation refuses every guarded mutation end-to-end', () =>
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({
+          jobId,
           entry: {
             hash: 'b'.repeat(64),
             source: 'https://x.com/alice/status/1',

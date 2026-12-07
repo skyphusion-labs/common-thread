@@ -202,6 +202,11 @@ For large Apify exports and PDF evidence packets:
 3. Set `INGEST_WORKER_URL` and `PDF_WORKER_URL` in `[vars]`.
 4. Set `INGEST_SECRET` and `PDF_SECRET` (required for container auth).
 
+For an existing VPC deployment, update the ingest container before the
+Worker that requires a job ID on manifest callbacks. The new container
+sends the job ID. Older Workers accept the extra field. Drain work from
+older containers before switching the Worker.
+
 See `containers/ingest-worker/README.md` and `containers/pdf-worker/README.md`.
 
 ### Stalled job recovery

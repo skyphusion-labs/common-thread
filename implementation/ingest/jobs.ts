@@ -1,6 +1,19 @@
 import type { DatabaseClient } from '../db';
+import { InvestigationAccessError } from '../investigations/access';
 import { sanitizeJobErrorMessage } from '../workers/job-error';
 import { JOB_UTC_TIMESTAMP_SQL } from '../workers/job-recovery';
+
+/** Check the original job under the investigation lock (paper §3.1). */
+export async function lockRunningIngestJob(
+  tx: Pick<DatabaseClient, 'prepare'>,
+  investigationId: string,
+  jobId: string
+): Promise<void> {
+  const job = await tx.prepare(
+    "SELECT job_id FROM ingest_jobs WHERE job_id = ? AND investigation_id = ? AND status = 'running' FOR UPDATE"
+  ).bind(jobId, investigationId).first();
+  if (!job) throw new InvestigationAccessError('not_found', 'Running ingest job not found.');
+}
 
 export async function claimIngestJob(
   db: DatabaseClient,

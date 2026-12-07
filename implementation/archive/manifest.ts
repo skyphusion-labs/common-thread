@@ -79,6 +79,7 @@ export interface ManifestStoreOptions {
   remoteAppend?: {
     appendUrl: string;
     secret: string;
+    jobId: string;
   };
 
   /**
@@ -137,6 +138,7 @@ export class ManifestStore {
       await appendManifestPreparedLine({
         appendUrl: this.options.remoteAppend.appendUrl,
         secret: this.options.remoteAppend.secret,
+        jobId: this.options.remoteAppend.jobId,
         line,
       });
       return;
