@@ -9,6 +9,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { env } from '../helpers/test-env';
 import { collectArtifact } from '../../implementation/archive/example';
 import { sealInvestigationIfActive } from '../../implementation/investigations/write-guard';
+import { failIngestJob } from '../../implementation/ingest/jobs';
 import { TwitterAccountMetadataExtractor } from '../../implementation/extractors/account-metadata/twitter';
 import { TwitterNetworkExtractor } from '../../implementation/extractors/network/twitter';
 import { ImageHashExtractor } from '../../implementation/extractors/visual/image-hash-extractor';
@@ -125,6 +126,54 @@ describe('runAccountExtractors', () => {
       spy.mockRestore();
     }
     expect((await readRows()).results).toEqual(before);
+  });
+
+  it('keeps prior features and provenance if the ingest job stops before publication', async () => {
+    const investigationId = `feature-job-${crypto.randomUUID()}`;
+    const ingestJobId = `job_${crypto.randomUUID()}`;
+    const db = testDb();
+    await createInvestigation(db, { id: investigationId });
+    await collectArtifact(env, new TextEncoder().encode(JSON.stringify(SAMPLE_PROFILE)), {
+      source: 'https://twitter.com/alice',
+      investigationId,
+      account: 'alice',
+      tool: 'twitter-scraper',
+      toolVersion: '1.0.0',
+      mimeType: 'application/json',
+    });
+    await db.prepare(
+      "INSERT INTO ingest_jobs (job_id, investigation_id, provider, status, created_at) VALUES (?, ?, 'twitter', 'running', ?)"
+    ).bind(ingestJobId, investigationId, new Date().toISOString()).run();
+
+    const runnerEnv = { DB: db, ARCHIVE: env.ARCHIVE };
+    const options = { investigationId, ingestJobId, extractors: [new TwitterAccountMetadataExtractor()] };
+    await runAccountExtractors(runnerEnv, options);
+    const readFeatures = async () => (await db.prepare(
+      `SELECT f.id, f.superseded_at, p.artifact_hash
+       FROM account_features f
+       JOIN account_feature_provenance p ON p.account_feature_id = f.id
+       WHERE f.investigation_id = ? ORDER BY f.id, p.artifact_hash`
+    ).bind(investigationId).all()).results;
+    const before = await readFeatures();
+    expect(before?.length).toBeGreaterThan(0);
+
+    const transact = db.withTransaction.bind(db);
+    const spy = vi.spyOn(db, 'withTransaction')
+      .mockImplementationOnce(transact)
+      .mockImplementationOnce(async (write) => {
+        await failIngestJob(db, ingestJobId, 'Synthetic terminal state');
+        return transact(write);
+      });
+    try {
+      await expect(runAccountExtractors(runnerEnv, options))
+        .rejects.toMatchObject({ code: 'not_found', message: 'Running ingest job not found.' });
+    } finally {
+      spy.mockRestore();
+    }
+
+    expect(await readFeatures()).toEqual(before);
+    expect(await db.prepare('SELECT status FROM extractor_runs WHERE ingest_job_id = ? ORDER BY id DESC LIMIT 1')
+      .bind(ingestJobId).first<string>('status')).toBe('failed');
   });
 
   it('keeps the prior feature and provenance visible when a replacement fails', async () => {

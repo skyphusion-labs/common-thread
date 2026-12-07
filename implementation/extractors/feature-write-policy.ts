@@ -10,17 +10,18 @@
  */
 
 import type { DatabaseClient } from '../db';
-import { lockActiveInvestigation } from '../investigations/write-guard';
+import { lockIngestWrite } from '../ingest/jobs';
 
 /** Publish a §6.1.2 replacement and its §8.1 provenance together. */
 export async function withFeatureWriteTransaction(
   db: DatabaseClient,
   investigationId: string,
+  ingestJobId: string | undefined,
   write: (transaction: Pick<DatabaseClient, 'prepare'>) => Promise<void>
 ): Promise<void> {
   await db.withTransaction(async (transaction) => {
     // Paper §3.1: serialize feature writes with seal and purge.
-    await lockActiveInvestigation(transaction, investigationId);
+    await lockIngestWrite(transaction, investigationId, undefined, ingestJobId);
     await write(transaction);
   });
 }

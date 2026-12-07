@@ -300,6 +300,7 @@ export async function runPairExtractors(
             for (const feature of pairFeatures) {
               await writePairFeature(pairDb, {
                 investigationId: options.investigationId,
+                ingestJobId: options.ingestJobId,
                 platformA,
                 platformB,
                 accountA: a,
@@ -490,6 +491,7 @@ async function writePairFeature(
   db: DatabaseClient,
   params: {
     investigationId: string;
+    ingestJobId?: string;
     platformA: string;
     platformB: string;
     accountA: string;
@@ -512,7 +514,7 @@ async function writePairFeature(
     params.feature.confidence ??
     deriveStoredConfidence(params.feature.category, params.feature.name, params.feature.value);
 
-  await withFeatureWriteTransaction(db, params.investigationId, async (transaction) => {
+  await withFeatureWriteTransaction(db, params.investigationId, params.ingestJobId, async (transaction) => {
     await preparePairFeatureWrite(
       transaction,
       {

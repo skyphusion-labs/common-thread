@@ -143,7 +143,7 @@ export async function runEventExtractors(
       }
 
       if (pendingEvents.length > 0) {
-        await withFeatureWriteTransaction(env.DB, options.investigationId, async (db) => {
+        await withFeatureWriteTransaction(env.DB, options.investigationId, options.ingestJobId, async (db) => {
           const prepared = new Set<string>();
           for (const item of pendingEvents) {
             const { account, platform, event } = item;
