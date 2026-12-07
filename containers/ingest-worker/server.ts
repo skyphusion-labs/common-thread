@@ -164,7 +164,8 @@ async function runClaimedJob(db: DatabaseClient, handoff: IngestJobHandoff): Pro
   const manifestRemoteAppend = buildManifestRemoteAppend(
     handoff.manifestAppendBaseUrl,
     INGEST_SECRET,
-    handoff.investigationId
+    handoff.investigationId,
+    handoff.jobId
   );
 
   try {
