@@ -134,37 +134,45 @@ export async function fetchUrlImageFeatures(url: string): Promise<FetchedImageFe
     }
     if (!buf || buf.length === 0) return null;
 
-    const contentHash = await sha256(buf);
-    const exif = parseJpegExif(buf);
-
-    try {
-      const { rgba, width, height } = await decodeImageBytesToRgba(buf);
-      let paletteHist: Map<number, number> | null = null;
-      try {
-        paletteHist = computeHistogram(rgba, width, height);
-      } catch {
-        paletteHist = null;
-      }
-      return {
-        decodeStatus: 'decoded',
-        dhash: dhashToHex(dhash(rgba, width, height)),
-        phash: phashToHex(phash(rgba, width, height)),
-        sha256: contentHash,
-        exif,
-        paletteHist,
-      };
-    } catch (err) {
-      return {
-        decodeStatus: err instanceof ImageDecoderUnavailableError ? 'unavailable' : 'failed',
-        dhash: null,
-        phash: null,
-        sha256: contentHash,
-        exif,
-        paletteHist: null,
-      };
-    }
+    return await extractDownloadedImageFeatures(buf);
   } catch {
     return null;
+  }
+}
+
+/** Derive image features from a complete, byte-capped download (§4.5.1). */
+export async function extractDownloadedImageFeatures(
+  bytes: Uint8Array,
+  decode: (bytes: Uint8Array) => Promise<DecodedImage> = decodeImageBytesToRgba
+): Promise<FetchedImageFeatures> {
+  const contentHash = await sha256(bytes);
+  const exif = parseJpegExif(bytes);
+
+  try {
+    const { rgba, width, height } = await decode(bytes);
+    let paletteHist: Map<number, number> | null = null;
+    try {
+      paletteHist = computeHistogram(rgba, width, height);
+    } catch {
+      paletteHist = null;
+    }
+    return {
+      decodeStatus: 'decoded',
+      dhash: dhashToHex(dhash(rgba, width, height)),
+      phash: phashToHex(phash(rgba, width, height)),
+      sha256: contentHash,
+      exif,
+      paletteHist,
+    };
+  } catch (err) {
+    return {
+      decodeStatus: err instanceof ImageDecoderUnavailableError ? 'unavailable' : 'failed',
+      dhash: null,
+      phash: null,
+      sha256: contentHash,
+      exif,
+      paletteHist: null,
+    };
   }
 }
 

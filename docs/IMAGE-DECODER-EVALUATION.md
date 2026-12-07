@@ -70,9 +70,19 @@ Two overlapping requests completed in local workerd. The test reports
 linear memory per instance. It does not measure the isolate's memory
 under load. Keep this build out of ingest until the runtime CPU and memory
 budgets are checked with representative inputs and the ingest rejection
-path preserves SHA-256 and coverage with the selected decoder. An ingest
-integration test now verifies that the current path saves the image's
-SHA-256 and records the failure when a decoder rejects it.
+path preserves SHA-256 and coverage with the selected decoder. The zune
+probe runs the shared feature extraction path and checks that accepted
+fixtures get perceptual hashes and palette data. A grayscale rejection and
+a pixel-limit rejection keep SHA-256 and report a failed decode in both
+runtimes. An ingest integration test separately verifies that the current
+path saves the hash and records the failure when a decoder rejects an image.
+
+The decoded RGBA bytes, dHash, and SHA-256 matched across both runtimes
+for the solid-color fixtures. The pHash differed by four bits. The
+floating-point DCT can rank coefficients differently near the median.
+Check pHash repeatability across runtimes before choosing a production
+decoder. Any change to persisted feature values needs a version and
+compatibility plan.
 
 ### Run the probe
 
@@ -85,12 +95,12 @@ date from the backend Worker template.
 cd bench/image-decoder
 rustup target add wasm32-unknown-unknown
 cargo build --locked --release --target wasm32-unknown-unknown
-node run.mjs
+../../node_modules/.bin/tsx run.mjs
 ../../node_modules/.bin/wrangler dev --config wrangler.probe.toml --local --ip 127.0.0.1 --port 38227
 ```
 
 In a second terminal, run the same fixtures against the local Worker.
 
 ```bash
-node bench/image-decoder/run.mjs http://127.0.0.1:38227/
+./node_modules/.bin/tsx bench/image-decoder/run.mjs http://127.0.0.1:38227/
 ```

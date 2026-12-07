@@ -1,4 +1,8 @@
-export function probe(module, bytes) {
+import { sha256 } from '../../implementation/archive/hash.ts';
+import { extractDownloadedImageFeatures } from '../../implementation/collection/image-decode.ts';
+import { checkImagePixelCount, readImageDimensions } from '../../implementation/collection/image-dimensions.ts';
+
+function decode(module, bytes) {
   const start = performance.now();
   const { exports } = new WebAssembly.Instance(module);
   const pointer = exports.input_buffer(bytes.length);
@@ -6,7 +10,7 @@ export function probe(module, bytes) {
     length,
     trap,
     wasmBytes: exports.memory.buffer.byteLength,
-    sample: length > 0 ? [...new Uint8Array(exports.memory.buffer, exports.output_buffer(), 4)] : null,
+    rgba: length > 0 ? new Uint8Array(exports.memory.buffer, exports.output_buffer(), length) : null,
     elapsedMs: performance.now() - start,
   });
   if (!pointer) return answer(0, false);
@@ -17,6 +21,27 @@ export function probe(module, bytes) {
     if (!(error instanceof WebAssembly.RuntimeError)) throw error;
     return answer(0, true);
   }
+}
+
+export function probe(module, bytes) {
+  const { rgba, ...stats } = decode(module, bytes);
+  return { ...stats, sample: rgba ? [...rgba.subarray(0, 4)] : null };
+}
+
+export async function probeImageFeatures(module, bytes) {
+  let rgbaSha256 = null;
+  const { paletteHist, ...features } = await extractDownloadedImageFeatures(bytes, async (input) => {
+    const dimensions = readImageDimensions(input);
+    if (!dimensions) throw new Error('Unsupported image dimensions');
+    checkImagePixelCount(dimensions);
+    const { rgba } = decode(module, input);
+    if (rgba?.byteLength !== dimensions.width * dimensions.height * 4) {
+      throw new Error('Decoder declined the image');
+    }
+    rgbaSha256 = await sha256(rgba);
+    return { rgba, ...dimensions };
+  });
+  return { ...features, rgbaSha256, paletteColors: paletteHist?.size ?? 0 };
 }
 
 export function verifyLimit(module) {
