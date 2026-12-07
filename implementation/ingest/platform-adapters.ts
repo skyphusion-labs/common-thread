@@ -158,6 +158,7 @@ async function runTimelineIngest<Post>(
   const archiveEnv = {
     ARCHIVE: env.archive as R2Bucket,
     manifestDatabase: env.db,
+    expectedAccessTokenHash: ctx.expectedAccessTokenHash,
     MANIFEST_COORDINATOR: env.manifestCoordinator,
     MANIFEST_REMOTE_APPEND: env.manifestRemoteAppend,
   };
@@ -211,6 +212,7 @@ async function runTimelineIngest<Post>(
     basisStatement: `Uploaded via Apify ${spec.label} ingest`,
     now,
     encKey: ctx.encKey,
+    expectedAccessTokenHash: ctx.expectedAccessTokenHash,
   });
   await env.db.prepare('UPDATE ingest_jobs SET manifest_hashes = ? WHERE job_id = ?')
     .bind(JSON.stringify(timelineArchive.manifestHashes), ctx.jobId).run();

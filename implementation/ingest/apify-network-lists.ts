@@ -161,7 +161,9 @@ export async function archiveNetworkLists(
     collectedAt: string;
   }
 ): Promise<ArchiveNetworkListsResult> {
-  const archive = ingestArchiveStoreFor(env.ARCHIVE, options.investigationId, options.encKey, env.manifestDatabase);
+  const archive = ingestArchiveStoreFor(
+    env.ARCHIVE, options.investigationId, options.encKey, env.manifestDatabase, env.expectedAccessTokenHash
+  );
   const manifest = manifestStoreFor(env, options.investigationId, options.encKey);
   const manifestHashes: string[] = [];
   let artifactsCreated = 0;
