@@ -115,22 +115,23 @@ export async function fetchUrlImageFeatures(url: string): Promise<FetchedImageFe
 
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
-    let response: Response;
+    let buf: Uint8Array | null;
     try {
-      response = await fetch(validated.url, {
+      const response = await fetch(validated.url, {
         signal: controller.signal,
         redirect: 'error',
         headers: { Accept: 'image/*' },
       });
+      if (!response.ok) return null;
+
+      const declared = Number(response.headers.get('content-length') ?? '');
+      if (Number.isFinite(declared) && declared > MAX_IMAGE_BYTES) return null;
+
+      // Paper §4.5.1. Fingerprint a complete download within the time bound.
+      buf = await readBodyCapped(response, MAX_IMAGE_BYTES);
     } finally {
       clearTimeout(timer);
     }
-    if (!response.ok) return null;
-
-    const declared = Number(response.headers.get('content-length') ?? '');
-    if (Number.isFinite(declared) && declared > MAX_IMAGE_BYTES) return null;
-
-    const buf = await readBodyCapped(response, MAX_IMAGE_BYTES);
     if (!buf || buf.length === 0) return null;
 
     const contentHash = await sha256(buf);
