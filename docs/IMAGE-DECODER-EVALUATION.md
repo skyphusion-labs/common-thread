@@ -107,8 +107,10 @@ to 75 percent. It also compares all six pairs of different originals.
 [scikit-image fixture credits](https://scikit-image.org/docs/0.20.x/api/skimage.data.html)
 
 The current and fixed-point pHashes matched across Node and local workerd
-for all 12 decoded inputs. Both algorithms produced the same Hamming
-distances in this run.
+for all 12 decoded inputs. The runner checks that each algorithm gives
+the same hash in both runtimes. It records whether the candidate also
+matches the current hash. Both algorithms produced identical hashes for
+all 12 inputs in this run.
 
 | Photo | JPEG distance | Resize distance |
 | --- | ---: | ---: |
@@ -117,10 +119,12 @@ distances in this run.
 | Hubble deep field | 4 | 8 |
 | Rocket | 2 | 6 |
 
-Distances between different originals ranged from 32 to 36 bits. These
-four photos and two transformations give a small comparison. They do not
-establish accuracy for a production corpus or resolve the ties observed
-with the synthetic fixtures.
+The resized Hubble and rocket pairs fall in the current `similar` band.
+They exceed the five-bit cutoff for `near_identical` even though each pair
+comes from the same original. Distances between different originals ranged
+from 32 to 36 bits. These four photos and two transformations give a small
+comparison. They do not establish accuracy for a production corpus or
+resolve the ties observed with the synthetic fixtures.
 
 ### Run the probe
 

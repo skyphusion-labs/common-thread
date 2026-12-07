@@ -67,10 +67,17 @@ for (const [file, hash] of Object.entries(fixtures)) {
   const photo = await decode(convert(bytes, '-strip', 'PNG24:-'));
   const recompressed = await decode(convert(bytes, '-strip', '-quality', '65', 'JPEG:-'));
   const resized = await decode(convert(bytes, '-strip', '-resize', '75%', 'PNG24:-'));
+  const variants = { original: photo, recompressed, resized };
+  const currentCrossRuntime = Object.values(variants)
+    .map(({ node, workerd }) => distance(node.phash, workerd.phash));
+  assert.deepEqual(currentCrossRuntime, [0, 0, 0], `Current pHash differs across runtimes for ${file}`);
+  const candidateEqualsCurrent = Object.fromEntries(
+    Object.entries(variants).map(([name, { node }]) => [name, node.integerPhash === node.phash])
+  );
   console.log(JSON.stringify({
     file,
-    currentCrossRuntime: [photo, recompressed, resized]
-      .map(({ node, workerd }) => distance(node.phash, workerd.phash)),
+    currentCrossRuntime,
+    candidateEqualsCurrent,
     recompressed: pairDistances(photo, recompressed),
     resized: pairDistances(photo, resized),
   }));
