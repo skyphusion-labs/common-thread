@@ -125,7 +125,7 @@ export async function runResponseLatencyExtraction(
       const extractedAt = new Date().toISOString();
       const confidence = latencies.length === 0 ? 'insufficient' : 'sufficient';
 
-      await withFeatureWriteTransaction(env.DB, options.investigationId, async (transaction) => {
+      await withFeatureWriteTransaction(env.DB, options.investigationId, options.ingestJobId, async (transaction) => {
         await prepareAccountFeatureWrite(
           transaction,
           {

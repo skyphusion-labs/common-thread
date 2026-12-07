@@ -246,6 +246,7 @@ export async function runEngagementPairExtractors(
           for (const feature of pairFeatures) {
             await writePairFeature(env.DB, {
               investigationId: options.investigationId,
+              ingestJobId: options.ingestJobId,
               platformA: canonLeft.platform,
               platformB: canonRight.platform,
               accountA: a,
@@ -390,6 +391,7 @@ async function writePairFeature(
   db: DatabaseClient,
   params: {
     investigationId: string;
+    ingestJobId?: string;
     platformA: string;
     platformB: string;
     accountA: string;
@@ -409,7 +411,7 @@ async function writePairFeature(
   });
   const extractedAt = new Date().toISOString();
 
-  await withFeatureWriteTransaction(db, params.investigationId, async (transaction) => {
+  await withFeatureWriteTransaction(db, params.investigationId, params.ingestJobId, async (transaction) => {
     await preparePairFeatureWrite(
       transaction,
       {

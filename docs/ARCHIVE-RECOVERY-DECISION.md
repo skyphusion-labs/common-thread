@@ -44,9 +44,11 @@ investigation does not reference that blob. A remote manifest callback
 supplies its job ID. The Worker checks the running job under the
 investigation lock before appending. Tracked ingest jobs also recheck
 their running job for local manifest and encrypted artifact writes and
-seed registration. Downstream extraction and attribution still need
-write-time identity checks. The generation column alone cannot stop an
-older writer from reaching a replacement row.
+seed registration. Extractor runs and feature transactions also check the
+running job before replacing features or writing provenance. Standalone
+extraction and attribution still need write-time identity checks. The
+generation column alone cannot stop an older writer from reaching a
+replacement row.
 
 Capture the generation when authorizing the request or dispatching the job.
 Check that same generation at each write boundary while holding the

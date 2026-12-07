@@ -171,6 +171,7 @@ export async function runAccountExtractors(
         for (const feature of features) {
           await writeAccountFeature(env.DB, {
             investigationId: options.investigationId,
+            ingestJobId: options.ingestJobId,
             account: entry.account,
             platform,
             feature,
@@ -243,6 +244,7 @@ async function writeAccountFeature(
   db: DatabaseClient,
   params: {
     investigationId: string;
+    ingestJobId?: string;
     account: string;
     platform: string;
     feature: ExtractedFeature;
@@ -264,7 +266,7 @@ async function writeAccountFeature(
     params.feature.confidence ??
     deriveStoredConfidence(params.feature.category, params.feature.name, params.feature.value);
 
-  await withFeatureWriteTransaction(db, params.investigationId, async (transaction) => {
+  await withFeatureWriteTransaction(db, params.investigationId, params.ingestJobId, async (transaction) => {
     await prepareAccountFeatureWrite(
       transaction,
       {

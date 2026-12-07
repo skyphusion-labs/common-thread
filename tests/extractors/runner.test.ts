@@ -9,14 +9,17 @@ import { describe, expect, it, vi } from 'vitest';
 import { env } from '../helpers/test-env';
 import { collectArtifact } from '../../implementation/archive/example';
 import { sealInvestigationIfActive } from '../../implementation/investigations/write-guard';
+import { failIngestJob } from '../../implementation/ingest/jobs';
 import { TwitterAccountMetadataExtractor } from '../../implementation/extractors/account-metadata/twitter';
 import { TwitterNetworkExtractor } from '../../implementation/extractors/network/twitter';
 import { ImageHashExtractor } from '../../implementation/extractors/visual/image-hash-extractor';
 import { HandleReuseExtractor } from '../../implementation/extractors/cross-platform/handle-reuse';
+import * as featureWritePolicy from '../../implementation/extractors/feature-write-policy';
 import { runAccountExtractors } from '../../implementation/extractors/runner';
 import { runPairExtractors } from '../../implementation/extractors/pair-runner';
 import { runEventExtractors } from '../../implementation/extractors/event-runner';
 import { runEngagementPairExtractors } from '../../implementation/extractors/engagement-pair-runner';
+import { runResponseLatencyExtraction } from '../../implementation/extractors/temporal/response-latency';
 import { TwitterEngagementEventExtractor } from '../../implementation/extractors/network/engagement-events';
 import { CoEngagementTimingExtractor } from '../../implementation/extractors/network/co-engagement-timing';
 import { dhash, dhashToHex } from '../../implementation/extractors/visual/dhash';
@@ -50,6 +53,104 @@ function rgba9x8(): Uint8Array {
   }
   return bytes;
 }
+
+const accountRunner = (runnerEnv: RunnerEnv, options: JobOptions) => runAccountExtractors(
+  runnerEnv, { ...options, extractors: [new TwitterAccountMetadataExtractor()] }
+);
+const eventRunner = (runnerEnv: RunnerEnv, options: JobOptions) => runEventExtractors(
+  runnerEnv, { ...options, extractors: [new TwitterEngagementEventExtractor()] }
+);
+
+type RunnerEnv = Parameters<typeof runAccountExtractors>[0];
+type JobOptions = { investigationId: string; ingestJobId?: string };
+type JobRunner = (runnerEnv: RunnerEnv, options: JobOptions) => Promise<unknown>;
+
+const jobRunners: { name: string; feature: 'account' | 'event' | 'pair'; run: JobRunner }[] = [
+  { name: 'account', feature: 'account', run: accountRunner },
+  { name: 'event', feature: 'event', run: eventRunner },
+  {
+    name: 'pair',
+    feature: 'pair',
+    run: (runnerEnv, options) => runPairExtractors(
+      runnerEnv, { ...options, extractors: [new HandleReuseExtractor()] }
+    ),
+  },
+  {
+    name: 'engagement pair',
+    feature: 'pair',
+    run: (runnerEnv, options) => runEngagementPairExtractors(
+      runnerEnv, { ...options, extractors: [new CoEngagementTimingExtractor()] }
+    ),
+  },
+  { name: 'response latency', feature: 'account', run: runResponseLatencyExtraction },
+];
+
+describe('tracked feature publication', () => {
+  it.each(jobRunners)('protects prior $name features and provenance when the ingest job stops', async ({ feature, run }) => {
+    const investigationId = `feature-job-${crypto.randomUUID()}`;
+    const ingestJobId = `job_${crypto.randomUUID()}`;
+    const db = testDb();
+    await createInvestigation(db, {
+      id: investigationId,
+      metadata: { triggering_events: [{ id: 'fixture', timestamp: '2026-01-01T00:00:00.000Z' }] },
+    });
+
+    for (const [index, account] of ['operator2024', 'operator2025'].entries()) {
+      await addSeedAccount(db, { investigationId, platform: 'twitter', account });
+      const metadata = { investigationId, account, toolVersion: '1.0.0', mimeType: 'application/json' };
+      await collectArtifact(env, new TextEncoder().encode(JSON.stringify({
+        ...SAMPLE_PROFILE, username: account,
+      })), { ...metadata, source: `https://twitter.com/${account}`, tool: 'twitter-scraper' });
+      await collectArtifact(env, new TextEncoder().encode(JSON.stringify([{
+        id: `post-${index}`,
+        createdAt: new Date(Date.UTC(2026, 0, 1, 12, index)).toISOString(),
+        inReplyToId: 'shared-post',
+        inReplyToUsername: 'news_outlet',
+        text: 'Fixture reply',
+      }])), { ...metadata, source: `https://twitter.com/${account}/timeline`, tool: 'apify-twitter-timeline' });
+    }
+    await db.prepare(
+      "INSERT INTO ingest_jobs (job_id, investigation_id, provider, status, created_at) VALUES (?, ?, 'twitter', 'running', ?)"
+    ).bind(ingestJobId, investigationId, new Date().toISOString()).run();
+
+    const runnerEnv = { DB: db, ARCHIVE: env.ARCHIVE };
+    if (feature === 'pair') {
+      await accountRunner(runnerEnv, { investigationId });
+      await eventRunner(runnerEnv, { investigationId });
+    }
+    const options = { investigationId, ingestJobId };
+    await run(runnerEnv, options);
+
+    const readFeatures = async () => (await db.prepare(
+      `SELECT f.id, f.superseded_at, p.artifact_hash, p.manifest_entry_hash
+       FROM ${feature}_features f
+       LEFT JOIN ${feature}_feature_provenance p ON p.${feature}_feature_id = f.id
+       WHERE f.investigation_id = ? ORDER BY f.id, p.artifact_hash, p.manifest_entry_hash`
+    ).bind(investigationId).all<{ artifact_hash: string | null }>()).results;
+    const before = await readFeatures();
+    expect(before?.length).toBeGreaterThan(0);
+    expect(before?.every(row => row.artifact_hash !== null)).toBe(true);
+
+    const publish = featureWritePolicy.withFeatureWriteTransaction;
+    const spy = vi.spyOn(featureWritePolicy, 'withFeatureWriteTransaction')
+      .mockImplementationOnce(async (...args) => {
+        await failIngestJob(db, ingestJobId, 'Synthetic terminal state');
+        return publish(...args);
+      });
+    try {
+      await expect(run(runnerEnv, options))
+        .rejects.toMatchObject({ code: 'not_found', message: 'Running ingest job not found.' });
+      expect(spy).toHaveBeenCalledOnce();
+    } finally {
+      spy.mockRestore();
+    }
+
+    expect(await readFeatures()).toEqual(before);
+    const runs = await db.prepare('SELECT status FROM extractor_runs WHERE ingest_job_id = ? ORDER BY id')
+      .bind(ingestJobId).all<{ status: string }>();
+    expect(runs.results?.map(row => row.status)).toEqual(['completed', 'failed']);
+  });
+});
 
 describe('runAccountExtractors', () => {
   it('extracts Twitter account metadata from a profile artifact', async () => {
