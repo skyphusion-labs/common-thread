@@ -59,11 +59,12 @@ export async function persistAttributionMetadata(
   db: DatabaseClient,
   investigationId: string,
   fields: AttributionMetadataFields,
-  encKey: CryptoKey | null = null
+  encKey: CryptoKey | null = null,
+  expectedAccessTokenHash?: string
 ): Promise<void> {
   // Paper §3.1: merge derived metadata only while the investigation is writable.
   await db.withTransaction(async (transaction) => {
-    await lockActiveInvestigation(transaction, investigationId);
+    await lockActiveInvestigation(transaction, investigationId, expectedAccessTokenHash);
     const row = await transaction
       .prepare('SELECT metadata_json FROM investigations WHERE id = ?')
       .bind(investigationId)

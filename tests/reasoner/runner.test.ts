@@ -52,6 +52,10 @@ vi.mock('../../implementation/archive/manifest', () => ({
 
 import { queryInvestigationFeatures } from '../../implementation/features/query';
 import { runAttribution } from '../../implementation/reasoner/runner';
+import worker from '../../implementation/workers/index';
+import { hashAccessToken } from '../../implementation/investigations/access';
+import * as attributionMetadata from '../../implementation/investigations/attribution-metadata';
+import { purgeInvestigation } from '../../implementation/investigations/purge';
 import { sealInvestigationIfActive } from '../../implementation/investigations/write-guard';
 import type { PresentedSignal, ReasoningClaim } from '../../implementation/reasoner/types';
 import {
@@ -99,13 +103,14 @@ interface ScenarioOpts {
 async function buildTwoAccountScenario(opts: ScenarioOpts): Promise<{
   pair: { account_a: string; account_b: string; platform_a: string; platform_b: string };
   extractorRunId: number;
+  accessToken: string;
 }> {
   // Canonicalize so (account_a, platform_a) < (account_b, platform_b).
   const rawA = opts.accountA ?? 'alice';
   const rawB = opts.accountB ?? 'bob';
   const [a, b] = rawA < rawB ? [rawA, rawB] : [rawB, rawA];
 
-  await createInvestigation(testDb(), { id: opts.investigationId });
+  const { accessToken } = await createInvestigation(testDb(), { id: opts.investigationId });
   await addSeedAccount(testDb(), {
     investigationId: opts.investigationId,
     platform: 'twitter',
@@ -164,6 +169,7 @@ async function buildTwoAccountScenario(opts: ScenarioOpts): Promise<{
   return {
     pair: { account_a: a, account_b: b, platform_a: 'twitter', platform_b: 'twitter' },
     extractorRunId,
+    accessToken,
   };
 }
 
@@ -278,6 +284,65 @@ describe('runAttribution', () => {
       fetch.mockRestore();
     }
   });
+
+  it.each(['a pair result', 'derived metadata'] as const)(
+    'refuses to publish %s after the authorized investigation is replaced',
+    async (boundary) => {
+      const investigationId = `attribution-replaced-${crypto.randomUUID()}`;
+      const { accessToken } = await buildTwoAccountScenario({ investigationId });
+      const expectedHash = await hashAccessToken(accessToken);
+      const db = testDb();
+      const replacementMetadata = { triggering_events: [{ id: 'keep', timestamp: '2026-01-01T00:00:00Z' }] };
+      const readMetadata = () => db.prepare(
+        'SELECT metadata_json, updated_at FROM investigations WHERE id = ?'
+      ).bind(investigationId).first();
+      let before: Awaited<ReturnType<typeof readMetadata>> = null;
+      const replaceInvestigation = async () => {
+        const existingRuns = await readAttributionRuns(db, investigationId);
+        expect(existingRuns).toHaveLength(boundary === 'a pair result' ? 0 : 1);
+        await purgeInvestigation(env.DB, env.ARCHIVE, investigationId, expectedHash);
+        await createInvestigation(db, { id: investigationId, metadata: replacementMetadata });
+        before = await readMetadata();
+      };
+
+      mockTriageResponse({ verdict: 'obviously_not_coordinated' });
+      const send = globalThis.fetch;
+      const persist = attributionMetadata.persistAttributionMetadata;
+      const spy = boundary === 'a pair result'
+        ? vi.spyOn(globalThis, 'fetch').mockImplementationOnce(async (...args) => {
+          const response = await send(...args);
+          await replaceInvestigation();
+          return response;
+        })
+        : vi.spyOn(attributionMetadata, 'persistAttributionMetadata').mockImplementationOnce(async (...args) => {
+          await replaceInvestigation();
+          return persist(...args);
+        });
+
+      try {
+        const response = await worker.fetch(
+          new Request(`http://localhost/investigations/${investigationId}/attribute`, {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${accessToken}` },
+          }),
+          {
+            ...env,
+            AI_GATEWAY_URL: testReasonerEnv().AI_GATEWAY_URL,
+            AI_GATEWAY_ALLOWED_HOSTS: 'gateway.test',
+          },
+        );
+
+        expect(response.status).toBe(401);
+        expect(await response.json()).toMatchObject({ code: 'invalid_token' });
+        expect(spy).toHaveBeenCalledOnce();
+        expect(before).not.toBeNull();
+        expect(await readMetadata()).toEqual(before);
+        expect(await readAttributionRuns(db, investigationId)).toEqual([]);
+      } finally {
+        spy.mockRestore();
+      }
+    }
+  );
 
   it('escalates to reasoning and persists a consistent claim when reasoning cites three distinct categories', async () => {
     const investigationId = `inv_reasoning_consistent-${Date.now()}`;
