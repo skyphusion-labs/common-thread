@@ -1,6 +1,7 @@
 import { sha256 } from '../../implementation/archive/hash.ts';
 import { extractDownloadedImageFeatures } from '../../implementation/collection/image-decode.ts';
 import { checkImagePixelCount, readImageDimensions } from '../../implementation/collection/image-dimensions.ts';
+import { fixedPointPhash } from './fixed-point-phash.mjs';
 
 function decode(module, bytes) {
   const start = performance.now();
@@ -30,6 +31,7 @@ export function probe(module, bytes) {
 
 export async function probeImageFeatures(module, bytes) {
   let rgbaSha256 = null;
+  let integerPhash = null;
   const { paletteHist, ...features } = await extractDownloadedImageFeatures(bytes, async (input) => {
     const dimensions = readImageDimensions(input);
     if (!dimensions) throw new Error('Unsupported image dimensions');
@@ -39,9 +41,10 @@ export async function probeImageFeatures(module, bytes) {
       throw new Error('Decoder declined the image');
     }
     rgbaSha256 = await sha256(rgba);
+    integerPhash = fixedPointPhash(rgba, dimensions.width, dimensions.height);
     return { rgba, ...dimensions };
   });
-  return { ...features, rgbaSha256, paletteColors: paletteHist?.size ?? 0 };
+  return { ...features, rgbaSha256, integerPhash, paletteColors: paletteHist?.size ?? 0 };
 }
 
 export function verifyLimit(module) {

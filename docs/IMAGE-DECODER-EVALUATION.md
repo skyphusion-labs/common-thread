@@ -86,6 +86,17 @@ shows that the difference is not limited to solid images. Check pHash
 repeatability across runtimes before choosing a production decoder. Any
 change to persisted feature values needs a version and compatibility plan.
 
+### Fixed-point pHash candidate
+
+The local probe also computes a pHash with a fixed integer cosine table
+and exact integer arithmetic. The result matched in Node and workerd for
+all five decoded fixtures. The three solid images and the gradient got
+the same candidate hash. The textured fixture matched its existing
+pHash. A match across runtimes alone does not establish that a candidate
+can distinguish the images that matter for attribution. Test a broader
+image corpus and version any persisted output before enabling this
+candidate in ingest.
+
 ### Run the probe
 
 Run the optional build with Rust 1.92, Node 26, and ImageMagick.
@@ -102,6 +113,8 @@ cargo build --locked --release --target wasm32-unknown-unknown
 ```
 
 In a second terminal, run the same fixtures against the local Worker.
+The runner also decodes the feature fixtures in Node and checks that the
+fixed-point hash and decoded bytes match.
 
 ```bash
 ./node_modules/.bin/tsx bench/image-decoder/run.mjs http://127.0.0.1:38227/
