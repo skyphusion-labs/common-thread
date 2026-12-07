@@ -237,6 +237,7 @@ export async function runTwitterIngestPipeline(
     basisStatement: 'Uploaded via Apify Twitter ingest',
     now,
     encKey: ctx.encKey,
+    expectedAccessTokenHash: ctx.expectedAccessTokenHash,
   });
 
   await env.db

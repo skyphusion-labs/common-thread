@@ -138,7 +138,7 @@ export interface InsertSeedParams {
  * Return false when an active seed already exists or the investigation is read-only.
  */
 export async function insertSeedIfActive(
-  db: Hyperdrive | DatabaseClient,
+  db: Hyperdrive | Pick<DatabaseClient, 'prepare'>,
   p: InsertSeedParams
 ): Promise<boolean> {
   const client = 'prepare' in db ? db : resolveDatabase(db);

@@ -27,6 +27,7 @@ import { investigationManifestPath } from '../../implementation/archive/paths';
 import { MAX_MANIFEST_ENTRY_BYTES } from '../../implementation/workers/index';
 import { ingestArchiveStoreFor, manifestStoreFor } from '../../implementation/ingest/manifest-env';
 import { purgeInvestigation } from '../../implementation/investigations/purge';
+import * as ingestSeeds from '../../implementation/ingest/register-seeds';
 
 function uid(prefix: string): string {
   return `${prefix}-${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
@@ -412,17 +413,23 @@ describe('sealed investigation refuses every guarded mutation end-to-end', () =>
     expect(put).not.toHaveBeenCalled();
   });
 
-  it.each(['raw archive', 'media download'] as const)(
-    'keeps the replacement untouched when inline ingest resumes from %s',
-    async (pausedAt) => {
+  it.each([
+    { pausedAt: 'raw archive', encrypted: true },
+    { pausedAt: 'raw archive', encrypted: false },
+    { pausedAt: 'media download', encrypted: true },
+    { pausedAt: 'media download', encrypted: false },
+    { pausedAt: 'seed registration', encrypted: true },
+  ])(
+    'keeps the replacement untouched when inline ingest resumes from $pausedAt (encrypted=$encrypted)',
+    async ({ pausedAt, encrypted }) => {
       const id = uid('reused-inline');
       const db = testDb();
-      const { accessToken } = await createInvestigation(db, { id, encrypted: true });
+      const { accessToken } = await createInvestigation(db, { id, encrypted });
       const previousHash = await hashAccessToken(accessToken);
       let replacementHash: string | undefined;
       const replaceInvestigation = async () => {
         await purgeInvestigation(env.DB, env.ARCHIVE, id, previousHash);
-        const replacement = await createInvestigation(db, { id, encrypted: true });
+        const replacement = await createInvestigation(db, { id, encrypted });
         replacementHash = await hashAccessToken(replacement.accessToken);
       };
       const archive = {
@@ -436,7 +443,16 @@ describe('sealed investigation refuses every guarded mutation end-to-end', () =>
         await replaceInvestigation();
         return new Response(Uint8Array.of(1, 2, 3));
       });
-      if (pausedAt === 'media download') vi.stubGlobal('fetch', download);
+      const realRegister = ingestSeeds.registerIngestSeeds;
+      const seeds = pausedAt === 'seed registration'
+        ? vi.spyOn(ingestSeeds, 'registerIngestSeeds').mockImplementationOnce(async (...args) => {
+            await replaceInvestigation();
+            return realRegister(...args);
+          })
+        : undefined;
+      // Replace during the download only in the media case. Other cases use
+      // the same synthetic response without a live fetch.
+      vi.stubGlobal('fetch', pausedAt === 'media download' ? download : async () => new Response(Uint8Array.of(1, 2, 3)));
 
       try {
         const response = await worker.fetch(new Request(`http://localhost/investigations/${id}/ingest/apify-twitter`, {
@@ -455,8 +471,11 @@ describe('sealed investigation refuses every guarded mutation end-to-end', () =>
           .bind(id).first<string>('access_token_hash')).toBe(replacementHash);
         expect(await db.prepare('SELECT job_id FROM ingest_jobs WHERE investigation_id = ?')
           .bind(id).first()).toBeNull();
+        expect(await db.prepare('SELECT id FROM seed_accounts WHERE investigation_id = ?')
+          .bind(id).first()).toBeNull();
         expect((await env.ARCHIVE.list({ prefix: `investigations/${id}/` })).objects).toEqual([]);
       } finally {
+        seeds?.mockRestore();
         vi.unstubAllGlobals();
       }
     }

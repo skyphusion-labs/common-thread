@@ -36,8 +36,11 @@ write has completed.
 ## Bind writes to the original investigation
 
 Purge rechecks the authorized capability under the investigation lock.
-HTTP upload registration, inline manifest writes, and encrypted artifact
-writes in that request also recheck the capability. The remote append path
+HTTP upload registration, inline manifest writes, encrypted artifact
+writes, and inline seed registration also recheck the capability.
+A legacy plaintext upload can leave an unreferenced raw blob in the shared
+content-addressed store if upload registration rejects it. The replacement
+investigation does not reference that blob. The remote append path
 and downstream extraction and attribution still need write-time identity
 checks. The generation column alone cannot stop an older writer from
 reaching a replacement row.
