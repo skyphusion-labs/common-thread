@@ -12,7 +12,8 @@ the Worker and the database region.
 The benchmark tests that model.
 
 - `/__bench/probe` times `SELECT 1` with one connection per statement, and with one reused connection.
-- `/__bench/status` reads the bench user's statement counters from `performance_schema`. They are per user, so other workloads on a shared server do not leak in. The driver diffs two reads; it never truncates the table, because that resets every user's counters.
+- `/__bench/status` reads per-user statement counts, transaction totals and time, and physical origin connections from MySQL Performance Schema. The driver reads counters immediately before and after ingest. It subtracts the baseline cost of one counter read from statement and transaction totals. Origin connection counts include connections used by the status reads and pool activity. They do not measure client connections from the Worker to Hyperdrive.
+- The benchmark uses aggregate counters. The transaction duration is the mean from MySQL, including instrumented autocommit work. It is not a percentile of application transaction durations. [MySQL transaction summaries](https://dev.mysql.com/doc/refman/8.4/en/performance-schema-transaction-summary-tables.html)
 - `scripts/bench/ingest-bench.mjs` creates an investigation, ingests the synthetic corpus in `twitter_scrapes/`, and deletes the investigation. Inline ingest returns `200` when the pipeline is done, so the POST time is the ingest time.
 
 Every path on the bench Workers needs the `x-bench-secret` header, the product API included.
@@ -37,7 +38,7 @@ Deploy it for one step, call it, and delete it.
    `BENCH_DB_NAME` must start with `common_thread_bench` and `BENCH_DB_USER` with `ct_bench`.
    The call fails if the user already exists; check first, and drop a leftover only once you know whose it is.
    The user gets `SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER, INDEX, DROP, REFERENCES` on the bench database only, with `MAX_USER_CONNECTIONS 25`.
-   It also gets `SELECT` on `performance_schema.events_statements_summary_by_user_by_event_name`. That table lists every account on the server with its statement counts by type (no statement text and no data). On a shared server, record that exposure in the change record.
+   It also gets `SELECT` on `performance_schema.events_statements_summary_by_user_by_event_name`, `performance_schema.events_transactions_summary_by_user_by_event_name`, and `performance_schema.users`. These tables expose account names and aggregate counts or timers for other users. They contain no statement text or application row values. Use an isolated MySQL origin for this benchmark. The origin must collect and time transaction events. The serial driver checks that its status reads produce measurable counters before running ingest.
 3. Create the bench Hyperdrive config for the new user, with caching disabled and a low origin connection limit.
 4. Add `BENCH_DB` to the admin Worker, redeploy, and call `POST /migrate` and then `GET /verify`. `/migrate` runs once, on an empty database.
    `/verify` shows the grant on the escaped name, `common\_thread\_bench`.
@@ -59,7 +60,7 @@ BENCH_URL=https://common-thread-bench-placed.SUBDOMAIN.workers.dev \
 
 The driver refuses a plain-http `BENCH_URL` (except localhost) and does not follow redirects, since the secret rides on every request.
 
-Use `--concurrency 3` for a load run.
+Use `--concurrency 3` for a load run. Per-ingest database counters require serial runs.
 On a shared origin, contention changes the timings but not the per-user statement counts.
 On a burstable tier, record CPU and the CPU credit balance before and after each arm.
 
