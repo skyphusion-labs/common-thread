@@ -31,10 +31,13 @@ const CHILD_TABLES = [
 export async function purgeInvestigation(
   db: Hyperdrive,
   bucket: R2BucketLike,
-  investigationId: string
+  investigationId: string,
+  expectedAccessTokenHash: string
 ): Promise<{ tablesPurged: string[]; archiveKeysDeleted: string[] }> {
   return resolveDatabase(db).withTransaction(async (transaction) => {
-    await lockActiveInvestigation(transaction, investigationId);
+    // The request may have authorized a previous use of this public ID.
+    // Verify the same capability under the lock before deleting anything.
+    await lockActiveInvestigation(transaction, investigationId, expectedAccessTokenHash);
 
     for (const table of CHILD_TABLES) {
       await transaction.prepare(`DELETE FROM ${table} WHERE investigation_id = ?`)

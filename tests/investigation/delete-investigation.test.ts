@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import worker from '../../implementation/workers/index';
 import { investigationManifestPath } from '../../implementation/archive/paths';
+import { hashAccessToken } from '../../implementation/investigations/access';
+import { purgeInvestigation } from '../../implementation/investigations/purge';
 import { createInvestigation, addSeedAccount } from '../helpers/db';
 import { env, testDb } from '../helpers/test-env';
 import { sealInvestigationIfActive } from '../../implementation/investigations/write-guard';
@@ -134,6 +136,25 @@ describe('DELETE /investigations/:id', () => {
     expect((await worker.fetch(request(), env)).status).toBe(200);
     expect(await readRetiredGeneration()).toBe(generation);
     expect(await env.ARCHIVE.head(manifestKey)).toBeNull();
+  });
+
+  it('keeps a replacement investigation when a purge carries the earlier capability', async () => {
+    const id = uid('del-reused-id');
+    const db = testDb();
+    const previous = await createInvestigation(db, { id });
+    const previousHash = await hashAccessToken(previous.accessToken);
+    await purgeInvestigation(env.DB, env.ARCHIVE, id, previousHash);
+    const current = await createInvestigation(db, { id });
+    const currentHash = await hashAccessToken(current.accessToken);
+    const manifestKey = investigationManifestPath(id);
+    const line = '{"hash":"replacement"}\n';
+    await env.ARCHIVE.put(manifestKey, line);
+
+    await expect(purgeInvestigation(env.DB, env.ARCHIVE, id, previousHash))
+      .rejects.toMatchObject({ code: 'invalid_token' });
+    expect(await db.prepare('SELECT access_token_hash FROM investigations WHERE id = ?')
+      .bind(id).first<string>('access_token_hash')).toBe(currentHash);
+    expect(await (await env.ARCHIVE.get(manifestKey))?.text()).toBe(line);
   });
 
   it('refuses deletion for a sealed investigation and keeps the manifest', async () => {
