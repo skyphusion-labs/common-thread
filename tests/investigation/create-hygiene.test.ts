@@ -96,6 +96,10 @@ describe('POST /investigations hygiene (#282)', () => {
     const newGeneration = await readGeneration();
     expect(newGeneration).toMatch(/^[0-9a-f-]{36}$/);
     expect(newGeneration).not.toBe(generation);
+    const retired = await testDb().prepare(
+      'SELECT archive_generation FROM retired_archive_generations WHERE archive_generation IN (?, ?)'
+    ).bind(generation, newGeneration).all<{ archive_generation: string }>();
+    expect(retired.results).toEqual([{ archive_generation: generation }]);
   });
 
   it('treats a missing investigation the same as a bad token', async () => {

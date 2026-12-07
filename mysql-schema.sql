@@ -343,6 +343,13 @@ CREATE TABLE attribution_jobs (
     FOREIGN KEY (investigation_id) REFERENCES investigations(id)
 ) ENGINE=InnoDB;
 
+-- Retired archive generations survive deletion of the investigation (§3.1).
+CREATE TABLE retired_archive_generations (
+  archive_generation CHAR(36) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY,
+  retired_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+  INDEX idx_archive_generations_retired_at (retired_at, archive_generation)
+) ENGINE=InnoDB;
+
 -- ---------------------------------------------------------------------------
 -- Schema metadata.
 -- ---------------------------------------------------------------------------
@@ -354,5 +361,5 @@ CREATE TABLE schema_metadata (
 ) ENGINE=InnoDB;
 
 INSERT INTO schema_metadata (`key`, value, updated_at) VALUES
-  ('schema_version', '0019', '1970-01-01T00:00:00.000Z'),
+  ('schema_version', '0020', '1970-01-01T00:00:00.000Z'),
   ('schema_initialized_at', '1970-01-01T00:00:00.000Z', '1970-01-01T00:00:00.000Z');
