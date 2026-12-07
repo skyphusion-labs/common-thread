@@ -70,7 +70,9 @@ Two overlapping requests completed in local workerd. The test reports
 linear memory per instance. It does not measure the isolate's memory
 under load. Keep this build out of ingest until the runtime CPU and memory
 budgets are checked with representative inputs and the ingest rejection
-path preserves SHA-256 and coverage.
+path preserves SHA-256 and coverage with the selected decoder. An ingest
+integration test now verifies that the current path saves the image's
+SHA-256 and records the failure when a decoder rejects it.
 
 ### Run the probe
 

@@ -57,10 +57,13 @@ reject.
 Seal takes the same SQL lock and freezes the published pointer. A candidate
 arriving later stays unpublished.
 
-Purge removes the SQL graph and records cleanup for that archive generation
-in one transaction. Cleanup retries R2 deletions, including in the replica
-when configured. An old operation can leave a staged object in the retired
-generation. It cannot publish into a new generation. Cleanup needs a way to
+Purge removes the SQL graph and records the retired archive generation
+in one transaction. Migration 0020 stores the opaque generation and retirement
+time without an investigation ID or a foreign key to the investigation.
+The future cleanup worker uses the generation to find its R2 prefix and
+retries deletions, including in the replica when configured. An old
+operation can leave a staged object in the retired generation. It cannot
+publish into a new generation. Cleanup needs a way to
 revisit a retired generation after delayed writes finish. Retain legacy
 shared content-addressed blobs under the existing purge policy.
 

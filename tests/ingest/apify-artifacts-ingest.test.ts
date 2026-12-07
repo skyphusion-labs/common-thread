@@ -2,6 +2,9 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
 import { env } from '../helpers/test-env';
 import worker from '../../implementation/workers/index';
+import { sha256 } from '../../implementation/archive/hash';
+import { ManifestStore } from '../../implementation/archive/manifest';
+import { pathForHash } from '../../implementation/archive/paths';
 import { decodeImageBytesToRgba, fetchUrlImageFeatures } from '../../implementation/collection/image-decode';
 import { readImageDimensions } from '../../implementation/collection/image-dimensions';
 import { parseApifyTwitterItems } from '../../implementation/ingest/apify-twitter-parser';
@@ -111,53 +114,71 @@ describe('Apify profile and media corpus ingest', () => {
     }
   });
 
-  it('records the image null rates in the extractor run for an upload', async () => {
-    const investigationId = `image-decode-coverage-${crypto.randomUUID()}`;
-    const db = testDb();
-    const { accessToken } = await createInvestigation(db, { id: investigationId });
-    vi.stubGlobal('createImageBitmap', undefined);
-    const download = vi.fn(async () => new Response(fixturePng));
-    vi.stubGlobal('fetch', download);
-    try {
-      const response = await worker.fetch(
-        new Request(`http://localhost/investigations/${investigationId}/ingest/apify-twitter`, {
-          method: 'POST',
-          headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
-          body: JSON.stringify([{
-            type: 'tweet',
-            id: '101',
-            url: 'https://x.com/alice_synth/status/101',
-            author: { userName: 'alice_synth' },
-            createdAt: '2026-01-01T12:00:00.000Z',
-            text: 'Synthetic image post',
-            media: [{ media_url_https: imageUrl }],
-          }]),
-        }),
-        env
-      );
-      expect(response.status).toBe(200);
-      expect(download).toHaveBeenCalledOnce();
-    } finally {
-      vi.unstubAllGlobals();
-    }
+  it.each(['unavailable', 'failed'] as const)(
+    'archives the image SHA-256 and records coverage when the decoder is %s',
+    async (status) => {
+      const investigationId = `image-decode-coverage-${crypto.randomUUID()}`;
+      const db = testDb();
+      const { accessToken } = await createInvestigation(db, { id: investigationId });
+      const rejectImage = vi.fn(async () => {
+        throw new Error('Synthetic decoder rejection');
+      });
+      vi.stubGlobal('createImageBitmap', status === 'failed' ? rejectImage : undefined);
+      vi.stubGlobal('OffscreenCanvas', vi.fn());
+      const download = vi.fn(async () => new Response(fixturePng));
+      vi.stubGlobal('fetch', download);
+      try {
+        const response = await worker.fetch(
+          new Request(`http://localhost/investigations/${investigationId}/ingest/apify-twitter`, {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
+            body: JSON.stringify([{
+              type: 'tweet',
+              id: '101',
+              url: 'https://x.com/alice_synth/status/101',
+              author: { userName: 'alice_synth' },
+              createdAt: '2026-01-01T12:00:00.000Z',
+              text: 'Synthetic image post',
+              media: [{ media_url_https: imageUrl }],
+            }]),
+          }),
+          env
+        );
+        expect(response.status).toBe(200);
+        expect(download).toHaveBeenCalledOnce();
+        expect(rejectImage).toHaveBeenCalledTimes(status === 'failed' ? 1 : 0);
+      } finally {
+        vi.unstubAllGlobals();
+      }
 
-    const row = await db.prepare(
-      "SELECT configuration_json FROM extractor_runs WHERE investigation_id = ? AND extractor_name = 'posted_image_corpus'"
-    ).bind(investigationId).first<{ configuration_json: string }>();
-    expect(JSON.parse(row!.configuration_json)).toMatchObject({
-      image_decode: {
-        fetch_attempts: 1,
-        skipped_by_cap: 0,
-        downloaded: 1,
-        decoder_unavailable: 1,
-        decode_failed: 0,
-        dhash_null_rate: 1,
-        phash_null_rate: 1,
-        posted_downloaded: 1,
-        posted_palette_null_rate: 1,
-      },
-    });
-  });
+      const manifest = new ManifestStore({ bucket: env.ARCHIVE, investigationId });
+      const entries = await manifest.list();
+      const imageCorpus = entries.find(entry => entry.mimeType === 'application/x-image-hash-corpus');
+      expect(imageCorpus).toBeDefined();
+      const artifact = await env.ARCHIVE.get(pathForHash(imageCorpus!.hash, 'json'));
+      expect(artifact).not.toBeNull();
+      expect(JSON.parse(await artifact!.text())).toEqual({
+        hashes: [{ url: imageUrl, tweet_id: '101', sha256: await sha256(fixturePng) }],
+      });
+
+      const row = await db.prepare(
+        "SELECT configuration_json FROM extractor_runs WHERE investigation_id = ? AND extractor_name = 'posted_image_corpus'"
+      ).bind(investigationId).first<{ configuration_json: string }>();
+      expect(JSON.parse(row!.configuration_json)).toMatchObject({
+        image_decode: {
+          fetch_attempts: 1,
+          skipped_by_cap: 0,
+          downloaded: 1,
+          decoder_unavailable: status === 'unavailable' ? 1 : 0,
+          decode_failed: status === 'failed' ? 1 : 0,
+          dhash_null_rate: 1,
+          phash_null_rate: 1,
+          posted_downloaded: 1,
+          posted_palette_null_rate: 1,
+        },
+      });
+    }
+  );
 
   // Reads the uncommitted twitter_scrapes/ probe corpus; skips visibly in CI
   // where the fixture is absent (see helpers/fixtures.ts, #46).
