@@ -99,6 +99,33 @@ The textured fixture matched its existing pHash. Compare the current and
 candidate algorithms on a broader photo corpus before enabling the
 candidate. Version any change to persisted output.
 
+### Photo comparison
+
+The photo runner uses four pinned scikit-image photographs with SHA-256
+checks. It compares each RGB PNG with a quality-65 JPEG and a PNG resized
+to 75 percent. It also compares all six pairs of different originals.
+[scikit-image fixture credits](https://scikit-image.org/docs/0.20.x/api/skimage.data.html)
+
+The current and fixed-point pHashes matched across Node and local workerd
+for all 12 decoded inputs. The runner checks that each algorithm gives
+the same hash in both runtimes. It records whether the candidate also
+matches the current hash. Both algorithms produced identical hashes for
+all 12 inputs in this run.
+
+| Photo | JPEG distance | Resize distance |
+| --- | ---: | ---: |
+| Astronaut | 0 | 2 |
+| Chelsea | 2 | 2 |
+| Hubble deep field | 4 | 8 |
+| Rocket | 2 | 6 |
+
+The resized Hubble and rocket pairs fall in the current `similar` band.
+They exceed the five-bit cutoff for `near_identical` even though each pair
+comes from the same original. Distances between different originals ranged
+from 32 to 36 bits. These four photos and two transformations give a small
+comparison. They do not establish accuracy for a production corpus or
+resolve the ties observed with the synthetic fixtures.
+
 ### Run the probe
 
 Run the optional build with Rust 1.92, Node 26, and ImageMagick.
@@ -120,4 +147,11 @@ fixed-point hash and decoded bytes match.
 
 ```bash
 ./node_modules/.bin/tsx bench/image-decoder/run.mjs http://127.0.0.1:38227/
+```
+
+With the same local Worker running, run the photo comparison. It downloads
+the pinned public fixtures and sends them only to the local Worker.
+
+```bash
+./node_modules/.bin/tsx bench/image-decoder/run-photos.mjs http://127.0.0.1:38227/
 ```
