@@ -49,15 +49,15 @@
     "mysql2": "^3.24.6"
   },
   "devDependencies": {
-    "@cloudflare/vitest-plugin": "^1.10.0",
-    "@cloudflare/workers-types": "^5.20261128.1",
+    "@cloudflare/vitest-plugin": "^1.10.4",
+    "@cloudflare/workers-types": "^5.20261205.1",
     "@types/node": "25.9.3",
     "@vitest/coverage-istanbul": "^5.1.2",
     "tsx": "^4.23.15",
     "typescript": "^7.0.2",
     "undici": "^8.14.0",
     "vitest": "^5.1.0",
-    "wrangler": "^4.169.0"
+    "wrangler": "^4.171.1"
   },
   "engines": {
     "node": ">=18.0.0"
