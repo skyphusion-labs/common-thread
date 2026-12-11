@@ -26,7 +26,9 @@ import { encryptedArtifactPrefix, investigationManifestPath } from '../../implem
 import { hashAccessToken } from '../../implementation/investigations/access';
 import { sealInvestigation } from '../../implementation/investigations/seal';
 import { ingestApifyTwitter } from '../../implementation/ingest/apify-ingest';
-import { manifestStoreFor } from '../../implementation/ingest/manifest-env';
+import { appendKeySource, manifestStoreFor } from '../../implementation/ingest/manifest-env';
+import { manifestEntryIdentity } from '../../implementation/archive/manifest';
+import { archiveExifCorpora } from '../../implementation/ingest/apify-exif-corpus';
 import { openArchiveStore } from '../../implementation/archive/store';
 import { createIngestOps, type IngestOpsEnv } from '../../implementation/ingest/workflow-ops';
 import {
@@ -620,6 +622,191 @@ describe('F1: a replay whose image fetches answer differently still equals one l
       vi.unstubAllGlobals();
     }
   }, 60_000);
+});
+
+/**
+ * K1 (ernst REVIEW-CT1211K-482): the manifest identity of an EXIF corpus must carry the image type, and an
+ * identity collision in one attempt must stop the step. A RICH export: every account has a posted image, a
+ * profile picture and a banner.
+ */
+const RICH_ACCOUNTS = ['alpha', 'bravo', 'charlie'].map((n) => `${n}_synth`);
+const RICH_TWEETS = TWEETS.map((t, i) => {
+  const account = `${['alpha', 'bravo', 'charlie'][i]}_synth`;
+  return {
+    ...t,
+    media: [{ media_url_https: `https://pbs.twimg.com/media/${account}.png` }],
+    author: {
+      userName: account,
+      profilePicture: `https://pbs.twimg.com/profile_images/1/${account}_p.png`,
+      coverPicture: `https://pbs.twimg.com/profile_banners/1/${account}_b`,
+    },
+  };
+});
+
+type ImageKind = 'posted' | 'profile' | 'banner';
+
+/** `plan(attempt, account, kind)` says what the image host answers; the bytes depend on the URL only. */
+function stubRichImages(plan: (attempt: number, account: string, kind: ImageKind) => FetchAnswer) {
+  const state = { attempt: 0 };
+  vi.stubGlobal('fetch', async (input: unknown) => {
+    const url = String(input);
+    const account = url.match(/([a-z]+_synth)/)?.[1] ?? 'unknown';
+    const kind: ImageKind = url.includes('/profile_images/') ? 'profile' : url.includes('/profile_banners/') ? 'banner' : 'posted';
+    if (plan(state.attempt, account, kind) === '503') return new Response('unavailable', { status: 503 });
+    return new Response(Uint8Array.of(137, 80, 78, 71, ...Array.from(url, (c) => c.charCodeAt(0) & 0x7f)));
+  });
+  return state;
+}
+
+const EXIF_TOOL = 'apify-twitter-exif-corpus';
+
+async function richView(s: Scenario) {
+  const entries = await manifestStoreFor({ ARCHIVE: env.ARCHIVE }, s.investigationId, s.encKey).list();
+  const store = openArchiveStore(env.ARCHIVE, s.investigationId, s.encKey);
+  const rows: Array<{ identity: string; hash: string; urls: string[] }> = [];
+  for (const e of entries) {
+    const imageType = (e as { platformMetadata?: { imageType?: string } }).platformMetadata?.imageType ?? '';
+    const isExif = e.collectionMethod.tool === EXIF_TOOL;
+    const read = isExif ? await store.get(e.hash, 'json') : null;
+    const body = read ? (JSON.parse(new TextDecoder().decode(read.bytes)) as { images?: Array<{ url: string }> }) : null;
+    rows.push({
+      identity: `${e.collectionMethod.tool}|${e.source}|${imageType}`,
+      hash: e.hash,
+      urls: (body?.images ?? []).map((i) => i.url),
+    });
+  }
+  return { entries, rows, exif: rows.filter((r) => r.identity.startsWith(`${EXIF_TOOL}|`)) };
+}
+
+/** The same export through the inline pipeline (no INGEST_WORKFLOW binding). */
+async function inlineRich(encrypted: boolean) {
+  const investigationId = `wfi-inline-${crypto.randomUUID()}`;
+  const inv = await createInvestigation(testDb(), { id: investigationId, encrypted });
+  await ingestApifyTwitter(
+    { ...env, MANIFEST_COORDINATOR: fakeCoordinatorNamespace(env.ARCHIVE) },
+    investigationId, RICH_TWEETS,
+    { encKey: inv.encKey, accessToken: encrypted ? inv.accessToken : undefined }
+  );
+  return richView({ investigationId, encKey: inv.encKey } as Scenario);
+}
+
+describe('K1: an EXIF corpus is one entry per account and image type, as in the inline path', () => {
+  it.each([false, true])('a clean Workflow run of a rich export has the entries of the inline run (encrypted=%s)', async (encrypted) => {
+    stubRichImages(() => 'ok');
+    try {
+      const inline = await inlineRich(encrypted);
+      const s = await scenario({ encrypted, tweets: RICH_TWEETS });
+      await runIngestWorkflow(deps(createIngestOps(testDb(), s.opsEnv)), s.params, new ReplayStep());
+      const wf = await richView(s);
+      // 3 accounts x (posted, profile, banner) EXIF corpora
+      expect(inline.exif).toHaveLength(9);
+      expect(wf.exif).toHaveLength(9);
+      expect(wf.entries).toHaveLength(inline.entries.length);
+      expect(wf.rows.map((r) => `${r.identity}|${r.hash}`).sort()).toEqual(inline.rows.map((r) => `${r.identity}|${r.hash}`).sort());
+      expect(new Set(wf.rows.map((r) => r.identity)).size).toBe(wf.rows.length);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  }, 60_000);
+
+  const FAULTS: Array<{ name: string; end: boolean; make: (s: Scenario) => IngestOps }> = [
+    { name: 'fault at the end of the step', end: true, make: (s) => createIngestOps(crashOnce(testDb(), /UPDATE ingest_jobs SET manifest_hashes/), s.opsEnv) },
+    {
+      name: 'fault in the middle of the append list',
+      end: false,
+      make: (s) => {
+        const bucket = flakyManifestBucket(8, 'before');
+        return createIngestOps(testDb(), { ...s.opsEnv, ARCHIVE: bucket, MANIFEST_COORDINATOR: fakeCoordinatorNamespace(bucket) });
+      },
+    },
+  ];
+  const PLANS: Array<{ name: string; plan: (n: number, a: string, k: ImageKind) => FetchAnswer; exact: boolean }> = [
+    // attempt 1 loses two of alpha's images; attempt 2 gets them all
+    { name: 'fail then good', plan: (n, a, k) => (n === 1 && a === 'alpha_synth' && k !== 'profile' ? '503' : 'ok'), exact: false },
+    // attempt 1 gets all; attempt 2 loses alpha's profile picture
+    { name: 'good then fail', plan: (n, a, k) => (n >= 2 && a === 'alpha_synth' && k === 'profile' ? '503' : 'ok'), exact: true },
+  ];
+  const CASES = PLANS.flatMap((p) => FAULTS.flatMap((f) => [false, true].map((encrypted) => ({ p, f, encrypted }))))
+    // a fault in the middle stops attempt 1 before its EXIF block: with a loss in attempt 2 the set is not defined
+    .filter(({ p, f }) => !(p.name === 'good then fail' && !f.end));
+
+  it.each(CASES)('$p.name, $f.name (encrypted=$encrypted): every account, every image type, the right image', async ({ p, f, encrypted }) => {
+    stubRichImages(() => 'ok');
+    const cleanS = await scenario({ encrypted, tweets: RICH_TWEETS });
+    await runIngestWorkflow(deps(createIngestOps(testDb(), cleanS.opsEnv)), cleanS.params, new ReplayStep());
+    const clean = await richView(cleanS);
+    vi.unstubAllGlobals();
+
+    const s = await scenario({ encrypted, tweets: RICH_TWEETS });
+    const state = stubRichImages(p.plan);
+    try {
+      const step = new ReplayStep();
+      await runIngestWorkflow(deps(countingOps(f.make(s), state)), s.params, step);
+      expect(step.attempts.get('archive 0:twitter')).toBeGreaterThan(1);
+      const v = await richView(s);
+      const c = await custody(s);
+      expect(await job(s)).toMatchObject({ status: 'completed' });
+      // same lines as a clean run: identities, count, and the EXIF lines
+      expect(v.rows.map((r) => r.identity).sort()).toEqual(clean.rows.map((r) => r.identity).sort());
+      expect(v.exif).toHaveLength(9);
+      // the EXIF object of each line holds the image of its own account and type, and only that
+      const marker = { posted: '/media/', profile: '/profile_images/', banner: '/profile_banners/' } as const;
+      for (const account of RICH_ACCOUNTS) {
+        for (const kind of ['posted', 'profile', 'banner'] as const) {
+          const line = v.exif.find((r) => r.identity === `${EXIF_TOOL}|https://x.com/${account}/media|${kind}`);
+          expect(line, `${account} ${kind}`).toBeDefined();
+          expect(line!.urls).toHaveLength(1);
+          expect(line!.urls[0]).toContain(marker[kind]);
+          expect(line!.urls[0]).toContain(account);
+        }
+      }
+      // the job names what the log holds; every line has its object
+      expect([...c.recorded].sort()).toEqual(c.entries.map((e) => e.hash).sort());
+      expect(c.missingObjects).toEqual([]);
+      // a first line stays, so after a loss in a LATER attempt the log is byte-for-byte a clean run's
+      if (p.exact) expect(v.rows.map((r) => `${r.identity}|${r.hash}`).sort()).toEqual(clean.rows.map((r) => `${r.identity}|${r.hash}`).sort());
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  }, 90_000);
+
+  it('a key source refuses a second append of one identity in one attempt, and lets a lookup repeat', async () => {
+    const keys = appendKeySource('job_x', 'archive 0:twitter');
+    const id = manifestEntryIdentity('tool', 'https://x.com/a/media', 'profile');
+    expect(await keys.keyFor(id, 'lookup')).toBe(await keys.keyFor(id, 'lookup'));
+    await keys.keyFor(id, 'append');
+    await expect(keys.keyFor(id, 'append')).rejects.toThrow('two entries share one identity');
+    // another identity, and the same identity from another step, are fine
+    await keys.keyFor(manifestEntryIdentity('tool', 'https://x.com/a/media', 'banner'), 'append');
+    await appendKeySource('job_x', 'archive 1:twitter').keyFor(id, 'append');
+  });
+
+  it('two EXIF corpora of one account and image type fail the step loudly and write one line', async () => {
+    const investigationId = `wfi-${crypto.randomUUID()}`;
+    await createInvestigation(testDb(), { id: investigationId });
+    const jobId = `job_${crypto.randomUUID()}`;
+    const bucket = env.ARCHIVE;
+    const binding = { ARCHIVE: bucket, MANIFEST_COORDINATOR: fakeCoordinatorNamespace(bucket), appendKeys: appendKeySource(jobId, 'archive 0:twitter') };
+    const images = (url: string) => [{ url, exif: null }];
+    await expect(archiveExifCorpora(binding, {
+      investigationId, collectedAt: '2026-01-01T00:00:00.000Z',
+      corpora: [
+        { account: 'alpha_synth', imageType: 'profile', images: images('https://pbs.twimg.com/a.png') },
+        { account: 'alpha_synth', imageType: 'profile', images: images('https://pbs.twimg.com/b.png') },
+      ],
+    })).rejects.toThrow('two entries share one identity');
+    const lines = ((await bucket.get(investigationManifestPath(investigationId)).then((o) => o?.text())) ?? '').split('\n').filter(Boolean);
+    expect(lines).toHaveLength(1);
+    // distinct image types of one account are three entries
+    const ok = await archiveExifCorpora(
+      { ...binding, appendKeys: appendKeySource(jobId, 'archive 1:twitter') },
+      {
+        investigationId, collectedAt: '2026-01-01T00:00:00.000Z',
+        corpora: (['posted', 'profile', 'banner'] as const).map((imageType) => ({ account: 'alpha_synth', imageType, images: images(`https://pbs.twimg.com/${imageType}.png`) })),
+      }
+    );
+    expect(ok.manifestHashes).toHaveLength(3);
+  });
 });
 
 describe('F3: the ingest step guards each have a test that goes red without them', () => {

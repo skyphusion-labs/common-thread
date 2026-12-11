@@ -22,7 +22,13 @@ export interface ArchiveManifestBinding {
 
 /** Deterministic keys: `<job>:<step>:<sha256 of the entry identity>`. */
 export interface AppendKeySource {
-  keyFor(identity: string): Promise<string>;
+  /**
+   * A lookup ('lookup') may repeat. An append ('append') names an entry the
+   * attempt writes: a second append for one key in one source throws, so a
+   * collision of two entries on one identity stops the step and never drops a
+   * line (#379, ernst REVIEW-CT1211K-482 K1).
+   */
+  keyFor(identity: string, use?: 'lookup' | 'append'): Promise<string>;
   /** `<job>:<step>:`. */
   prefix: string;
 }
@@ -36,12 +42,21 @@ export interface AppendKeySource {
  * the line, which has a fresh nonce when encrypted.
  */
 export function appendKeySource(jobId: string, stepName: string): AppendKeySource {
+  const appended = new Set<string>();
   return {
     prefix: `${jobId}:${stepName}:`,
-    keyFor: async (identity) => {
+    keyFor: async (identity, use = 'lookup') => {
       const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(identity));
       const hex = [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
-      return `${jobId}:${stepName}:${hex}`;
+      const key = `${jobId}:${stepName}:${hex}`;
+      if (use === 'append') {
+        if (appended.has(key)) {
+          // Constant text: the identity holds an account name.
+          throw new Error('manifest append: two entries share one identity in one attempt');
+        }
+        appended.add(key);
+      }
+      return key;
     },
   };
 }
@@ -111,7 +126,7 @@ export function manifestStoreFor(
     encKey: encKey ?? null,
     coordinator: env.MANIFEST_COORDINATOR,
     lockBoundMs: env.lockBoundMs,
-    appendKey: env.appendKeys ? (identity) => env.appendKeys!.keyFor(identity) : undefined,
+    appendKey: env.appendKeys ? (identity, use) => env.appendKeys!.keyFor(identity, use) : undefined,
     appendKeyPrefix: env.appendKeys?.prefix,
     // Keep guarded appends sequential within each ingest invocation so waiting
     // database connections leave room for the lock holder's archive request.

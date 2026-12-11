@@ -166,7 +166,7 @@ export async function enrichPostedImageCorpora(
 
     out.push({ account: corpus.account, hashes, imageType: corpus.imageType });
     if (exifImages.length > 0) {
-      exifCorpora.push({ account: corpus.account, images: exifImages });
+      exifCorpora.push({ account: corpus.account, imageType: resolvedType, images: exifImages });
     }
   }
 

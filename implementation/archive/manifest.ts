@@ -85,7 +85,7 @@ export interface ManifestStoreOptions {
    * inline read-modify-write cannot dedupe, so a store with a key source and no
    * coordinator refuses to append.
    */
-  appendKey?: (identity: string) => string | Promise<string>;
+  appendKey?: (identity: string, use: 'lookup' | 'append') => string | Promise<string>;
   /** The `<job>:<step>:` prefix of every key of this step. Needed by appliedHashes. */
   appendKeyPrefix?: string;
 
@@ -152,7 +152,8 @@ export class ManifestStore {
 
     const key = this.options.appendKey
       ? await this.options.appendKey(
-          manifestEntryIdentity(entry.collectionMethod?.tool, entry.source, entry.platformMetadata?.imageType as string | undefined)
+          manifestEntryIdentity(entry.collectionMethod?.tool, entry.source, entry.platformMetadata?.imageType as string | undefined),
+          'append'
         )
       : undefined;
     await this.writeLine(line, key, entry.hash);
@@ -183,7 +184,7 @@ export class ManifestStore {
   async priorHash(identity: string): Promise<string | null> {
     const { appendKey, coordinator, guardAppend } = this.options;
     if (!appendKey || !coordinator || !this.investigationId) return null;
-    const key = await appendKey(identity);
+    const key = await appendKey(identity, 'lookup');
     const ask = (generation?: string) => lookupManifestKey(
       coordinator,
       { investigationId: this.investigationId as string, generation: generation ?? LEGACY_GENERATION, key },
