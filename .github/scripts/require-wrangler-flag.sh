@@ -63,7 +63,9 @@
 # too, which also covers a multi-line inline table; because
 # the string body could hide a fake header or KEY line from this reader), and an
 # array-of-tables header [[env.<env>.vars]] (wrangler binds that as an array
-# entry, never as the vars table, so it can never be the target).
+# entry, never as the vars table, so it can never be the target), a header line
+# with a backslash or without a closing bracket, and a parent array-of-tables
+# ([[env]] or [[env.<env>]]).
 
 set -euo pipefail
 
@@ -92,7 +94,7 @@ if [ ! -f "$toml_path" ]; then
   exit 1
 fi
 
-verdict=$(awk -v target="$scope" -v want="$key" -v mode="$mode" '
+verdict=$(awk -v target="$scope" -v envname="$env_name" -v want="$key" -v mode="$mode" '
   function trim(s) { sub(/^[ \t\r]+/, "", s); sub(/[ \t\r]+$/, "", s); return s }
 
   # Drop a trailing comment, but only a "#" that is OUTSIDE a quoted string.
@@ -138,12 +140,25 @@ verdict=$(awk -v target="$scope" -v want="$key" -v mode="$mode" '
 
     # Table header: [name] or [[name]]. Tracks scope for the lines that follow.
     if (substr(line, 1, 1) == "[") {
-      # An array-of-tables header is NEVER the target: wrangler binds
-      # [[env.production.vars]] as an array entry (env.0), not as the vars table.
-      if (substr(line, 1, 2) == "[[" && substr(line, length(line) - 1) == "]]")
+      # A backslash on a header line can spell a name this reader cannot resolve.
+      if (index($0, "\\") > 0) unsupported = 1
+      if (substr(line, 1, 2) == "[[" && substr(line, length(line) - 1) == "]]") {
+        # An array-of-tables header is NEVER the target: wrangler binds
+        # [[env.production.vars]] as an array entry (env.0), not as the vars table.
         table = "[[array-of-tables]]"
-      else if (substr(line, length(line)) == "]")
+        # A PARENT array-of-tables ([[env]] or [[env.<env>]]) turns the later
+        # [env.<env>.vars] into a child of an array element, never the real table.
+        name = substr(line, 3, length(line) - 4)
+        gsub(/[ \t"'\'']/, "", name)
+        if (name == "env" || name == "env." envname) unsupported = 1
+      } else if (substr(line, length(line)) == "]") {
         table = trim(substr(line, 2, length(line) - 2))
+      } else {
+        # Header cut short (comment stripping ate the closing bracket): the old
+        # table must never stay in force.
+        table = "[[unparsed-header]]"
+        unsupported = 1
+      }
       next
     }
 
@@ -201,7 +216,7 @@ if [ "$mode" = exact ]; then
       exit 1
       ;;
     UNSUPPORTED)
-      echo "::error::${secret_name} contains a multi-line string (triple quote); the gate refuses the whole file. Rewrite it with single-line strings."
+      echo "::error::${secret_name} uses TOML this gate cannot read safely (a triple-quoted multi-line string, a line with a brace inside [${scope}], a malformed or backslash-escaped table header, or a parent array-of-tables such as [[env]] or [[env.${env_name}]]); the gate refuses the whole file. Rewrite it with plain single-line strings and ordinary headers."
       exit 1
       ;;
     *)
@@ -229,7 +244,7 @@ case "$verdict" in
     exit 1
     ;;
   UNSUPPORTED)
-    echo "::error::${secret_name} contains a multi-line string (triple quote); the gate refuses the whole file. Rewrite it with single-line strings."
+    echo "::error::${secret_name} uses TOML this gate cannot read safely (a triple-quoted multi-line string, a line with a brace inside [${scope}], a malformed or backslash-escaped table header, or a parent array-of-tables such as [[env]] or [[env.${env_name}]]); the gate refuses the whole file. Rewrite it with plain single-line strings and ordinary headers."
     exit 1
     ;;
   *)

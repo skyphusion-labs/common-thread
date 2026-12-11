@@ -398,3 +398,44 @@ describe('hidden triple quotes and multi-line inline tables fail closed in BOTH 
     expect(runExact(path).status).toBe(PASS);
   });
 });
+
+describe('cut-short headers and parent array-of-tables fail closed in BOTH modes (#475 review C)', () => {
+  const SHAPES: Array<[string, string]> = [
+    [
+      'an escaped-quote hash header after the target table (MUST 5)',
+      '[env.production.vars]\nHOSTED_MAINTENANCE = "1"\n[env.staging."a\\"#b"]\nKEY = "VAL"\n',
+    ],
+    ['an escaped-quote hash plain header [x."\\"#"]', '[env.production.vars]\nOTHER = "1"\n[x."\\"#"]\nKEY = "VAL"\n'],
+    ['an escaped-quote hash array header [[x."\\"#"]]', '[env.production.vars]\nOTHER = "1"\n[[x."\\"#"]]\nKEY = "VAL"\n'],
+    ['a header with trailing junk and no closing bracket', '[env.production.vars]\nOTHER = "1"\n[x] junk\nKEY = "VAL"\n'],
+    ['a header whose bracket is eaten by a comment, no backslash', '[env.production.vars]\nOTHER = "1"\n[x # y]\nKEY = "VAL"\n'],
+    ['a backslash in a closed header', '[env.production.vars]\nKEY = "VAL"\n[x."a\\u0041"]\nB = "1"\n'],
+    ['a parent array-of-tables (MUST 6)', '[[env.production]]\n[env.production.vars]\nKEY = "VAL"\n'],
+    ['a spaced parent array-of-tables', '[[ env . production ]]\n[env.production.vars]\nKEY = "VAL"\n'],
+    ['a quoted parent array-of-tables', '[["env"."production"]]\n[env.production.vars]\nKEY = "VAL"\n'],
+    ['a single-quoted parent array-of-tables', "[['env'.'production']]\n[env.production.vars]\nKEY = \"VAL\"\n"],
+    ['the grandparent array-of-tables [[env]]', '[[env]]\n[env.production.vars]\nKEY = "VAL"\n'],
+  ];
+  const runs: Array<[string, (b: string) => number]> = [
+    ['exact', (b) => runExact(writeRaw(`cc-e-${Math.random()}`, b.replace(/KEY/g, 'ENVIRONMENT').replace(/VAL/g, 'production'))).status ?? 1],
+    ['truthy', (b) => runGate(writeRaw(`cc-t-${Math.random()}`, b.replace(/KEY/g, 'HOSTED_MAINTENANCE').replace(/VAL/g, '1')))],
+  ];
+  for (const [mode, run] of runs) {
+    it.each(SHAPES)(`${mode} mode fails with %s`, (_l, body) => {
+      expect(run(body)).not.toBe(PASS);
+    });
+  }
+
+  it('names every unsupported rule in the error', () => {
+    const r = runExact(writeRaw('cc-msg', '[[env]]\n[env.production.vars]\nENVIRONMENT = "production"\n'));
+    const out = `${r.stdout}${r.stderr}`;
+    for (const word of ['triple-quoted', 'brace', 'header', 'array-of-tables']) expect(out).toContain(word);
+  });
+
+  it('child array-of-tables and a header with a trailing comment still pass', () => {
+    const body =
+      '[env.production.vars] # the vars\nENVIRONMENT = "production"\n[[env.production.routes]]\npattern = "x"\n[[env.production.hyperdrive]]\nbinding = "H"\n[[ env.staging.routes ]]\npattern = "y"\n';
+    expect(runExact(writeRaw('cc-ok', body)).status).toBe(PASS);
+    expect(runGate(writeRaw('cc-ok-t', body.replace('ENVIRONMENT = "production"', 'HOSTED_MAINTENANCE = "1"')))).toBe(PASS);
+  });
+});
