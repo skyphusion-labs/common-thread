@@ -14,16 +14,13 @@
 import { beginExtractorRun } from './run-record';
 import { openArchiveStore } from '../archive/store';
 import { ManifestStore } from '../archive/manifest';
-import type { DatabaseClient } from '../db';
+import { withDatabaseConnection, type DatabaseClient } from '../db';
 import { packFeatureCell } from '../crypto/feature-cells';
 import { inferPlatform } from './platform';
 import type { AccountFeatureExtractor, ExtractedFeature } from './types';
 import { deriveStoredConfidence } from './confidence';
-import {
-  prepareAccountFeatureWrite,
-  withFeatureWriteTransaction,
-  type FeatureWritePolicyOptions,
-} from './feature-write-policy';
+import type { FeatureWritePolicyOptions } from './feature-write-policy';
+import { writeAccountFeatureBatch, type FeatureBatchRow } from './feature-batch';
 import { selectManifestEntriesForExtraction } from '../ingest/recollection';
 
 export interface RunnerEnv {
@@ -84,7 +81,16 @@ export interface ExtractorRunResult {
  * are not rolled back), consistent with the methodology's preference for
  * append-only behavior.
  */
-export async function runAccountExtractors(
+export function runAccountExtractors(
+  env: RunnerEnv,
+  options: RunAccountExtractorsOptions
+): Promise<ExtractorRunResult[]> {
+  // One connection for the whole call (#378). Each batch still commits in its
+  // own transaction, and no transaction stays open between batches.
+  return withDatabaseConnection(env.DB, (db) => runAccountExtractorsOnConnection({ ...env, DB: db }, options));
+}
+
+async function runAccountExtractorsOnConnection(
   env: RunnerEnv,
   options: RunAccountExtractorsOptions
 ): Promise<ExtractorRunResult[]> {
@@ -168,23 +174,22 @@ export async function runAccountExtractors(
         const platform = inferPlatform(entry);
         if (platform === 'unknown') unknownPlatformCount++;
 
-        for (const feature of features) {
-          await writeAccountFeature(env.DB, {
-            investigationId: options.investigationId,
-            ingestJobId: options.ingestJobId,
-            account: entry.account,
-            platform,
-            feature,
-            extractorName: extractor.name,
-            extractorVersion: extractor.version,
-            extractorRunId,
-            artifactHash: entry.hash,
-            manifestEntryHash: entry.hash,
-            replacePriorVersions: options.replacePriorVersions,
-            encKey: options.encKey ?? null,
-          });
-          outputCount++;
-        }
+        // One batch per artifact: its features share an account, a platform and
+        // a provenance row. The batch takes the seal check once (§3.1; #378).
+        outputCount += await writeAccountFeatures(env.DB, {
+          investigationId: options.investigationId,
+          ingestJobId: options.ingestJobId,
+          account: entry.account,
+          platform,
+          features,
+          extractorName: extractor.name,
+          extractorVersion: extractor.version,
+          extractorRunId,
+          artifactHash: entry.hash,
+          manifestEntryHash: entry.hash,
+          replacePriorVersions: options.replacePriorVersions,
+          encKey: options.encKey ?? null,
+        });
       }
 
       const completedAt = new Date().toISOString();
@@ -240,14 +245,14 @@ export async function runAccountExtractors(
   return results;
 }
 
-async function writeAccountFeature(
+async function writeAccountFeatures(
   db: DatabaseClient,
   params: {
     investigationId: string;
     ingestJobId?: string;
     account: string;
     platform: string;
-    feature: ExtractedFeature;
+    features: ExtractedFeature[];
     extractorName: string;
     extractorVersion: string;
     extractorRunId: number;
@@ -255,68 +260,23 @@ async function writeAccountFeature(
     manifestEntryHash?: string;
     encKey?: CryptoKey | null;
   } & FeatureWritePolicyOptions
-): Promise<void> {
-  const packed = await packFeatureCell(params.feature.value, {
-    key: params.encKey ?? null,
-    investigationId: params.investigationId,
-    column: 'account_features.value',
-  });
-  const extractedAt = new Date().toISOString();
-  const confidenceFlag =
-    params.feature.confidence ??
-    deriveStoredConfidence(params.feature.category, params.feature.name, params.feature.value);
-
-  await withFeatureWriteTransaction(db, params.investigationId, params.ingestJobId, async (transaction) => {
-    await prepareAccountFeatureWrite(
-      transaction,
-      {
+): Promise<number> {
+  const rows: FeatureBatchRow[] = [];
+  for (const feature of params.features) {
+    rows.push({
+      identity: [params.platform, params.account, feature.category, feature.name],
+      packed: await packFeatureCell(feature.value, {
+        key: params.encKey ?? null,
         investigationId: params.investigationId,
-        platform: params.platform,
-        accountIdentifier: params.account,
-        featureCategory: params.feature.category,
-        featureName: params.feature.name,
-        extractorName: params.extractorName,
-        extractorVersion: params.extractorVersion,
-      },
-      { replacePriorVersions: params.replacePriorVersions }
-    );
-
-    const result = await transaction
-      .prepare(
-        `INSERT INTO account_features (
-           investigation_id, platform, account_identifier,
-           feature_category, feature_name,
-           feature_value_text, feature_value_numeric, feature_value_json,
-           extracted_at, extractor_name, extractor_version, extractor_run_id,
-           confidence_flag
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-      )
-      .bind(
-        params.investigationId,
-        params.platform,
-        params.account,
-        params.feature.category,
-        params.feature.name,
-        packed.feature_value_text,
-        packed.feature_value_numeric,
-        packed.feature_value_json,
-        extractedAt,
-        params.extractorName,
-        params.extractorVersion,
-        params.extractorRunId,
-        confidenceFlag
-      )
-      .run();
-
-    const featureId = result.meta.last_row_id as number;
-
-    await transaction
-      .prepare(
-        `INSERT INTO account_feature_provenance (
-           account_feature_id, artifact_hash, manifest_entry_hash
-         ) VALUES (?, ?, ?)`
-      )
-      .bind(featureId, params.artifactHash, params.manifestEntryHash ?? null)
-      .run();
-  });
+        column: 'account_features.value',
+      }),
+      confidenceFlag:
+        feature.confidence ?? deriveStoredConfidence(feature.category, feature.name, feature.value),
+      provenance: [{
+        artifact_hash: params.artifactHash,
+        manifest_entry_hash: params.manifestEntryHash ?? null,
+      }],
+    });
+  }
+  return writeAccountFeatureBatch(db, params, rows);
 }

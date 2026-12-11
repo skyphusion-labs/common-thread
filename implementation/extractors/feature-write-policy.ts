@@ -70,17 +70,22 @@ export interface EventFeatureIdentity {
 type FeatureWriter = Pick<DatabaseClient, 'prepare'>;
 type FeatureTable = 'account_features' | 'pair_features' | 'event_features';
 
-/** Supersede by primary key under the investigation lock. */
-async function supersedeFeatureRows(
+/**
+ * Supersede by primary key under the investigation lock. The statement also
+ * names the investigation, so an id from another investigation changes no row
+ * (paper §3.1, §8.1; #378). Rows are superseded, never deleted.
+ */
+export async function supersedeFeatureRows(
   db: FeatureWriter,
   table: FeatureTable,
+  investigationId: string,
   ids: number[]
 ): Promise<void> {
   if (ids.length === 0) return;
   const placeholders = ids.map(() => '?').join(', ');
   await db.prepare(
-    `UPDATE ${table} SET superseded_at = ? WHERE id IN (${placeholders})`
-  ).bind(new Date().toISOString(), ...ids).run();
+    `UPDATE ${table} SET superseded_at = ? WHERE investigation_id = ? AND id IN (${placeholders})`
+  ).bind(new Date().toISOString(), investigationId, ...ids).run();
 }
 
 /** Supersedes same-version rows under §6.1.2, or all versions on explicit replacement. */
@@ -109,7 +114,7 @@ export async function prepareAccountFeatureWrite(
     options.replacePriorVersions === true,
     identity.extractorVersion
   ).all<{ id: number }>();
-  await supersedeFeatureRows(db, 'account_features', (rows.results ?? []).map(({ id }) => id));
+  await supersedeFeatureRows(db, 'account_features', identity.investigationId, (rows.results ?? []).map(({ id }) => id));
 }
 
 export async function preparePairFeatureWrite(
@@ -138,7 +143,7 @@ export async function preparePairFeatureWrite(
     options.replacePriorVersions === true,
     identity.extractorVersion
   ).all<{ id: number }>();
-  await supersedeFeatureRows(db, 'pair_features', (rows.results ?? []).map(({ id }) => id));
+  await supersedeFeatureRows(db, 'pair_features', identity.investigationId, (rows.results ?? []).map(({ id }) => id));
 }
 
 export async function prepareEventFeatureWrite(
@@ -166,7 +171,7 @@ export async function prepareEventFeatureWrite(
     options.replacePriorVersions === true,
     identity.extractorVersion
   ).all<{ id: number }>();
-  await supersedeFeatureRows(db, 'event_features', (rows.results ?? []).map(({ id }) => id));
+  await supersedeFeatureRows(db, 'event_features', identity.investigationId, (rows.results ?? []).map(({ id }) => id));
 }
 
 /**

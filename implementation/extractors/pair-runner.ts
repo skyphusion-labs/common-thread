@@ -39,16 +39,14 @@ import type { FeatureValue } from '../schema/db-types';
 import { deriveStoredConfidence } from './confidence';
 import {
   collectPairProvenance,
-  insertPairProvenance,
   loadFeatureProvenance,
-  type ArtifactProvenance,
   type FeatureProvenanceIndex,
 } from './pair-provenance';
 import {
-  preparePairFeatureWrite,
-  withFeatureWriteTransaction,
-  type FeatureWritePolicyOptions,
-} from './feature-write-policy';
+  FEATURE_BATCH_ROWS,
+  writePairFeatureBatch,
+  type FeatureBatchRow,
+} from './feature-batch';
 
 export interface PairRunnerEnv {
   DB: DatabaseClient;
@@ -105,7 +103,16 @@ function uniqueFeatureNames(names: ReadonlyArray<string>): string[] {
   return [...new Set(names)];
 }
 
-export async function runPairExtractors(
+export function runPairExtractors(
+  env: PairRunnerEnv,
+  options: RunPairExtractorsOptions
+): Promise<PairExtractorRunResult[]> {
+  // One connection for the whole call (#378). Each batch still commits in its
+  // own transaction, and no transaction stays open between batches.
+  return withDatabaseConnection(env.DB, (db) => runPairExtractorsOnConnection({ ...env, DB: db }, options));
+}
+
+async function runPairExtractorsOnConnection(
   env: PairRunnerEnv,
   options: RunPairExtractorsOptions
 ): Promise<PairExtractorRunResult[]> {
@@ -267,6 +274,22 @@ export async function runPairExtractors(
       }));
       let provenance: FeatureProvenanceIndex | undefined;
 
+      // Buffer rows and write them in bounded batches (#378). Each batch takes
+      // the seal check once, in its own transaction (§3.1).
+      const pending: FeatureBatchRow[] = [];
+      const flushPending = async (): Promise<number> => {
+        if (pending.length === 0) return 0;
+        const rows = pending.splice(0, pending.length);
+        return writePairFeatureBatch(env.DB, {
+          investigationId: options.investigationId,
+          ingestJobId: options.ingestJobId,
+          extractorName: extractor.name,
+          extractorVersion: extractor.version,
+          extractorRunId,
+          replacePriorVersions: options.replacePriorVersions,
+        }, rows);
+      };
+
       // Iterate canonical pairs (account + platform travel together).
       for (let i = 0; i < ready.length - 1; i++) {
         for (let j = i + 1; j < ready.length; j++) {
@@ -296,29 +319,28 @@ export async function runPairExtractors(
             ...contributingIds.get(candidateKey(canonRight))!,
           ]);
 
-          await withDatabaseConnection(env.DB, async (pairDb) => {
-            for (const feature of pairFeatures) {
-              await writePairFeature(pairDb, {
+          for (const feature of pairFeatures) {
+            pending.push({
+              identity: [platformA, platformB, a, b, feature.category, feature.name],
+              packed: await packFeatureCell(feature.value, {
+                key: options.encKey ?? null,
                 investigationId: options.investigationId,
-                ingestJobId: options.ingestJobId,
-                platformA,
-                platformB,
-                accountA: a,
-                accountB: b,
-                feature,
-                extractorName: extractor.name,
-                extractorVersion: extractor.version,
-                extractorRunId,
-                artifactHashes,
-                replacePriorVersions: options.replacePriorVersions,
-                encKey: options.encKey ?? null,
-              });
-              outputCount++;
-            }
-          });
+                column: 'pair_features.value',
+              }),
+              confidenceFlag:
+                feature.confidence ??
+                deriveStoredConfidence(feature.category, feature.name, feature.value),
+              provenance: artifactHashes,
+            });
+          }
+          if (pending.length >= FEATURE_BATCH_ROWS) {
+            outputCount += await flushPending();
+          }
           pairCount++;
         }
       }
+
+      outputCount += await flushPending();
 
       const completedAt = new Date().toISOString();
       await markRunCompleted(env.DB, extractorRunId, pairCount, outputCount, completedAt);
@@ -485,85 +507,6 @@ async function loadAccountFeatures(
     deduped.push(row);
   }
   return deduped;
-}
-
-async function writePairFeature(
-  db: DatabaseClient,
-  params: {
-    investigationId: string;
-    ingestJobId?: string;
-    platformA: string;
-    platformB: string;
-    accountA: string;
-    accountB: string;
-    feature: ExtractedFeature;
-    extractorName: string;
-    extractorVersion: string;
-    extractorRunId: number;
-    artifactHashes: ArtifactProvenance[];
-    encKey?: CryptoKey | null;
-  } & FeatureWritePolicyOptions
-): Promise<void> {
-  const packed = await packFeatureCell(params.feature.value, {
-    key: params.encKey ?? null,
-    investigationId: params.investigationId,
-    column: 'pair_features.value',
-  });
-  const extractedAt = new Date().toISOString();
-  const confidenceFlag =
-    params.feature.confidence ??
-    deriveStoredConfidence(params.feature.category, params.feature.name, params.feature.value);
-
-  await withFeatureWriteTransaction(db, params.investigationId, params.ingestJobId, async (transaction) => {
-    await preparePairFeatureWrite(
-      transaction,
-      {
-        investigationId: params.investigationId,
-        platformA: params.platformA,
-        platformB: params.platformB,
-        accountA: params.accountA,
-        accountB: params.accountB,
-        featureCategory: params.feature.category,
-        featureName: params.feature.name,
-        extractorName: params.extractorName,
-        extractorVersion: params.extractorVersion,
-      },
-      { replacePriorVersions: params.replacePriorVersions }
-    );
-
-    const result = await transaction
-      .prepare(
-        `INSERT INTO pair_features (
-           investigation_id, platform_a, platform_b, account_a, account_b,
-           feature_category, feature_name,
-           feature_value_text, feature_value_numeric, feature_value_json,
-           extracted_at, extractor_name, extractor_version, extractor_run_id,
-           confidence_flag
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-      )
-      .bind(
-        params.investigationId,
-        params.platformA,
-        params.platformB,
-        params.accountA,
-        params.accountB,
-        params.feature.category,
-        params.feature.name,
-        packed.feature_value_text,
-        packed.feature_value_numeric,
-        packed.feature_value_json,
-        extractedAt,
-        params.extractorName,
-        params.extractorVersion,
-        params.extractorRunId,
-        confidenceFlag
-      )
-      .run();
-
-    const pairFeatureId = result.meta.last_row_id as number;
-
-    await insertPairProvenance(transaction, pairFeatureId, params.artifactHashes);
-  });
 }
 
 async function loadSeedControlFlags(

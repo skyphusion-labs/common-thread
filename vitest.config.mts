@@ -66,6 +66,8 @@ const nodeSuites = [
   'tests/extractors/twitter-scrapes.test.ts',
   'tests/extractors/engagement.test.ts',
   'tests/extractors/runner.test.ts',
+  // Batched feature and provenance writes (#378).
+  'tests/extractors/feature-batch.test.ts',
   'tests/extractors/pair-provenance.test.ts',
   'tests/extractors/platform-selection.test.ts',
   // §6.1.2 extractor version overwrite guard (#152)

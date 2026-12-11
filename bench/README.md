@@ -141,3 +141,26 @@ median of three runs on the same synthetic corpus.
 Statement and transaction counts were equal in both arms. This local run
 measures direct MySQL connections. A separate Hyperdrive run is needed to
 measure network and pooling effects.
+
+### Batched feature writes (#378)
+
+Compared with main at `83a2c2e` on local MySQL 8.4.9 (a tarball build, not
+Docker), Node 26, no Hyperdrive. `BENCH_ACCOUNTS=4,16` selects the sizes. Each
+row reports the median of three runs on the same synthetic corpus.
+
+| Checkout | Accounts | Ingest ms | Connections | Statements | INSERTs | Transactions |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| main at 83a2c2e | 4 | 928 | 743 | 5,678 | 1,542 | 817 |
+| batched writes | 4 | 259 | 38 | 860 | 152 | 122 |
+| main at 83a2c2e | 16 | 10,466 | 3,966 | 59,643 | 16,914 | 8,545 |
+| batched writes | 16 | 2,000 | 86 | 3,513 | 776 | 476 |
+
+The row counts match in both arms: 448 active account features, 294 active
+pair features (4 accounts), and 1,792 and 6,630 at 16 accounts, with the same
+provenance row counts. Each batch is one transaction of at most 50 rows. It
+takes the investigation lock and the running-job check first, as each single
+write did. The event, engagement pair and response latency writers still write
+one feature per transaction. This run measures direct MySQL connections on one
+machine. A separate Hyperdrive run is needed to measure network and pooling
+effects.
+
