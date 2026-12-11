@@ -316,8 +316,26 @@ fails the deploy before either production Worker is deployed.
 
 Create the GitHub Actions environments `production-maintenance` and
 `production-active`. Allow only tags that match `v*` in both environments.
-Require reviewers for `production-active`. Prevent self-review and
-administrator bypass.
+Require reviewers in both environments, so each production deploy needs an
+approval, also a maintenance deploy. Prevent administrator bypass. Prevent
+self-review in `production-active`. The project allows self-review in
+`production-maintenance`, because the owner can push the release tag and must
+then be able to approve it. Limit: when the owner pushes the tag, the owner
+alone approves a maintenance deploy.
+
+Scope the production `CLOUDFLARE_API_TOKEN` to these permissions only:
+
+| Permission | Resource |
+|---|---|
+| Workers Scripts Edit, per script (Individual Workers Editor) | the two production Worker scripts only |
+| Hyperdrive Read, Account Settings Read | the account |
+| Workers Routes Edit | the zone of the production hosts |
+
+Cloudflare can limit a token to named Worker scripts. So a separate token for
+each deploy target contains the script edit right; it is not only an audit
+trail. Do not give the token account-wide Workers edit, token, member, DNS or
+Access permissions. Limit: Workers Routes Edit covers the whole zone. A
+narrower grant is tracked as a follow-up.
 
 Set these secrets in both production environments:
 
@@ -433,8 +451,9 @@ common-thread-ops.skyphusion.org   OPS web (env.operator), behind CF Access (own
   Require reviewers and prevent self-review and administrator bypass.
   Set `CLOUDFLARE_OPERATOR_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`,
   `COMMON_THREAD_OPS_BACKEND_WRANGLER`, and
-  `COMMON_THREAD_OPS_WEB_WRANGLER` in that environment. Give the token
-  Editor access to the two operator Workers. Remove any repository copies
+  `COMMON_THREAD_OPS_WEB_WRANGLER` in that environment. Scope the token
+  the same way as the production token, to the two operator Worker scripts
+  only. Do not reuse the production token. Remove any repository copies
   of the operator configuration secrets. The backend deploys before the web.
 - Cloudflare Access gates the operator host.
   The procedure for Access and operator secrets is not in this public repository.

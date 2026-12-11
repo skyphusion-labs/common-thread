@@ -94,7 +94,8 @@ try {
   // outgoing fetch as a benchmark error.
   globalThis.fetch = async () => { throw new Error('Outbound fetch is disabled in the local benchmark.'); };
 
-  for (const accounts of [1, 4, 8]) {
+  const accountCounts = (process.env.BENCH_ACCOUNTS ?? '1,4,8').split(',').map(Number);
+  for (const accounts of accountCounts) {
     for (let iteration = 1; iteration <= 3; iteration++) {
       const id = `bench-${crypto.randomUUID()}`;
       const env = {
