@@ -11,6 +11,14 @@
 #   VPC_INGEST, VPC_PDF, INGEST_WORKER_URL, PDF_WORKER_URL
 #   Secrets: INGEST_SECRET, PDF_SECRET
 #
+# Server-key attribution runs as a Cloudflare Workflow (#379):
+#   Binding: ATTRIBUTION_WORKFLOW ([[workflows]] below), class AttributionWorkflow.
+#   REQUIRED with that binding: the recovery Cron Trigger ([triggers] crons below)
+#   and the WORKFLOW_HANDOFF_SECRET secret (encrypted investigations). A job whose
+#   instance is terminated or lost runs no hook; only the cron fails the job and
+#   deletes the key salt. Without the cron the job stays `running` and the sealed
+#   key blob in the instance keeps opening. Do not remove the cron.
+#
 # Attribution (server-side keys OR user BYOK from web UI):
 #   Secrets: AI_GATEWAY_URL, ANTHROPIC_API_KEY (optional if all users BYOK)
 #   Vars: AI_GATEWAY_ALLOWED_HOSTS (optional; default
@@ -79,6 +87,24 @@ class_name = "ManifestCoordinator"
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["ManifestCoordinator"]
+
+# =============================================================================
+# Attribution Workflow (#379) and its REQUIRED recovery cron
+# =============================================================================
+# Server-key attribution runs as an instance of AttributionWorkflow. BYOK
+# attribution never creates one. Apply migrations 0022 and 0023 BEFORE deploying
+# a Worker with this binding.
+[[workflows]]
+binding = "ATTRIBUTION_WORKFLOW"
+name = "common-thread-attribution"
+class_name = "AttributionWorkflow"
+
+# REQUIRED, not optional. Recovery fails jobs that stopped reporting progress
+# and deletes the key salt of every ended job (workflow_key_handoffs). A
+# terminated Workflow instance runs no code, so this cron is the only thing
+# that ends its job. Needs migration 0017.
+[triggers]
+crons = ["*/5 * * * *"]
 
 [limits]
 cpu_ms = 300000
@@ -152,6 +178,15 @@ class_name = "ManifestCoordinator"
 tag = "v1"
 new_sqlite_classes = ["ManifestCoordinator"]
 
+[[env.dev.workflows]]
+binding = "ATTRIBUTION_WORKFLOW"
+name = "common-thread-attribution-dev"
+class_name = "AttributionWorkflow"
+
+# REQUIRED with the Workflow binding (see the top-level note).
+[env.dev.triggers]
+crons = ["*/5 * * * *"]
+
 # [[env.dev.vpc_services]]
 # binding = "VPC_INGEST"
 # service_id = "YOUR_VPC_INGEST_SERVICE_ID"
@@ -180,10 +215,6 @@ workers_dev = false
 [[env.production.routes]]
 pattern = "common-thread-backend.skyphusion.org"
 custom_domain = true
-
-# Enable stalled job recovery after migration 0017 and the executor update.
-# [env.production.triggers]
-# crons = ["*/5 * * * *"]
 
 [env.production.vars]
 ENVIRONMENT = "production"
@@ -216,6 +247,15 @@ class_name = "ManifestCoordinator"
 tag = "v1"
 new_sqlite_classes = ["ManifestCoordinator"]
 
+[[env.production.workflows]]
+binding = "ATTRIBUTION_WORKFLOW"
+name = "common-thread-attribution-prod"
+class_name = "AttributionWorkflow"
+
+# REQUIRED with the Workflow binding (see the top-level note).
+[env.production.triggers]
+crons = ["*/5 * * * *"]
+
 # [[env.production.vpc_services]]
 # binding = "VPC_INGEST"
 # service_id = "YOUR_VPC_INGEST_SERVICE_ID"
@@ -245,8 +285,8 @@ enabled = true
 # INGEST_SECRET       — VPC ingest container auth (required with VPC_INGEST)
 # PDF_SECRET          — VPC PDF container auth (?format=pdf)
 # WORKFLOW_HANDOFF_SECRET -- wraps the investigation key in Workflow params (#379).
-#                        Its own secret; never reuse INGEST_SECRET/ATTRIBUTION_SECRET.
-#                        Needs migration 0022 first. Not a binding: no wrangler.toml entry.
+#                        Its own secret (at least 32 characters); never reuse INGEST_SECRET.
+#                        Needs migrations 0022 and 0023 first. Not a binding: no wrangler.toml entry.
 
 # =============================================================================
 # Operator (env.operator) -- account owner PRIVATE keyless attribution instance
@@ -309,10 +349,19 @@ class_name = "ManifestCoordinator"
 tag = "v1"
 new_sqlite_classes = ["ManifestCoordinator"]
 
+[[env.operator.workflows]]
+binding = "ATTRIBUTION_WORKFLOW"
+name = "common-thread-attribution-ops"
+class_name = "AttributionWorkflow"
+
+# REQUIRED with the Workflow binding (see the top-level note).
+[env.operator.triggers]
+crons = ["*/5 * * * *"]
+
 # Ingest + PDF containers: REUSE the SHARED prod VPC services (same service_ids
 # as [env.production]; the containers are shared across dev/prod). Required for
-# real ingest. The attribution executor (VPC_ATTRIBUTION) is deliberately NOT
-# bound here, so attribution runs INLINE on the operator keyless CF_AIG_TOKEN.
+# real ingest. Attribution on the operator keyless CF_AIG_TOKEN runs as an
+# AttributionWorkflow instance (bound above); BYOK requests still run inline.
 [[env.operator.vpc_services]]
 binding = "VPC_INGEST"
 service_id = "YOUR_VPC_INGEST_SERVICE_ID"

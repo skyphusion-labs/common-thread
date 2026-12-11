@@ -15,7 +15,7 @@ function isoUtcSql(timestamp: string): string {
 
 // Match the stored ISO timestamp format so existing heartbeats sort correctly.
 export const JOB_UTC_TIMESTAMP_SQL = isoUtcSql('UTC_TIMESTAMP(3)');
-const RUNNING_CUTOFF_SQL = isoUtcSql('UTC_TIMESTAMP(3) - INTERVAL 15 MINUTE');
+export const RUNNING_CUTOFF_SQL = isoUtcSql('UTC_TIMESTAMP(3) - INTERVAL 15 MINUTE');
 
 /** Update a live claim. Terminal rows cannot be brought back by a late heartbeat. */
 export async function recordJobHeartbeat(

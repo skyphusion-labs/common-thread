@@ -1,14 +1,12 @@
 /**
- * Payload POSTed to the self-hosted attribution executor via Workers VPC HTTP.
+ * Run parameters of an async attribution job.
  *
- * Mirrors implementation/ingest/handoff.ts. AI credentials are NEVER included:
- * the async path runs with the executor's own server-side AI_GATEWAY_URL /
- * ANTHROPIC_API_KEY / CF_AIG_TOKEN, so no user-supplied (BYOK) AI key is ever
- * handed to the container (Conrad, 2026-07-11).
- *
- * Investigation encryption key material MAY be included for encrypted
- * investigations (#246) so the container can write encrypted conclusions /
- * metadata. That material is transient VPC-only and is never AI credentials.
+ * AI credentials are NEVER part of a job: the Workflow runs with the Worker's
+ * own server-side AI_GATEWAY_URL / ANTHROPIC_API_KEY / CF_AIG_TOKEN, so no
+ * user-supplied (BYOK) AI key reaches a job row or a Workflow instance
+ * (Conrad, 2026-07-11). These options are stored in attribution_jobs.options_json
+ * and read by the Workflow steps; the Workflow params hold only ids and the
+ * sealed key blob (see workflow-steps.ts).
  */
 
 /** Non-secret run parameters, a subset of reasoner RunAttributionOptions. */
@@ -21,17 +19,4 @@ export interface AttributionJobOptions {
   maxRetries?: number;
   /** Fixed signal-order randomization seed for deterministic replays. */
   randomizationSeed?: string;
-}
-
-export interface AttributionJobHandoff {
-  jobId: string;
-  investigationId: string;
-  options: AttributionJobOptions;
-  /**
-   * Envelope-sealed investigation encryption key for encrypted invs (#246).
-   * Format: `inv-enc-handoff:v1:<base64url>` (AES-GCM under a key derived from
-   * ATTRIBUTION_SECRET + investigationId). Never written to attribution_jobs.
-   * Omit for legacy plaintext investigations.
-   */
-  encryptionKeyMaterial?: string;
 }

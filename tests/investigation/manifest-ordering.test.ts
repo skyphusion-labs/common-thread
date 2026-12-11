@@ -451,7 +451,7 @@ describe('MUST 9: writes that had no seal check now refuse a sealed investigatio
     const id = uid('m9-enqueue');
     await createInvestigation(testDb(), { id, status: 'sealed' });
     await expect(enqueueAttributionJob(
-      { DB: env.DB } as never, id, {}
+      { DB: env.DB, ATTRIBUTION_WORKFLOW: { create: async () => { throw new Error('must not create an instance'); } } } as never, id, {}
     )).rejects.toMatchObject({ code: 'read_only' });
     const rows = await testDb().prepare('SELECT COUNT(*) AS c FROM attribution_jobs WHERE investigation_id = ?')
       .bind(id).first<{ c: number }>();

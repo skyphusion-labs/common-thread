@@ -27,6 +27,7 @@
  */
 
 import { existsSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vitest/config';
 import { cloudflareTest } from '@cloudflare/vitest-plugin';
 
@@ -121,9 +122,14 @@ const nodeSuites = [
   'tests/workers/job-recovery.test.ts',
   'tests/workflows/mysql-batch.test.ts',
   'tests/workflows/handoff-expiry.test.ts',
+  // Attribution Workflow steps against real MySQL with a replaying fake step (#379, exit criterion 3).
+  'tests/workflows/attribution-steps.test.ts',
+  // POST /attribute: Workflow start, BYOK stays inline, create-after-auth-and-seal (#379).
+  'tests/attribution/workflow-handler.test.ts',
+  // Workflow-ready wrangler.toml.example: cron required with the binding (#379).
+  'tests/deploy/wrangler-example-workflow.test.ts',
   // Workflow key handoff: salt in MySQL, dead after job end, seal and purge (#379).
   'tests/crypto/workflow-handoff.test.ts',
-  'tests/attribution/async-dispatch.test.ts',
   // Pure unit suites that import ingest/archive modules (avoid workers-pool mysql2 load).
   'tests/extractors/profile-banner-visual.test.ts',
   // Web worker is plain JS with node:vm; workers pool cannot load node:fs.
@@ -215,6 +221,22 @@ export default defineConfig({
       },
       // --- Node suites (real MySQL via mysql2; fake R2 + undici MockAgent) ---
       {
+        plugins: [cloudflareTest({ wrangler: { configPath: './tests/workflows/attribution/wrangler.test.toml' } })],
+        test: {
+          name: 'workflows-attribution',
+          pool: 'workers',
+          include: ['tests/workflows/attribution/*.test.ts'],
+        },
+      },
+      {
+        // The Worker entrypoint re-exports AttributionWorkflow, which imports the
+        // workerd-only modules; the node project gets inert stand-ins.
+        resolve: {
+          alias: {
+            'cloudflare:workers': fileURLToPath(new URL('./tests/helpers/cloudflare-runtime-stub.ts', import.meta.url)),
+            'cloudflare:workflows': fileURLToPath(new URL('./tests/helpers/cloudflare-runtime-stub.ts', import.meta.url)),
+          },
+        },
         test: {
           name: 'node-db',
           environment: 'node',

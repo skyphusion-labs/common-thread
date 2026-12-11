@@ -21,6 +21,9 @@ import { resolveArchiveBucket } from '../archive/dual-write';
 // Durable Object that serializes manifest appends per investigation (issue #70).
 // Must be exported from the Worker entrypoint so wrangler can bind the class.
 export { ManifestCoordinator } from '../archive/manifest-coordinator';
+// Workflow that runs server-key attribution (#379). Must be exported from the
+// Worker entrypoint so wrangler can bind the class.
+export { AttributionWorkflow } from '../attribution/workflow';
 import { ManifestSigner } from '../archive/signing';
 import { execute, query, queryOne, readCommittedRow, resolveDatabase } from '../db';
 import type { InvestigationRow } from '../schema/db-types';
@@ -37,7 +40,6 @@ import {
   CRYPTO_VERSION,
   computeKeyCheck,
   deriveInvestigationKey,
-  sealInvestigationKeyForVpcHandoff,
 } from '../crypto/investigation-key';
 import {
   assertInvestigationActiveForWrite,
@@ -88,7 +90,8 @@ import { APIFY_PLATFORMS } from '../ingest/platform-adapters';
 import { resolveAttributionCredentials, parseAllowedGatewayHosts } from '../reasoner/credentials';
 import { runAttribution } from '../reasoner/runner';
 import { listAttributionRuns, getAttributionRun } from '../attribution/query';
-import { enqueueAttributionJob } from '../attribution/enqueue';
+import { AttributionKeyRequiredError, enqueueAttributionJob } from '../attribution/enqueue';
+import type { AttributionWorkflowParams } from '../attribution/workflow-steps';
 import { shouldRunAttributionAsync } from '../attribution/dispatch';
 import {
   parseFeaturesQueryParams,
@@ -172,7 +175,7 @@ export interface Env {
   INGEST_SECRET?: string;
   /**
    * Wraps the investigation key for Workflow params (#379). A separate secret and
-   * HKDF label from INGEST_SECRET / ATTRIBUTION_SECRET (wrangler secret put
+   * HKDF label from INGEST_SECRET (wrangler secret put
    * WORKFLOW_HANDOFF_SECRET). Required for encrypted ingest and attribution
    * through Workflows; never reuse another secret here.
    */
@@ -188,12 +191,13 @@ export interface Env {
   PDF_WORKER_URL?: string;
   /** Required for `?format=pdf` packet export (wrangler secret put PDF_SECRET). */
   PDF_SECRET?: string;
-  /** Workers VPC binding to the self-hosted attribution executor (#69). */
-  VPC_ATTRIBUTION?: Fetcher;
-  /** Full URL for VPC_ATTRIBUTION.fetch(), e.g. http://common-thread-attribution:8082/trigger */
-  ATTRIBUTION_WORKER_URL?: string;
-  /** Required when delegating attribution to the VPC executor (wrangler secret put ATTRIBUTION_SECRET). */
-  ATTRIBUTION_SECRET?: string;
+  /**
+   * Workflow binding for server-key attribution (#379, `[[workflows]]`). When
+   * bound, POST /attribute with server credentials returns 202 and runs as an
+   * AttributionWorkflow instance. BYOK requests never use it. The recovery Cron
+   * Trigger is REQUIRED with this binding (see wrangler.toml.example).
+   */
+  ATTRIBUTION_WORKFLOW?: Workflow<AttributionWorkflowParams>;
   /**
    * Hard caps for host-funded resource surfaces (#189). Positive integers as
    * wrangler string vars; unset → public-safe defaults in resource-caps.ts.
@@ -1289,42 +1293,27 @@ async function handleAttribute(ctx: RouteContext): Promise<Response> {
         ? body.randomization_seed
         : undefined;
 
-  // Async path (#69): server-credentials-only runs delegate to the VPC
-  // executor and return 202 + a job id. BYOK requests (credential source
-  // 'request') stay synchronous so a user AI key never reaches the executor.
-  // Encrypted investigations (#246) may async when the access token is present:
-  // investigation key is envelope-sealed under ATTRIBUTION_SECRET into the VPC
-  // handoff only (never options_json / jobs table). Missing token/key on an
-  // encrypted inv would write plaintext conclusions -- refuse that path.
+  // Async path (#69, #379): server-credentials-only runs start an
+  // AttributionWorkflow instance and return 202 + a job id. BYOK requests
+  // (credential source 'request') stay synchronous, so a user AI key never
+  // reaches a Workflow. An encrypted investigation hands its key over as a
+  // sealed blob in the instance params (migration 0022); with no usable blob
+  // the job is refused, never run as plaintext writes.
   if (shouldRunAttributionAsync(env, credentials.source)) {
-    if (ctx.auth?.crypto_version && !ctx.encKey) {
-      return jsonResponse(
-        {
-          error: 'encryption_key_required',
-          message:
-            'Encrypted investigation requires the access token to derive the encryption key for async attribution.',
-        },
-        400
-      );
-    }
-    let encryptionKeyMaterial: string | undefined;
+    let encryptedWith: { accessToken: string } | undefined;
     if (ctx.auth?.crypto_version) {
       const token = extractAccessToken(request, url);
-      if (!token || !env.ATTRIBUTION_SECRET) {
+      if (!ctx.encKey || !token || !env.WORKFLOW_HANDOFF_SECRET) {
         return jsonResponse(
           {
             error: 'encryption_key_required',
             message:
-              'Encrypted async attribution requires access token and ATTRIBUTION_SECRET for key-on-dispatch sealing.',
+              'Encrypted async attribution requires the access token and WORKFLOW_HANDOFF_SECRET for the key handoff.',
           },
           400
         );
       }
-      encryptionKeyMaterial = await sealInvestigationKeyForVpcHandoff(
-        token,
-        investigationId,
-        env.ATTRIBUTION_SECRET
-      );
+      encryptedWith = { accessToken: token };
     }
     try {
       const { jobId, status } = await enqueueAttributionJob(
@@ -1336,12 +1325,15 @@ async function handleAttribute(ctx: RouteContext): Promise<Response> {
           maxRetries,
           randomizationSeed,
         },
-        encryptionKeyMaterial
+        encryptedWith
       );
       return jsonResponse({ investigationId, jobId, status, mode: 'async' }, 202);
     } catch (err) {
       if (err instanceof InvestigationAccessError) {
         return jsonResponse({ error: err.message, code: err.code }, accessErrorStatus(err.code));
+      }
+      if (err instanceof AttributionKeyRequiredError) {
+        return jsonResponse({ error: 'encryption_key_required', message: err.message }, 400);
       }
       throw err;
     }

@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- Run server-key attribution as a Cloudflare Workflow (`AttributionWorkflow`)
+  instead of the attribution container (#379, part 1 of 2). BYOK stays inline.
+  Remove the attribution container, its VPC dispatch and `ATTRIBUTION_SECRET`.
+  Add a unique key on (job, pair, manifest hash) so a replayed pair writes
+  nothing (migration 0023). The recovery Cron Trigger is now required with the
+  Workflow binding. Apply migrations 0022 and 0023 before deploying the Worker.
+
 ## v0.7.0
 
 - Preserve superseded feature rows for citations. Replace features and provenance

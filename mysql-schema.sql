@@ -277,6 +277,9 @@ CREATE TABLE attribution_runs (
   started_at               VARCHAR(64) NOT NULL,
   completed_at             VARCHAR(64) NOT NULL,
   manifest_hash_at_run     VARCHAR(128) NOT NULL,
+  job_id                   VARCHAR(255) NULL,
+  pair_key                 CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NULL,
+  UNIQUE KEY uniq_attribution_runs_job_pair (job_id, pair_key, manifest_hash_at_run),
   INDEX idx_attribution_runs_by_pair (investigation_id, account_a, account_b),
   INDEX idx_attribution_runs_by_band (investigation_id, confidence_band),
   INDEX idx_attribution_runs_by_completed (investigation_id, completed_at),
@@ -375,5 +378,5 @@ CREATE TABLE schema_metadata (
 ) ENGINE=InnoDB;
 
 INSERT INTO schema_metadata (`key`, value, updated_at) VALUES
-  ('schema_version', '0022', '1970-01-01T00:00:00.000Z'),
+  ('schema_version', '0023', '1970-01-01T00:00:00.000Z'),
   ('schema_initialized_at', '1970-01-01T00:00:00.000Z', '1970-01-01T00:00:00.000Z');

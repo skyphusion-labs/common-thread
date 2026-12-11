@@ -23,13 +23,16 @@
  * Binding: jobId and the workflow kind are in the AAD and the HKDF info, so a
  * blob from job A fails in job B of the same investigation, and a blob made for
  * ingest fails for attribution. The secret and the HKDF label are separate from
- * INGEST_SECRET, ATTRIBUTION_SECRET and the VPC handoff label.
+ * INGEST_SECRET and the VPC handoff label.
  *
  * Never log the blob, the params or the key. Instance params hold ids and the
- * blob only.
+ * blob only. The Workflow instance keeps its params for the platform retention
+ * period after the job (3 days Free, 7 days default Paid, up to 30); the blob is
+ * dead from the job end on, because the salt is gone (docs/ENCRYPTION-AT-REST.md,
+ * "Workflow instance state").
  */
 
-import type { DatabaseClient } from '../db';
+import { isTransactionHandle, type DatabaseClient, type TransactionHandle } from '../db';
 import { InvestigationAccessError } from '../investigations/access';
 import { exportInvestigationKeyBytes } from './investigation-key';
 
@@ -44,6 +47,13 @@ const JOB_TABLE: Record<WorkflowKind, string> = {
   ingest: 'ingest_jobs',
   attribution: 'attribution_jobs',
 };
+
+/** A running job whose heartbeat is older than this is dead (matches job-recovery). */
+export const HANDOFF_STALE_HEARTBEAT_MS = 15 * 60_000;
+/** Upper bound for a salt row, whatever the job says. */
+export const HANDOFF_MAX_AGE_MS = 72 * 60 * 60_000;
+/** A wrapping secret shorter than this is refused. */
+export const MIN_WRAPPING_SECRET_LENGTH = 32;
 
 const encoder = new TextEncoder();
 
@@ -79,7 +89,11 @@ function aad(scope: WorkflowHandoffScope): Uint8Array {
 }
 
 async function wrappingKey(secret: string, jobSalt: Uint8Array, kind: WorkflowKind): Promise<CryptoKey> {
-  if (!secret) throw new Error('WORKFLOW_HANDOFF_SECRET is required for the Workflow key handoff.');
+  if (!secret || secret.length < MIN_WRAPPING_SECRET_LENGTH) {
+    throw new Error(
+      `WORKFLOW_HANDOFF_SECRET is required for the Workflow key handoff (at least ${MIN_WRAPPING_SECRET_LENGTH} characters).`
+    );
+  }
   const ikm = await crypto.subtle.importKey('raw', encoder.encode(secret), 'HKDF', false, ['deriveKey']);
   return crypto.subtle.deriveKey(
     { name: 'HKDF', hash: 'SHA-256', salt: jobSalt, info: encoder.encode(`${WRAP_INFO}|${kind}`) },
@@ -102,6 +116,8 @@ export async function createWorkflowKeyHandoff(
   accessToken: string,
   scope: WorkflowHandoffScope
 ): Promise<string> {
+  if (!Object.hasOwn(JOB_TABLE, scope.kind)) throw new Error('Unknown workflow kind.');
+  const table = JOB_TABLE[scope.kind];
   const salt = new Uint8Array(32);
   crypto.getRandomValues(salt);
   const wrap = await wrappingKey(wrappingSecret, salt, scope.kind);
@@ -122,8 +138,11 @@ export async function createWorkflowKeyHandoff(
 
   const inserted = await db.prepare(
     `INSERT INTO workflow_key_handoffs (job_id, investigation_id, workflow_kind, job_salt, created_at)
-     SELECT ?, id, ?, ?, ? FROM investigations WHERE id = ? AND status = 'active' FOR SHARE`
-  ).bind(scope.jobId, scope.kind, toBase64Url(salt), new Date().toISOString(), scope.investigationId).run();
+     SELECT j.job_id, i.id, ?, ?, ?
+       FROM investigations i
+       JOIN ${table} j ON j.investigation_id = i.id AND j.job_id = ?
+      WHERE i.id = ? AND i.status = 'active' AND j.status IN ('queued', 'running') FOR SHARE`
+  ).bind(scope.kind, toBase64Url(salt), new Date().toISOString(), scope.jobId, scope.investigationId).run();
   if (inserted.meta.changes !== 1) {
     throw new InvestigationAccessError(
       'read_only',
@@ -165,24 +184,32 @@ export async function openWorkflowKeyHandoff(
  * the Hyperdrive cache.
  */
 export async function openWorkflowKeyHandoffInTransaction(
-  tx: Pick<DatabaseClient, 'prepare'>,
+  tx: TransactionHandle,
   wrappingSecret: string,
   sealed: string,
   scope: WorkflowHandoffScope
 ): Promise<CryptoKey> {
+  if (!isTransactionHandle(tx)) {
+    throw new Error('openWorkflowKeyHandoffInTransaction requires the transaction handle of withTransaction.');
+  }
   if (!sealed.startsWith(WORKFLOW_HANDOFF_PREFIX)) {
     throw new Error('Unknown workflow key handoff format.');
   }
+  if (!Object.hasOwn(JOB_TABLE, scope.kind)) throw new Error('Unknown workflow kind.');
   const table = JOB_TABLE[scope.kind];
-  if (!table) throw new Error('Unknown workflow kind.');
+  const freshAfter = new Date(Date.now() - HANDOFF_STALE_HEARTBEAT_MS).toISOString();
+  const youngerThan = new Date(Date.now() - HANDOFF_MAX_AGE_MS).toISOString();
   const row = await tx.prepare(
     `SELECT h.job_salt AS job_salt
        FROM workflow_key_handoffs h
        JOIN ${table} j ON j.job_id = h.job_id AND j.investigation_id = h.investigation_id
        JOIN investigations i ON i.id = h.investigation_id
       WHERE h.job_id = ? AND h.investigation_id = ? AND h.workflow_kind = ?
-        AND j.status IN ('queued', 'running') AND i.status = 'active'`
-  ).bind(scope.jobId, scope.investigationId, scope.kind).first<{ job_salt: string }>();
+        AND i.status = 'active'
+        AND h.created_at >= ?
+        AND (j.status = 'queued'
+             OR (j.status = 'running' AND j.heartbeat_at IS NOT NULL AND j.heartbeat_at >= ?))`
+  ).bind(scope.jobId, scope.investigationId, scope.kind, youngerThan, freshAfter).first<{ job_salt: string }>();
   if (!row) throw new WorkflowHandoffInactiveError();
 
   const packed = fromBase64Url(sealed.slice(WORKFLOW_HANDOFF_PREFIX.length));
@@ -219,20 +246,29 @@ export async function deleteWorkflowKeyHandoffsForInvestigation(
 }
 
 /**
- * Delete salts whose job is no longer queued or running (or is gone). The
- * recovery sweep calls this so a job that ended through a path with no hook
- * still loses its salt.
+ * Delete salts that no live job needs: the job is not queued, or it is running
+ * with no heartbeat (a Workflow job always sets one at claim), or the row is
+ * older than HANDOFF_MAX_AGE_MS. The recovery sweep calls this so a job that
+ * ended through a path with no hook (a terminated instance, a crashed Worker)
+ * still loses its salt. A running job with a stale heartbeat is failed by the
+ * same sweep first, so it falls under "not queued".
  */
-export async function deleteEndedWorkflowKeyHandoffs(db: Pick<DatabaseClient, 'prepare'>): Promise<number> {
+export async function deleteEndedWorkflowKeyHandoffs(
+  db: Pick<DatabaseClient, 'prepare'>,
+  now: Date = new Date()
+): Promise<number> {
+  const tooOld = new Date(now.getTime() - HANDOFF_MAX_AGE_MS).toISOString();
   let deleted = 0;
   for (const kind of Object.keys(JOB_TABLE) as WorkflowKind[]) {
     const result = await db.prepare(
       `DELETE h FROM workflow_key_handoffs h
         WHERE h.workflow_kind = ?
-          AND NOT EXISTS (
-            SELECT 1 FROM ${JOB_TABLE[kind]} j
-             WHERE j.job_id = h.job_id AND j.status IN ('queued', 'running'))`
-    ).bind(kind).run();
+          AND (h.created_at < ?
+            OR NOT EXISTS (
+              SELECT 1 FROM ${JOB_TABLE[kind]} j
+               WHERE j.job_id = h.job_id
+                 AND (j.status = 'queued' OR (j.status = 'running' AND j.heartbeat_at IS NOT NULL))))`
+    ).bind(kind, tooOld).run();
     deleted += result.meta.changes;
   }
   return deleted;
