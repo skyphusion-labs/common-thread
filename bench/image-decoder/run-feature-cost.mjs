@@ -78,3 +78,32 @@ for (const [index, file] of concurrent.entries()) {
   parity(node, results[index]);
 }
 console.log(JSON.stringify({ runtime: 'workerd', concurrent, roundTripMs }));
+
+// Isolate memory under concurrent progressive JPEGs. The decoder is
+// synchronous, but each request holds its Wasm instance across later awaits.
+// Sample the resident size of the local workerd process from outside.
+import { execFileSync } from 'node:child_process';
+
+function workerdRssMiB() {
+  const out = execFileSync('ps', ['-axo', 'rss=,comm='], { encoding: 'utf8' });
+  return Math.max(0, ...out.split('\n')
+    .filter(line => /workerd/.test(line))
+    .map(line => Number(line.trim().split(/\s+/)[0]) / 1024));
+}
+
+const heavy = fixtures['texture-progressive.jpg'];
+for (const count of [1, 2, 4, 8]) {
+  let peak = workerdRssMiB();
+  const before = peak;
+  const timer = setInterval(() => { peak = Math.max(peak, workerdRssMiB()); }, 5);
+  const t0 = performance.now();
+  const batch = await Promise.all(Array.from({ length: count }, () => measureWorkerd(heavy)));
+  const ms = performance.now() - t0;
+  clearInterval(timer);
+  for (const result of batch) checkResult(result, referenceResults.get('texture-progressive.jpg').sha256);
+  console.log(JSON.stringify({
+    runtime: 'workerd', concurrentProgressiveJpegs: count, roundTripMs: Math.round(ms),
+    rssBeforeMiB: Math.round(before), rssPeakMiB: Math.round(peak),
+    maxWasmMiB: Math.max(...batch.map(result => result.wasmBytes)) / 1048576,
+  }));
+}

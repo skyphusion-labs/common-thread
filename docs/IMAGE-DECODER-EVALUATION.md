@@ -163,6 +163,45 @@ path fits the CPU and memory budgets. Measure peak memory with concurrent
 progressive JPEGs in one isolate, or limit each isolate to one active
 image feature extraction before validation.
 
+### Concurrent progressive JPEGs
+
+The runner also sends 1, 2, 4, and 8 progressive JPEGs at once to local
+workerd (Wrangler 4.169, Node 26.14, Apple A18 Pro). Every request returned
+matching features. Round-trip time grew in proportion to the count: 318,
+574, 1,089, and 2,088 ms. The decode call is synchronous, so the requests
+mostly ran one after another. Each instance still reported 43.9 MiB of
+linear memory. The resident size of the whole workerd process, sampled from
+outside every 5 ms, rose from 114 MiB to 118, 123, and 170 MiB at the
+four-request and eight-request steps. That figure is coarse. It never
+shrinks, it includes the runtime, and it is not the isolate limit that
+Cloudflare enforces. It shows that overlapping instances add memory. It does
+not give a safe concurrency number for production.
+
+## Decision for #440
+
+Date of this measurement: 2026-12-11.
+
+The bounded zune build meets the bar in the issue. It checks encoded size,
+width, height, and pixel count before it decodes pixels. It caps Wasm linear
+memory at 48 MiB, and both runtimes refused to grow past the cap. It declines
+grayscale and other formats it does not emit as 8-bit RGBA. A decline,
+an oversized image, and a damaged body each leave the SHA-256 and report a
+failed decode in both Node and workerd.
+
+The jSquash packages do not meet the bar. Their PNG binary has no declared
+memory maximum, and their JPEG binary declares 2 GiB. Neither exposes
+decompression or progressive scan limits. Only the caller's own dimension
+check stood before them. I did not evaluate other decoders. A pure
+JavaScript decoder runs inside the isolate heap and cannot take a hard
+memory cap from a separate Wasm instance.
+
+Selected decoder: the bounded zune build in `bench/image-decoder`.
+It is not wired into default ingest. Wiring it needs a Rust build step in
+CI and a deploy bundle for the Wasm module. It also needs a guard that lets
+one image feature extraction run at a time in an isolate, and a version
+change for the pHash if the fixed-point algorithm replaces the current one.
+Those changes are separate work.
+
 ### Run the probe
 
 Run the optional build with Rust 1.92, Node 26, and ImageMagick.
