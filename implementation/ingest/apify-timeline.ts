@@ -6,6 +6,7 @@
  * lists; this module groups them by author before archival.
  */
 
+import { putOnce } from './put-once';
 import type { InvestigationTimeBounds } from '../investigations/metadata';
 import { ingestArchiveStoreFor, manifestStoreFor, type ArchiveManifestBinding } from './manifest-env';
 import type { ParsedTweet } from './apify-twitter-parser';
@@ -157,10 +158,11 @@ export async function archiveAccountTimelines(
 
   for (const { account, tweets } of options.timelines) {
     const bytes = new TextEncoder().encode(JSON.stringify(tweets));
-    const { hash } = await archive.put(bytes, {
-      mimeType: 'application/json',
-      extension: 'json',
-    });
+    const hash = await putOnce(
+      archive, manifest,
+      { tool, source: sourceFor(account) },
+      bytes, { mimeType: 'application/json', extension: 'json' }
+    );
 
     const config: Record<string, unknown> = { [itemCountKey]: tweets.length };
     if (tool === APIFY_TWITTER_TIMELINE_TOOL) {

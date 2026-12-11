@@ -25,7 +25,7 @@
  * through to writePairFeature.
  */
 
-import { beginExtractorRun } from './run-record';
+import { beginRun, extractorStepKey } from './run-record';
 import { loadActiveSeedAccounts } from '../investigations/seeds';
 import {
   canonicalPlatformedPair,
@@ -56,6 +56,13 @@ export interface PairRunnerEnv {
 export interface RunPairExtractorsOptions {
   investigationId: string;
   ingestJobId?: string;
+
+  /**
+   * Names this call inside an ingest Workflow step (#379). With it, each extractor's run is
+   * keyed (`<stepKey>:<extractor>`): a replayed step skips a completed run and redoes an
+   * unfinished one without active duplicates. Omit it for the inline path.
+   */
+  stepKey?: string;
 
   /** Optional: restrict to this subset of seed accounts. */
   accountFilter?: string[];
@@ -152,14 +159,23 @@ async function runPairExtractorsOnConnection(
     const startedAt = new Date().toISOString();
     const startMs = Date.now();
 
-    const extractorRunId = await beginExtractorRun(env.DB, {
+    const begun = await beginRun(env.DB, {
       investigationId: options.investigationId,
       ingestJobId: options.ingestJobId,
       extractorName: extractor.name,
       extractorVersion: extractor.version,
       manifestHash,
       startedAt,
-    });
+    }, extractorStepKey(options.stepKey, extractor.name));
+
+    if (begun.state === 'done') {
+        results.push({ extractorName: extractor.name, extractorVersion: extractor.version, extractorRunId: begun.id, accountCount: 0, pairCount: 0, outputFeatureCount: begun.outputFeatureCount, durationMs: 0 });
+
+      continue;
+
+    }
+
+    const extractorRunId = begun.id;
 
     let pairCount = 0;
     let outputCount = 0;

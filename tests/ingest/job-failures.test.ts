@@ -40,35 +40,36 @@ describe.each([
     const { id, encKey } = await createInvestigation(testDb(), {
       id: `missing-handoff-${crypto.randomUUID()}`, encrypted: true,
     });
-    const fetch = vi.fn();
-
-    await expect(ingest({
+    const create = vi.fn();
+    const workflowEnv = {
       ...env,
-      VPC_INGEST: { fetch } as unknown as Fetcher,
-      INGEST_WORKER_URL: 'http://ingest.test/trigger',
-      INGEST_SECRET: 'synthetic-secret',
-    }, id, payload, { encKey })).rejects.toBeInstanceOf(EncryptedIngestKeyRequiredError);
-    expect(fetch).not.toHaveBeenCalled();
+      INGEST_WORKFLOW: { create } as unknown as Workflow,
+      WORKFLOW_HANDOFF_SECRET: 'h'.repeat(40),
+    };
+
+    // No access token: nothing to seal the key with.
+    await expect(ingest(workflowEnv, id, payload, { encKey })).rejects.toBeInstanceOf(EncryptedIngestKeyRequiredError);
+    // A token but no wrapping secret: the same refusal, never a plaintext job.
+    await expect(ingest({ ...workflowEnv, WORKFLOW_HANDOFF_SECRET: undefined }, id, payload, { encKey, accessToken: 'tok' }))
+      .rejects.toBeInstanceOf(EncryptedIngestKeyRequiredError);
+    expect(create).not.toHaveBeenCalled();
     expect(await readJob(id)).toBeNull();
   });
 });
 
-it.each([
-  { mode: 'transport exception', fetch: async () => { throw new Error('Synthetic transport detail'); } },
-  { mode: 'upstream error response', fetch: async () => new Response('Synthetic container detail', { status: 500 }) },
-])('records dispatch failure for a $mode', async ({ fetch }) => {
+it('records a failed start when the Workflow instance cannot be created, without internal detail', async () => {
   const { id } = await createInvestigation(testDb(), { id: `dispatch-failure-${crypto.randomUUID()}` });
+  const create = vi.fn(async () => { throw new Error('Synthetic platform detail'); });
 
   await expect(ingestApifyTwitter({
     ...env,
-    VPC_INGEST: { fetch } as unknown as Fetcher,
-    INGEST_WORKER_URL: 'http://ingest.test/trigger',
-    INGEST_SECRET: 'synthetic-secret',
+    INGEST_WORKFLOW: { create } as unknown as Workflow,
   }, id, twitterFixture)).rejects.toThrow();
+  expect(create).toHaveBeenCalledOnce();
   expect(await readJob(id)).toMatchObject({ status: 'failed', error_message: GENERIC_JOB_ERROR });
 });
 
-it('admits one container claim and preserves the terminal result', async () => {
+it('admits one claim and preserves the terminal result', async () => {
   const db = testDb();
   const { id } = await createInvestigation(db, { id: `ingest-claim-${crypto.randomUUID()}` });
   const jobId = `job_${crypto.randomUUID()}`;

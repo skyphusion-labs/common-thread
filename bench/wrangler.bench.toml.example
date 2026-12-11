@@ -2,7 +2,7 @@
 #
 # A throwaway Worker that runs the production Worker plus /__bench/ routes
 # (bench/worker.ts) against a MySQL origin through Hyperdrive. Ingest runs
-# inline: this config binds no VPC ingest container on purpose, so the
+# inline: this config binds no INGEST_WORKFLOW on purpose, so the
 # Worker itself does every database round trip.
 #
 #   cp bench/wrangler.bench.toml.example bench/wrangler.bench.toml

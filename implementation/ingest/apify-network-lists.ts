@@ -5,6 +5,7 @@
  * network_twitter extractor (§4.4.1).
  */
 
+import { putOnce } from './put-once';
 import { ingestArchiveStoreFor, manifestStoreFor, type ArchiveManifestBinding } from './manifest-env';
 
 export const APIFY_TWITTER_FOLLOWERS_TOOL = 'apify-twitter-followers';
@@ -179,10 +180,11 @@ export async function archiveNetworkLists(
         ? APIFY_TWITTER_FOLLOWERS_TOOL
         : APIFY_TWITTER_FOLLOWING_TOOL;
 
-    const { hash } = await archive.put(bytes, {
-      mimeType: NETWORK_LIST_MIME,
-      extension: 'json',
-    });
+    const hash = await putOnce(
+      archive, manifest,
+      { tool, source: `https://x.com/${list.account}/${list.direction}` },
+      bytes, { mimeType: NETWORK_LIST_MIME, extension: 'json' }
+    );
 
     await manifest.append({
       hash,

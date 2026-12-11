@@ -75,10 +75,11 @@ All routes under `/investigations/:id` require the investigation **capability
 token** returned at creation (see [Investigation access](#investigation-access)).
 There is no public listing of investigations.
 
-With **Workers VPC** configured (`VPC_INGEST`, `INGEST_WORKER_URL`, and
-`INGEST_SECRET`), ingest and PDF rendering run on self-hosted containers (`containers/ingest-worker/`, `containers/pdf-worker/`).
-Without VPC, ingest runs the full archive + extraction pipeline inline in the
-Worker (suitable for local dev only on small exports).
+With the **`INGEST_WORKFLOW` binding**, ingest runs as a Cloudflare Workflow
+instance (#379): the request stores the export, queues the job and answers `202`.
+PDF rendering uses the `VPC_PDF` container. Without the Workflow binding, ingest
+runs the full archive + extraction pipeline inline in the Worker (suitable for
+local dev only on small exports).
 
 ---
 
@@ -454,9 +455,8 @@ LinkedIn, Telegram, and Discord stay `400 unsupported_export` unless added later
 Requires capability token. Requires `status: active`.
 
 Auto-detects Twitter, Instagram, Reddit, Bluesky, Mastodon, TikTok, YouTube, and Facebook items (mixed uploads split).
-Archives raw JSON and runs the matching extractor pipeline (container when
-`VPC_INGEST`, `INGEST_WORKER_URL`, and `INGEST_SECRET` are configured;
-inline otherwise).
+Archives raw JSON and runs the matching extractor pipeline (as a Workflow instance
+when `INGEST_WORKFLOW` is bound; inline otherwise).
 
 ### `POST /investigations/:id/ingest/apify-twitter`
 
@@ -488,8 +488,8 @@ as the denominator. The palette null rate uses downloaded posted images.
 A rate is `null` when its denominator is zero.
 
 Upload an Apify Twitter export. Always archives raw JSON and runs the full
-extractor pipeline (container when `VPC_INGEST`, `INGEST_WORKER_URL`, and
-`INGEST_SECRET` are configured; inline otherwise).
+extractor pipeline (as a Workflow instance when `INGEST_WORKFLOW` is bound;
+inline otherwise).
 
 The manifest records uploaded Twitter timelines with `coverage: "partial"`.
 A separate check at the source is needed before treating a missing post as a
@@ -551,7 +551,7 @@ that limit. The API returns `413 too_many_files` above the file count limit.
 A named route returns `400 unsupported_export` if it detects items from another
 platform. Use `/ingest/apify` for uploads that contain multiple platforms.
 
-**Response `202`**:  job delegated to ingest container (`delegatedToContainer: true`).  
+**Response `202`**:  job delegated to the ingest Workflow (`delegatedToWorkflow: true`).  
 **Response `200`**:  inline pipeline completed.
 
 Response includes `jobId` for status polling.
@@ -751,16 +751,8 @@ Raw manifest breakdown (with/without `account` field).
 ## VPC container endpoints
 
 Not called directly in normal operation; invoked by the Worker over Workers VPC.
-
-### Ingest container (`containers/ingest-worker/`)
-
-| Method | Path | Description |
-|--------|------|-------------|
-| `GET` | `/health` | Health check |
-| `POST` | `/trigger` | Run archive + extraction (`IngestJobHandoff`) |
-
-Configured via `INGEST_WORKER_URL` (e.g. `http://json-ingest:8080/trigger`) and
-`VPC_INGEST` binding. Auth: `INGEST_SECRET` (required).
+The ingest container and the remote manifest append route were removed in #379
+(PR B2); ingest is a Workflow.
 
 ### PDF container (`containers/pdf-worker/`)
 
@@ -770,11 +762,9 @@ Configured via `INGEST_WORKER_URL` (e.g. `http://json-ingest:8080/trigger`) and
 | `POST` | `/render` | HTML → PDF/A-2b (`PdfRenderHandoff`) |
 
 Configured via `PDF_WORKER_URL` (e.g. `http://json-pdf:8081/render`) and
-`VPC_PDF` binding (`common-thread-pdf`). Falls back to `VPC_INGEST` if
-`VPC_PDF` is not configured. Auth: `PDF_SECRET` (required; separate from
-`INGEST_SECRET`).
+`VPC_PDF` binding (`common-thread-pdf`). Auth: `PDF_SECRET` (required).
 
-See `containers/ingest-worker/README.md` and `containers/pdf-worker/README.md`.
+See `containers/pdf-worker/README.md`.
 
 ---
 
@@ -792,15 +782,15 @@ See `containers/ingest-worker/README.md` and `containers/pdf-worker/README.md`.
 |------|---------|
 | `DB` | Hyperdrive → MySQL |
 | `ARCHIVE` | R2 archive bucket |
-| `VPC_INGEST` | Workers VPC → ingest container (`json-ingest`) |
+| `INGEST_WORKFLOW` | Workflow → `IngestWorkflow` (needs `MANIFEST_COORDINATOR`) |
 | `VPC_PDF` | Workers VPC → PDF container (`json-pdf`) |
 | `AI_GATEWAY_URL` | Attribution (secret; optional if users BYOK) |
 | `ANTHROPIC_API_KEY` | Attribution (secret; optional if users BYOK) |
-| `INGEST_SECRET` | Container auth (secret; required with `VPC_INGEST`) |
+| `WORKFLOW_HANDOFF_SECRET` | Wraps the investigation key in Workflow params (secret; encrypted ingest and attribution) |
 | `PDF_SECRET` | PDF container auth (secret; required for `?format=pdf`) |
 | `SIGNER_PUBLIC_KEY` | Manifest verification |
 | `SIGNER_PRIVATE_KEY` | In-Worker Ed25519 evidence-packet signing (secret; optional, §8.1.3). When unset, packets export unsigned |
 | `SIGNER_ID` | Optional signer identity recorded in packet signatures (var) |
 
-Vars: `INGEST_WORKER_URL`, `PDF_WORKER_URL`, `TRIAGE_MODEL`, `REASONING_MODEL`,
+Vars: `PDF_WORKER_URL`, `TRIAGE_MODEL`, `REASONING_MODEL`,
 `CORS_ALLOWED_ORIGINS`.

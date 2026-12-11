@@ -16,7 +16,7 @@
  * the original ordering of status codes is preserved.
  */
 
-import { InvalidManifestLineError, ManifestStore } from '../archive/manifest';
+import { ManifestStore } from '../archive/manifest';
 import { resolveArchiveBucket } from '../archive/dual-write';
 // Durable Object that serializes manifest appends per investigation (issue #70).
 // Must be exported from the Worker entrypoint so wrangler can bind the class.
@@ -24,6 +24,8 @@ export { ManifestCoordinator } from '../archive/manifest-coordinator';
 // Workflow that runs server-key attribution (#379). Must be exported from the
 // Worker entrypoint so wrangler can bind the class.
 export { AttributionWorkflow } from '../attribution/workflow';
+// Workflow that runs ingest (#379). Same export rule.
+export { IngestWorkflow } from '../ingest/workflow';
 import { ManifestSigner } from '../archive/signing';
 import { execute, query, queryOne, readCommittedRow, resolveDatabase } from '../db';
 import type { InvestigationRow } from '../schema/db-types';
@@ -74,9 +76,6 @@ import {
   validateMetadataPatch,
   type InvestigationMetadataPatch,
 } from '../investigations/metadata';
-import { authorizeIngestSecret } from '../archive/manifest-remote';
-import type { ManifestEntry } from '../archive/types';
-import { manifestStoreFor } from '../ingest/manifest-env';
 import {
   EncryptedIngestKeyRequiredError,
   EmptyApifyIngestError,
@@ -92,6 +91,7 @@ import { runAttribution } from '../reasoner/runner';
 import { listAttributionRuns, getAttributionRun } from '../attribution/query';
 import { AttributionKeyRequiredError, enqueueAttributionJob } from '../attribution/enqueue';
 import type { AttributionWorkflowParams } from '../attribution/workflow-steps';
+import type { IngestWorkflowParams } from '../ingest/workflow-steps';
 import { shouldRunAttributionAsync } from '../attribution/dispatch';
 import {
   parseFeaturesQueryParams,
@@ -167,24 +167,19 @@ export interface Env {
   INVESTIGATION_NAMESPACE?: string;
   /** Comma-separated browser origins permitted to call the API (empty = browser blocked). */
   CORS_ALLOWED_ORIGINS?: string;
-  /** Workers VPC binding to the self-hosted extraction container. */
-  VPC_INGEST?: Fetcher;
-  /** Full URL for VPC_INGEST.fetch(), e.g. http://common-thread-ingest.internal/trigger */
-  INGEST_WORKER_URL?: string;
-  /** Required when delegating ingest to the VPC container (wrangler secret put INGEST_SECRET). */
-  INGEST_SECRET?: string;
   /**
-   * Wraps the investigation key for Workflow params (#379). A separate secret and
-   * HKDF label from INGEST_SECRET (wrangler secret put
-   * WORKFLOW_HANDOFF_SECRET). Required for encrypted ingest and attribution
-   * through Workflows; never reuse another secret here.
+   * Wraps the investigation key for Workflow params (#379). Its own secret and
+   * HKDF label (wrangler secret put WORKFLOW_HANDOFF_SECRET). Required for
+   * encrypted ingest and attribution through Workflows; never reuse another
+   * secret here.
    */
   WORKFLOW_HANDOFF_SECRET?: string;
   /**
-   * Public backend base URL for VPC callbacks (manifest append proxy, #110).
-   * Example: https://common-thread-backend.skyphusion.org
+   * Workflow binding for ingest (#379, `[[workflows]]`). When bound, an upload
+   * returns 202 and runs as an IngestWorkflow instance. Needs MANIFEST_COORDINATOR
+   * (a replayed append is deduped there) and the recovery Cron Trigger.
    */
-  PUBLIC_API_BASE_URL?: string;
+  INGEST_WORKFLOW?: Workflow<IngestWorkflowParams>;
   /** Workers VPC binding to the PDF/A renderer (common-thread-pdf / json-pdf). */
   VPC_PDF?: Fetcher;
   /** PDF/A renderer on VPC, e.g. http://json-pdf:8081/render */
@@ -406,13 +401,6 @@ const ROUTES: Route[] = [
     pattern: /^\/investigations\/([^/]+)\/metadata$/,
     auth: { requireWrite: true },
     handler: handlePatchInvestigationMetadata,
-  },
-
-  // VPC ingest container manifest append proxy (issue #110; INGEST_SECRET auth)
-  {
-    method: 'POST',
-    pattern: /^\/internal\/manifest\/([^/]+)\/append$/,
-    handler: handleInternalManifestAppend,
   },
 
   // Seal investigation (read-only thereafter; requires capability token).
@@ -699,125 +687,6 @@ async function handlePatchInvestigationMetadata(ctx: RouteContext): Promise<Resp
     }
     throw err;
   }
-}
-
-async function handleInternalManifestAppend(ctx: RouteContext): Promise<Response> {
-  const { env, request } = ctx;
-  const investigationId = ctx.params[0] ?? '';
-  if (!investigationId) {
-    return jsonResponse({ error: 'investigation id required' }, 400);
-  }
-
-  const authHeader = request.headers.get('Authorization');
-  const token = authHeader?.startsWith('Bearer ') ? authHeader.slice('Bearer '.length).trim() : '';
-  if (!authorizeIngestSecret(token, env.INGEST_SECRET)) {
-    return jsonResponse({ error: 'Unauthorized' }, 401);
-  }
-
-  const body = await parseJsonBody<{ jobId?: unknown; entry?: ManifestEntry; line?: string }>(request);
-  if (body instanceof Response) return body;
-  if (typeof body?.jobId !== 'string' || body.jobId.length === 0 || body.jobId.length > 255) {
-    return jsonResponse({ error: 'jobId is required', code: 'bad_ingest_job' }, 400);
-  }
-
-  const manifest = manifestStoreFor(
-    {
-      ARCHIVE: env.ARCHIVE,
-      manifestDatabase: resolveDatabase(env.DB),
-      runningIngestJobId: body.jobId,
-      MANIFEST_COORDINATOR: env.MANIFEST_COORDINATOR,
-      lockBoundMs: lockBoundMs(env),
-    },
-    investigationId
-  );
-
-  // A prepared line is stored as-is. The caller (the ingest container) already
-  // encrypted it when the investigation has a key. The Worker does not hold
-  // that key on this route. Ciphertext is larger than the plaintext cap, so
-  // the prepared-line cap is twice the entry cap.
-  if (typeof body.line === 'string') {
-    const lineBytes = new TextEncoder().encode(body.line).byteLength;
-    const lineLimit = MAX_MANIFEST_ENTRY_BYTES * 2;
-    if (lineBytes > lineLimit) {
-      return jsonResponse(
-        {
-          error: 'entry too large',
-          code: 'entry_too_large',
-          limit: lineLimit,
-          attempted: lineBytes,
-        },
-        400
-      );
-    }
-    try {
-      await manifest.writeLine(body.line);
-    } catch (err) {
-      if (err instanceof InvestigationAccessError) {
-        return jsonResponse({ error: err.message, code: err.code }, accessErrorStatus(err.code));
-      }
-      if (err instanceof ManifestClosedError) return manifestClosedResponse(err);
-      const retry = retryLaterResponse(err);
-      if (retry) return retry;
-      // Paper §5.4.3: distinguish record validation from archive write failures.
-      if (err instanceof InvalidManifestLineError) {
-        return jsonResponse({ error: 'Invalid manifest line', code: 'bad_manifest_line' }, 400);
-      }
-
-      console.error('Prepared manifest append failed:', JSON.stringify(errorCodes(err)));
-      return jsonResponse({ error: 'Could not write manifest line', code: 'manifest_write_failed' }, 500);
-    }
-    return new Response(null, { status: 204 });
-  }
-
-  if (!body.entry || typeof body.entry !== 'object') {
-    return jsonResponse({ error: 'entry is required' }, 400);
-  }
-  if (body.entry.investigationId !== investigationId) {
-    return jsonResponse({ error: 'entry.investigationId mismatch' }, 400);
-  }
-
-  const entryBytes = new TextEncoder().encode(JSON.stringify(body.entry)).byteLength;
-  if (entryBytes > MAX_MANIFEST_ENTRY_BYTES) {
-    return jsonResponse(
-      {
-        error: 'entry too large',
-        code: 'entry_too_large',
-        limit: MAX_MANIFEST_ENTRY_BYTES,
-        attempted: entryBytes,
-      },
-      400
-    );
-  }
-
-  // This branch stores the entry as plaintext. An encrypted investigation must
-  // send a prepared enc:1: line instead (§3.5). Refuse before any write.
-  const keyed = await readCommittedRow<{ crypto_version: string | null }>(
-    env.DB,
-    'SELECT crypto_version FROM investigations WHERE id = ?',
-    [investigationId]
-  );
-  if (keyed?.crypto_version) {
-    return jsonResponse(
-      {
-        error: 'Encrypted investigations accept only prepared manifest lines.',
-        code: 'encrypted_requires_prepared_line',
-      },
-      409
-    );
-  }
-
-  try {
-    await manifest.append(body.entry);
-  } catch (err) {
-    if (err instanceof InvestigationAccessError) {
-      return jsonResponse({ error: err.message, code: err.code }, accessErrorStatus(err.code));
-    }
-    if (err instanceof ManifestClosedError) return manifestClosedResponse(err);
-    const retry = retryLaterResponse(err);
-    if (retry) return retry;
-    throw err;
-  }
-  return new Response(null, { status: 204 });
 }
 
 async function handleSeal(ctx: RouteContext): Promise<Response> {
@@ -1563,7 +1432,7 @@ async function runIngestUpload(
       accessToken: extractAccessToken(ctx.request, ctx.url) ?? undefined,
       expectedAccessTokenHash: ctx.auth!.access_token_hash,
     });
-    return jsonResponse(result, result.delegatedToContainer ? 202 : 200);
+    return jsonResponse(result, result.delegatedToWorkflow ? 202 : 200);
   } catch (err) {
     return mapIngestError(err);
   }

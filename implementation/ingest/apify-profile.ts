@@ -6,6 +6,7 @@
  * account-metadata extractors (§4.1).
  */
 
+import { putOnce } from './put-once';
 import { ingestArchiveStoreFor, manifestStoreFor, type ArchiveManifestBinding } from './manifest-env';
 import type { ParsedTweet } from './apify-twitter-parser';
 import { APIFY_TWITTER_TIMELINE_TOOL } from './apify-timeline';
@@ -68,10 +69,11 @@ export async function archiveAccountProfiles(
 
   for (const { account, profile } of options.profiles) {
     const bytes = new TextEncoder().encode(JSON.stringify(profile));
-    const { hash } = await archive.put(bytes, {
-      mimeType: 'application/json',
-      extension: 'json',
-    });
+    const hash = await putOnce(
+      archive, manifest,
+      { tool: APIFY_TWITTER_PROFILE_TOOL, source: `https://x.com/${account}/profile` },
+      bytes, { mimeType: 'application/json', extension: 'json' }
+    );
 
     await manifest.append({
       hash,

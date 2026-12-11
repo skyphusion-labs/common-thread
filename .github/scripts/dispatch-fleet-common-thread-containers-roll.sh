@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Dispatch a common-thread-containers roll to fleet-chezmoi after a GHCR image push.
 # Args: <service> <image-repo-without-registry>
-#   service: ingest | pdf
-#   image: skyphusion-labs/common-thread-ingest | skyphusion-labs/common-thread-pdf
+#   service: pdf
+#   image: skyphusion-labs/common-thread-pdf
 #
 # DISABLED 2026-09-25, FAILS CLOSED. The roll dispatch below cannot deploy anything today.
 #
@@ -31,8 +31,7 @@
 # and the digest lookup, so it can never be misread as a registry hiccup or a network flake.
 #
 # NOT AFFECTED: the image build and the GHCR push. Those jobs are untouched and still publish
-# a real image. `dispatch-roll` is a leaf job in ingest-image.yml and
-# pdf-image.yml (no other job declares `needs: dispatch-roll`), so this guard cannot
+# a real image. `dispatch-roll` is a leaf job in pdf-image.yml (no other job declares `needs: dispatch-roll`), so this guard cannot
 # turn a build red. The common-thread Worker at common-thread.skyphusion.org is a separate
 # deploy path (deploy.yml) and is live; only the container tier lost its host.
 #
@@ -50,7 +49,7 @@ exit 1
 # ---- end fail-closed guard ----
 
 service="${1:?service required (ingest|pdf|attribution)}"
-image_path="${2:?image path required (e.g. skyphusion-labs/common-thread-ingest)}"
+image_path="${2:?image path required (e.g. skyphusion-labs/common-thread-pdf)}"
 
 case "$service" in
   ingest|pdf|attribution) ;;

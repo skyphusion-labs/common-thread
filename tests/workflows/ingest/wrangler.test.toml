@@ -1,0 +1,9 @@
+name = "common-thread-ingest-workflow-proof"
+main = "./worker.ts"
+compatibility_date = "2026-11-28"
+workers_dev = false
+
+[[workflows]]
+binding = "ING"
+name = "common-thread-ingest-workflow-proof"
+class_name = "IngProof"

@@ -11,7 +11,7 @@
  * should produce the same feature rows (modulo timestamps).
  */
 
-import { beginExtractorRun } from './run-record';
+import { beginRun, extractorStepKey } from './run-record';
 import { openArchiveStore } from '../archive/store';
 import { ManifestStore } from '../archive/manifest';
 import { withDatabaseConnection, type DatabaseClient } from '../db';
@@ -31,6 +31,13 @@ export interface RunnerEnv {
 export interface RunAccountExtractorsOptions {
   investigationId: string;
   ingestJobId?: string;
+
+  /**
+   * Names this call inside an ingest Workflow step (#379). With it, each extractor's run is
+   * keyed (`<stepKey>:<extractor>`): a replayed step skips a completed run and redoes an
+   * unfinished one without active duplicates. Omit it for the inline path.
+   */
+  stepKey?: string;
 
   /** Optional: only process artifacts for these accounts. */
   accountFilter?: string[];
@@ -122,7 +129,7 @@ async function runAccountExtractorsOnConnection(
     const startMs = Date.now();
 
     const runConfiguration = options.configurationByExtractor?.get(extractor.name);
-    const extractorRunId = await beginExtractorRun(env.DB, {
+    const begun = await beginRun(env.DB, {
       investigationId: options.investigationId,
       ingestJobId: options.ingestJobId,
       extractorName: extractor.name,
@@ -130,7 +137,12 @@ async function runAccountExtractorsOnConnection(
       manifestHash,
       startedAt,
       configuration: runConfiguration,
-    });
+    }, extractorStepKey(options.stepKey, extractor.name));
+    if (begun.state === 'done') {
+        results.push({ extractorName: extractor.name, extractorVersion: extractor.version, extractorRunId: begun.id, inputArtifactCount: begun.inputArtifactCount, outputFeatureCount: begun.outputFeatureCount, durationMs: 0 });
+      continue;
+    }
+    const extractorRunId = begun.id;
 
     let inputCount = 0;
     let outputCount = 0;

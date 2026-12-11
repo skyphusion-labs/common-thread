@@ -6,7 +6,7 @@
  * (§3.4 reproducibility: manifest hash recorded per extractor run).
  */
 
-import { beginExtractorRun } from './run-record';
+import { beginRun, extractorStepKey } from './run-record';
 import { openArchiveStore } from '../archive/store';
 import { ManifestStore } from '../archive/manifest';
 import type { DatabaseClient } from '../db';
@@ -27,6 +27,13 @@ export interface EventRunnerEnv {
 export interface RunEventExtractorsOptions {
   investigationId: string;
   ingestJobId?: string;
+
+  /**
+   * Names this call inside an ingest Workflow step (#379). With it, each extractor's run is
+   * keyed (`<stepKey>:<extractor>`): a replayed step skips a completed run and redoes an
+   * unfinished one without active duplicates. Omit it for the inline path.
+   */
+  stepKey?: string;
   accountFilter?: string[];
   extractors: EventFeatureExtractor[];
   /** §6.1.2 explicit cross-version replace. Default false. */
@@ -82,14 +89,23 @@ export async function runEventExtractors(
     const startedAt = new Date().toISOString();
     const startMs = Date.now();
 
-    const extractorRunId = await beginExtractorRun(env.DB, {
+    const begun = await beginRun(env.DB, {
       investigationId: options.investigationId,
       ingestJobId: options.ingestJobId,
       extractorName: extractor.name,
       extractorVersion: extractor.version,
       manifestHash,
       startedAt,
-    });
+    }, extractorStepKey(options.stepKey, extractor.name));
+
+    if (begun.state === 'done') {
+        results.push({ extractorName: extractor.name, extractorVersion: extractor.version, extractorRunId: begun.id, inputArtifactCount: begun.inputArtifactCount, outputEventCount: begun.outputFeatureCount, durationMs: 0 });
+
+      continue;
+
+    }
+
+    const extractorRunId = begun.id;
     let inputCount = 0;
     let outputCount = 0;
     let unknownPlatformCount = 0;

@@ -8,13 +8,24 @@
  */
 import { ManifestCoordinator } from '../../implementation/archive/manifest-coordinator';
 
-export function fakeStorage(): DurableObjectState {
-  const map = new Map<string, unknown>();
+export function fakeStorage(map: Map<string, unknown> = new Map()): DurableObjectState {
   return {
     storage: {
       get: async (key: string) => map.get(key),
       put: async (key: string, value: unknown) => {
         map.set(key, value);
+      },
+      delete: async (keys: string | string[]) => {
+        for (const key of Array.isArray(keys) ? keys : [keys]) map.delete(key);
+      },
+      list: async (options?: { prefix?: string; limit?: number }) => {
+        const out = new Map<string, unknown>();
+        for (const [key, value] of map) {
+          if (options?.prefix && !key.startsWith(options.prefix)) continue;
+          if (options?.limit !== undefined && out.size >= options.limit) break;
+          out.set(key, value);
+        }
+        return out;
       },
     },
   } as unknown as DurableObjectState;

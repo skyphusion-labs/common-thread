@@ -2,6 +2,7 @@
  * EXIF corpus building and archiving for Apify Twitter ingest (§4.7.1).
  */
 
+import { putOnce } from './put-once';
 import { ingestArchiveStoreFor, manifestStoreFor, type ArchiveManifestBinding } from './manifest-env';
 import type { ParsedExif } from '../extractors/visual/exif-parser';
 
@@ -16,6 +17,8 @@ export interface ExifCorpusImageEntry {
 
 export interface AccountExifCorpus {
   account: string;
+  /** Which image set this corpus holds. Part of the entry identity (#379, K1). Default posted. */
+  imageType?: 'posted' | 'profile' | 'banner';
   images: ExifCorpusImageEntry[];
 }
 
@@ -42,15 +45,17 @@ export async function archiveExifCorpora(
   const toolVersion = options.toolVersion ?? '1';
   const manifestHashes: string[] = [];
 
-  for (const { account, images } of options.corpora) {
+  for (const { account, images, imageType } of options.corpora) {
     if (images.length === 0) continue;
+    const resolvedType = imageType ?? 'posted';
 
     const body = { images };
     const bytes = new TextEncoder().encode(JSON.stringify(body));
-    const { hash } = await archive.put(bytes, {
-      mimeType: EXIF_CORPUS_MIME,
-      extension: 'json',
-    });
+    const hash = await putOnce(
+      archive, manifest,
+      { tool: APIFY_TWITTER_EXIF_CORPUS_TOOL, source: `https://x.com/${account}/media`, imageType: resolvedType },
+      bytes, { mimeType: EXIF_CORPUS_MIME, extension: 'json' }
+    );
 
     await manifest.append({
       hash,
@@ -65,6 +70,7 @@ export async function archiveExifCorpora(
         config: { image_count: images.length },
       },
       mimeType: EXIF_CORPUS_MIME,
+      platformMetadata: { imageType: resolvedType },
       status: 'present',
     } as never);
 

@@ -67,6 +67,8 @@ const nodeSuites = [
   'tests/extractors/twitter-scrapes.test.ts',
   'tests/extractors/engagement.test.ts',
   'tests/extractors/runner.test.ts',
+  // Keyed extractor runs for replayed Workflow steps (#379, B2).
+  'tests/extractors/keyed-run.test.ts',
   // Batched feature and provenance writes (#378).
   'tests/extractors/feature-batch.test.ts',
   'tests/extractors/pair-provenance.test.ts',
@@ -124,6 +126,10 @@ const nodeSuites = [
   'tests/workflows/handoff-expiry.test.ts',
   // Attribution Workflow steps against real MySQL with a replaying fake step (#379, exit criterion 3).
   'tests/workflows/attribution-steps.test.ts',
+  // Ingest Workflow steps against real MySQL, replaying fake step, fault injection (#379, B2).
+  'tests/workflows/ingest-steps.test.ts',
+  // POST /ingest/apify: Workflow start, create-after-auth-and-seal, no usable blob refuses (#379, B2).
+  'tests/ingest/workflow-handler.test.ts',
   // POST /attribute: Workflow start, BYOK stays inline, create-after-auth-and-seal (#379).
   'tests/attribution/workflow-handler.test.ts',
   // Workflow-ready wrangler.toml.example: cron required with the binding (#379).
@@ -226,6 +232,14 @@ export default defineConfig({
           name: 'workflows-attribution',
           pool: 'workers',
           include: ['tests/workflows/attribution/*.test.ts'],
+        },
+      },
+      {
+        plugins: [cloudflareTest({ wrangler: { configPath: './tests/workflows/ingest/wrangler.test.toml' } })],
+        test: {
+          name: 'workflows-ingest',
+          pool: 'workers',
+          include: ['tests/workflows/ingest/*.test.ts'],
         },
       },
       {

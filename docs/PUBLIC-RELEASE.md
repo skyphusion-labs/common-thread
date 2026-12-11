@@ -11,7 +11,7 @@ happy-path), `docs/PRIVACY.md` / `docs/ACCEPTABLE-USE.md` (policy).
 pass complete (no open CRITICAL/HIGH); **#187 closed** as completed. Tag-gated
 deploy of Workers + fleet container images. **workers_dev closed** for prod/ops.
 **WAF + rate limits applied.** **npm** `@skyphusion/common-thread-verify@0.1.0`.
-Positive BYOK E2E (CF AIG Run token) and encrypted VPC ingest smoke PASS.
+Positive BYOK E2E (CF AIG Run token) and encrypted VPC ingest smoke PASS (historical: ingest is a Workflow since #379, PR B2).
 Optional later: legal controller/processor wording if scaled; UI-vs-API stays
 Option 1 (UI public; API contact-gated). Detail below.
 
@@ -33,7 +33,7 @@ Option 1 (UI public; API contact-gated). Detail below.
 | Deterministic extractors | GO | Resource caps in Worker (#189): seeds / ingest items / attribution pairs. WAF still front-line. |
 | Attribution reasoner (§7) | GO | Citation-required, declines rather than guesses; BYOK SSRF guard verified. |
 | Archive / R2 | GO | Content-addressed, hash re-verified on read; BYOK keys never persisted. |
-| VPC ingest / PDF / attribution | **GO** | Containers internal-only (`[[vpc_services]]`, no public :8080/:8081/:8082). Encrypted inv ingest uses **key-on-dispatch** (#246/#250/#251): Worker seals key under `INGEST_SECRET`, containers unseal for job lifetime. Visitor BYOK attribution stays Worker-sync (no host AI secrets). wkhtmltopdf SSRF locked. |
+| Ingest / PDF / attribution | **GO** (updated #379) | Ingest and server-key attribution are Cloudflare Workflows; the PDF container is internal-only (`[[vpc_services]]`, no public port). Encrypted inv uses a sealed key handoff that dies with the job (`docs/ENCRYPTION-AT-REST.md`). The ingest container and `INGEST_SECRET` were removed (historical text: key-on-dispatch under #246/#250/#251). Visitor BYOK attribution stays Worker-sync (no host AI secrets). wkhtmltopdf SSRF locked. |
 | Offline verifier package | **GO** | Published `@skyphusion/common-thread-verify@0.1.0` (`verify-v0.1.0`, 2026-08-04). |
 | Encryption at rest (§3.5) | **GO** | Conclusion + features/basis/events/metadata (#228 / #244). VPC key-on-dispatch (#246) for encrypted inv when request holds key. |
 | CORS / origin | GO | Prod `CORS_ALLOWED_ORIGINS=""` (browser API blocked); never `*`-with-credentials. |

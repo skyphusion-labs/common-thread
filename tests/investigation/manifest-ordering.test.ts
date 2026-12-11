@@ -2,10 +2,11 @@
  * Order of manifest append, seal and purge across MySQL, R2 and the manifest
  * coordinator (#376; paper §3.1, §3.1.1, §3.1.2). Synthetic data only.
  *
- * "Inline" writes go through ManifestStore with the SQL row-lock guard. "Remote"
- * writes go through the INGEST_SECRET route that the VPC container uses. Both
+ * "Inline" writes go through ManifestStore with the SQL row-lock guard. "Workflow"
+ * writes are what an ingest Workflow step does (#379): the same store with the
+ * running-job check under the lock and an idempotency key on the append. Both
  * reach the coordinator through the same guard, so each ordering test runs on
- * both.
+ * both. The remote append route of the ingest container is gone.
  */
 import { describe, expect, it } from 'vitest';
 import worker from '../../implementation/workers/index';
@@ -18,7 +19,7 @@ import {
 import { resolveDatabase, type DatabaseClient } from '../../implementation/db';
 import { hashAccessToken } from '../../implementation/investigations/access';
 import { investigationManifestPath, encryptedArtifactPrefix } from '../../implementation/archive/paths';
-import { manifestStoreFor } from '../../implementation/ingest/manifest-env';
+import { appendKeySource, manifestStoreFor } from '../../implementation/ingest/manifest-env';
 import { purgeInvestigation } from '../../implementation/investigations/purge';
 import { sealInvestigation } from '../../implementation/investigations/seal';
 import {
@@ -31,7 +32,6 @@ import { enqueueAttributionJob } from '../../implementation/attribution/enqueue'
 import { beginExtractorRun } from '../../implementation/extractors/run-record';
 import type { Env } from '../../implementation/workers/index';
 
-const SECRET = 'synthetic-ingest-secret';
 const BOUND_MS = 300;
 
 function uid(prefix: string): string {
@@ -87,7 +87,7 @@ interface Harness {
   reached: Promise<void>;
   release: () => void;
   appendInline(line: string): Promise<Outcome>;
-  appendRemote(line: string): Promise<Outcome>;
+  appendWorkflow(line: string): Promise<Outcome>;
   fetchAs(method: string, path: string, init?: RequestInit): Promise<Response>;
 }
 
@@ -102,7 +102,6 @@ async function harness(prefix: string, options: { hold?: boolean; encrypted?: bo
   const namespace = fakeCoordinatorNamespace(gate.bucket);
   const workerEnv: Env = {
     ...env,
-    INGEST_SECRET: SECRET,
     MANIFEST_COORDINATOR: namespace,
     MANIFEST_LOCK_BOUND_MS: String(BOUND_MS),
   };
@@ -139,21 +138,25 @@ async function harness(prefix: string, options: { hold?: boolean; encrypted?: bo
         return toOutcome(err);
       }
     },
-    async appendRemote(line) {
+    async appendWorkflow(line) {
       const jobId = await createJob(id);
-      const res = await worker.fetch(
-        new Request(`http://localhost/internal/manifest/${id}/append`, {
-          method: 'POST',
-          headers: { Authorization: `Bearer ${SECRET}`, 'Content-Type': 'application/json' },
-          body: JSON.stringify({ jobId, line }),
-        }),
-        workerEnv
+      const store = manifestStoreFor(
+        {
+          ARCHIVE: env.ARCHIVE,
+          manifestDatabase: resolveDatabase(env.DB),
+          runningIngestJobId: jobId,
+          MANIFEST_COORDINATOR: namespace,
+          lockBoundMs: BOUND_MS,
+          appendKeys: appendKeySource(jobId, 'archive 0:twitter'),
+        },
+        id
       );
-      if (res.status === 204) return 'ok';
-      if (res.status === 503) return 'busy';
-      if (res.status === 409) return 'closed';
-      if (res.status === 403) return 'read_only';
-      throw new Error(`unexpected status ${res.status}`);
+      try {
+        await store.writeLine(line, `${jobId}:archive 0:twitter:0`);
+        return 'ok';
+      } catch (err) {
+        return toOutcome(err);
+      }
     },
     fetchAs: (method, path, init) =>
       worker.fetch(
@@ -167,8 +170,8 @@ async function harness(prefix: string, options: { hold?: boolean; encrypted?: bo
   };
 }
 
-describe.each(['Inline', 'Remote'] as const)('%s manifest append against seal and purge (#376)', (mode) => {
-  const append = (h: Harness, line: string) => (mode === 'Inline' ? h.appendInline(line) : h.appendRemote(line));
+describe.each(['Inline', 'Workflow'] as const)('%s manifest append against seal and purge (#376)', (mode) => {
+  const append = (h: Harness, line: string) => (mode === 'Inline' ? h.appendInline(line) : h.appendWorkflow(line));
 
   it('MUST 1: a manifest put that outlives its caller cannot land after a committed seal', async () => {
     const h = await harness(`m1-${mode}`, { hold: true });
@@ -263,40 +266,6 @@ describe.each(['Inline', 'Remote'] as const)('%s manifest append against seal an
   });
 });
 
-describe('MUST 5: remote entry branch and encrypted investigations (#376)', () => {
-  const entryFor = (id: string) => ({
-    hash: 'a'.repeat(64),
-    source: 'synthetic',
-    collectedAt: '2026-01-01T00:00:00.000Z',
-    investigationId: id,
-    collectionMethod: { tool: 'test', version: '1' },
-    status: 'present',
-  });
-  const post = async (h: Harness, jobId: string) => worker.fetch(
-    new Request(`http://localhost/internal/manifest/${h.id}/append`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${SECRET}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ jobId, entry: entryFor(h.id) }),
-    }),
-    h.workerEnv
-  );
-
-  it('refuses a plaintext entry for an encrypted investigation and adds no line', async () => {
-    const h = await harness('m5-enc', { encrypted: true });
-    const res = await post(h, await createJob(h.id));
-    expect(res.status).toBe(409);
-    expect(((await res.json()) as { code: string }).code).toBe('encrypted_requires_prepared_line');
-    expect(await manifestText(h.id)).toBeNull();
-  });
-
-  it('still accepts the entry for a plaintext investigation (control)', async () => {
-    const h = await harness('m5-plain');
-    const res = await post(h, await createJob(h.id));
-    expect(res.status).toBe(204);
-    expect((await manifestText(h.id))?.split('\n').filter(Boolean)).toHaveLength(1);
-  });
-});
-
 /** A client whose Nth transaction fails after its body ran, as a failed COMMIT does. */
 function failingCommit(real: DatabaseClient, failOn: number): DatabaseClient {
   let calls = 0;
@@ -329,7 +298,7 @@ describe('MUST 6: purge is re-drivable and an interrupted purge cannot be sealed
     const seal = await h.fetchAs('POST', `/investigations/${h.id}/seal`);
     expect(seal.status).toBe(403);
     expect(((await seal.json()) as { code: string }).code).toBe('read_only');
-    expect(await h.appendRemote(lineFor(h.id, 1))).toBe('read_only');
+    expect(await h.appendWorkflow(lineFor(h.id, 1))).toBe('read_only');
     expect(await h.appendInline(lineFor(h.id, 1))).toBe('read_only');
     await expect(testDb().withTransaction((tx) => lockIngestWrite(tx, h.id))).rejects.toMatchObject({ code: 'read_only' });
   }

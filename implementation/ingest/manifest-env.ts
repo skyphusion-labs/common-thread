@@ -12,10 +12,52 @@ export interface ArchiveManifestBinding {
   MANIFEST_COORDINATOR?: DurableObjectNamespace;
   /** Longest time, in ms, that a write holds the investigation row lock. Default 10000. */
   lockBoundMs?: number;
-  MANIFEST_REMOTE_APPEND?: {
-    appendUrl: string;
-    secret: string;
-    jobId: string;
+  /**
+   * Idempotency keys for manifest appends (#379). One source per Workflow step,
+   * shared by every store that step opens, so the Nth append of a step always
+   * gets the same key.
+   */
+  appendKeys?: AppendKeySource;
+}
+
+/** Deterministic keys: `<job>:<step>:<sha256 of the entry identity>`. */
+export interface AppendKeySource {
+  /**
+   * A lookup ('lookup') may repeat. An append ('append') names an entry the
+   * attempt writes: a second append for one key in one source throws, so a
+   * collision of two entries on one identity stops the step and never drops a
+   * line (#379, ernst REVIEW-CT1211K-482 K1).
+   */
+  keyFor(identity: string, use?: 'lookup' | 'append'): Promise<string>;
+  /** `<job>:<step>:`. */
+  prefix: string;
+}
+
+/**
+ * Keys name the entry, not its position (#379, ernst REVIEW-CT1211J-482 F1): an
+ * attempt of a step may make a different list of appends than the one before it
+ * (a best-effort image fetch that failed once and then worked), so the Nth append
+ * is not the same entry on every attempt. The identity is the tool, the source and
+ * the image type; the key is job, step and a SHA-256 of that identity. Never of
+ * the line, which has a fresh nonce when encrypted.
+ */
+export function appendKeySource(jobId: string, stepName: string): AppendKeySource {
+  const appended = new Set<string>();
+  return {
+    prefix: `${jobId}:${stepName}:`,
+    keyFor: async (identity, use = 'lookup') => {
+      const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(identity));
+      const hex = [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
+      const key = `${jobId}:${stepName}:${hex}`;
+      if (use === 'append') {
+        if (appended.has(key)) {
+          // Constant text: the identity holds an account name.
+          throw new Error('manifest append: two entries share one identity in one attempt');
+        }
+        appended.add(key);
+      }
+      return key;
+    },
   };
 }
 
@@ -84,30 +126,14 @@ export function manifestStoreFor(
     encKey: encKey ?? null,
     coordinator: env.MANIFEST_COORDINATOR,
     lockBoundMs: env.lockBoundMs,
-    remoteAppend: env.MANIFEST_REMOTE_APPEND,
-    // The remote callback takes the guard. Holding it before the callback would
-    // block the receiver on a lock owned by its caller.
+    appendKey: env.appendKeys ? (identity, use) => env.appendKeys!.keyFor(identity, use) : undefined,
+    appendKeyPrefix: env.appendKeys?.prefix,
     // Keep guarded appends sequential within each ingest invocation so waiting
     // database connections leave room for the lock holder's archive request.
-    guardAppend: db && !env.MANIFEST_REMOTE_APPEND
+    guardAppend: db
       ? guardInvestigationWrite(
         db, investigationId, env.expectedAccessTokenHash, env.runningIngestJobId, env.lockBoundMs
       )
       : undefined,
   });
-}
-
-export function buildManifestRemoteAppend(
-  baseUrl: string | undefined,
-  secret: string | undefined,
-  investigationId: string,
-  jobId: string
-): ArchiveManifestBinding['MANIFEST_REMOTE_APPEND'] {
-  if (!baseUrl || !secret) return undefined;
-  const base = baseUrl.replace(/\/$/, '');
-  return {
-    appendUrl: `${base}/${encodeURIComponent(investigationId)}/append`,
-    secret,
-    jobId,
-  };
 }

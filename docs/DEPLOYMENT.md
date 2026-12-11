@@ -68,14 +68,14 @@ npm run r2:create:prod
 |---------|------|----------|---------|
 | `DB` | Hyperdrive | Yes | MySQL (investigations, features, runs) |
 | `ARCHIVE` | R2 | Yes | Content-addressed artifact store |
-| `VPC_INGEST` | Workers VPC | No* | Remote ingest container |
+| `INGEST_WORKFLOW` | Workflow | No* | Ingest as a Workflow instance (#379); needs `MANIFEST_COORDINATOR`, the recovery cron, migrations 0022 to 0024 |
 | `VPC_PDF` | Workers VPC | No* | PDF/A evidence packets |
 
-\*Required for production-scale Apify ingest and `?format=pdf` packet export.
-Without VPC, local/small ingest runs inline in the Worker.
+\*Required for production-scale Apify ingest (`INGEST_WORKFLOW`) and `?format=pdf` packet export (`VPC_PDF`).
+Without the Workflow binding, local/small ingest runs inline in the Worker.
 
 **Vars:** `ENVIRONMENT`, `TRIAGE_MODEL`, `REASONING_MODEL`,
-`INGEST_WORKER_URL`, `PDF_WORKER_URL` (when VPC is enabled),
+`PDF_WORKER_URL` (when VPC is enabled),
 `CORS_ALLOWED_ORIGINS` (comma-separated browser origins; empty blocks direct
 browser API use).
 
@@ -87,15 +87,13 @@ browser API use).
 | `SIGNER_PRIVATE_KEY` | In-Worker evidence-packet signing (optional, §8.1.3); unset = packets unsigned |
 | `AI_GATEWAY_URL` | Server-side attribution (optional if users BYOK) |
 | `ANTHROPIC_API_KEY` | Server-side attribution (optional if users BYOK) |
-| `INGEST_SECRET` | VPC ingest container (required with `VPC_INGEST`) |
 | `PDF_SECRET` | VPC PDF container (required for `?format=pdf`) |
-| `WORKFLOW_HANDOFF_SECRET` | Wraps the investigation key for Workflow params (#379), at least 32 characters. Its own secret: never reuse `INGEST_SECRET`. Required for encrypted ingest and attribution through Workflows; without it those jobs refuse. |
+| `WORKFLOW_HANDOFF_SECRET` | Wraps the investigation key for Workflow params (#379), at least 32 characters. Its own secret: never reuse another secret. Required for encrypted ingest and attribution through Workflows; without it those jobs refuse. |
 
 ```bash
 wrangler secret put SIGNER_PUBLIC_KEY
 # Optional: enable in-Worker packet signing (else packets export unsigned):
 # wrangler secret put SIGNER_PRIVATE_KEY --env production
-wrangler secret put INGEST_SECRET --env production
 wrangler secret put PDF_SECRET --env production
 # Generate with `openssl rand -base64 48`; distinct from every other secret:
 wrangler secret put WORKFLOW_HANDOFF_SECRET --env production
@@ -198,19 +196,16 @@ production and operator configs in GitHub Actions secrets set it.
 
 ## 6. Workers VPC (optional)
 
-For large Apify exports and PDF evidence packets:
+For PDF evidence packets:
 
-1. Deploy `containers/ingest-worker/` and `containers/pdf-worker/` on your VPC fleet.
-2. Uncomment `[[vpc_services]]` blocks in `wrangler.toml` and set `service_id`.
-3. Set `INGEST_WORKER_URL` and `PDF_WORKER_URL` in `[vars]`.
-4. Set `INGEST_SECRET` and `PDF_SECRET` (required for container auth).
+1. Deploy `containers/pdf-worker/` on your VPC fleet.
+2. Uncomment the `VPC_PDF` `[[vpc_services]]` block in `wrangler.toml` and set `service_id`.
+3. Set `PDF_WORKER_URL` in `[vars]`.
+4. Set `PDF_SECRET` (required for container auth).
 
-For an existing VPC deployment, update the ingest container before the
-Worker that requires a job ID on manifest callbacks. The new container
-sends the job ID. Older Workers accept the extra field. Drain work from
-older containers before switching the Worker.
+Ingest does not use a container any more (#379, PR B2); see "Ingest Workflow" below.
 
-See `containers/ingest-worker/README.md` and `containers/pdf-worker/README.md`.
+See `containers/pdf-worker/README.md`.
 
 ### Attribution Workflow (#379)
 
@@ -232,6 +227,29 @@ Deploy order:
 
 Retention and visibility of Workflow state are in `docs/ENCRYPTION-AT-REST.md`
 ("Workflow instance state").
+
+### Ingest Workflow (#379, PR B2)
+
+Ingest runs as an `IngestWorkflow` instance when `INGEST_WORKFLOW` is bound. The
+ingest container, its VPC service (`VPC_INGEST`), `INGEST_WORKER_URL`,
+`PUBLIC_API_BASE_URL`, the `INGEST_SECRET` secret, the image workflow and the
+remote manifest append route are gone: remove them from the Worker configuration
+and from `wrangler secret`. The PDF container and `VPC_PDF` stay (they are not
+part of ingest).
+
+Deploy order:
+
+1. Apply migration 0024 (adds `extractor_runs.step_key` and a unique key on
+   (`ingest_job_id`, `step_key`); the previous Worker ignores both). Migrations
+   0022 and 0023 come first if not applied.
+2. Deploy the Worker with the `[[workflows]]` binding `INGEST_WORKFLOW` (class
+   `IngestWorkflow`, exported from the Worker entrypoint) and the
+   `MANIFEST_COORDINATOR` Durable Object. Ingest refuses without the
+   coordinator: a replayed manifest append can only be deduplicated there.
+3. Keep the recovery Cron Trigger. It is required with this binding.
+4. Let any job that the old container still holds finish first: the Worker no
+   longer dispatches to it. The recovery sweep fails a job that stopped
+   reporting.
 
 ### Workflow key handoff (#379)
 
@@ -301,7 +319,7 @@ attempt needs a new request.
 - [ ] Seal investigation → ingest/attribute disabled; results still readable
 - [ ] Evidence packet: JSON and Markdown download from Results tab
 - [ ] PDF download works if `VPC_PDF` + `PDF_SECRET` are configured
-- [ ] VPC ingest delegation works if `VPC_INGEST` + `INGEST_SECRET` are configured
+- [ ] Ingest runs as a Workflow instance if `INGEST_WORKFLOW` is bound (job reaches `completed`; the manifest has one line per artifact)
 
 ## 8. Local development
 

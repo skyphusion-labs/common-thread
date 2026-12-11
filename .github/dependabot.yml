@@ -38,16 +38,6 @@ updates:
           - "vitest"
           - "@vitest/*"
         update-types: ["minor", "patch"]
-  - package-ecosystem: docker
-    directories:
-      - "/containers/ingest-worker"
-    schedule:
-      interval: weekly
-    commit-message:
-      prefix: build
-    groups:
-      docker-images:
-        patterns: ["*"]
   # pdf-worker must stay on *-bookworm-slim: wkhtmltopdf is not in Debian trixie.
   - package-ecosystem: docker
     directory: "/containers/pdf-worker"

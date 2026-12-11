@@ -38,7 +38,6 @@ cover running and deploying the code.
 |------|-------------|
 | [../README.md](../README.md) | Project overview |
 | [../implementation/schema/README.md](../implementation/schema/README.md) | MySQL schema and Hyperdrive |
-| [../containers/ingest-worker/README.md](../containers/ingest-worker/README.md) | VPC ingest container |
 | [../containers/pdf-worker/README.md](../containers/pdf-worker/README.md) | VPC PDF/A renderer |
 | [../examples/README.md](../examples/README.md) | Case studies (synthetic §9 walkthrough) |
 | [../packages/common-thread-verify/README.md](../packages/common-thread-verify/README.md) | Offline evidence packet verifier (npm) |
@@ -53,7 +52,7 @@ cp web/wrangler.toml.example web/wrangler.toml
 ```
 
 **Backend bindings:** `DB` (Hyperdrive), `ARCHIVE` (R2). Optional:
-`VPC_INGEST`, `VPC_PDF` for production-scale ingest and PDF export.
+`INGEST_WORKFLOW` and `ATTRIBUTION_WORKFLOW` (Workflows; they need the `MANIFEST_COORDINATOR` Durable Object and the recovery cron), `VPC_PDF` for PDF export.
 
 **Web bindings:** `BACKEND` (service binding → backend Worker name). Production (retired 2026-11-09, Conrad; these hostnames no longer resolve):
 UI https://common-thread.skyphusion.org · API https://common-thread-backend.skyphusion.org

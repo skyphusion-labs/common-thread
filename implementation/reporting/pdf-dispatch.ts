@@ -1,17 +1,15 @@
 import type { PdfRenderHandoff } from './pdf-handoff';
 
 export interface PdfDispatchEnv {
-  /** Dedicated VPC binding for the PDF/A container (preferred). */
+  /** VPC binding for the PDF/A container. */
   VPC_PDF?: Fetcher;
-  /** Fallback when PDF shares the ingest VPC service. */
-  VPC_INGEST?: Fetcher;
   PDF_WORKER_URL?: string;
   /** Required for `?format=pdf` packet export. */
   PDF_SECRET?: string;
 }
 
 function pdfVpcFetcher(env: PdfDispatchEnv): Fetcher | undefined {
-  return env.VPC_PDF ?? env.VPC_INGEST;
+  return env.VPC_PDF;
 }
 
 export function vpcPdfEnabled(env: PdfDispatchEnv): boolean {
@@ -29,7 +27,7 @@ export async function dispatchPdfRender(
 ): Promise<Response> {
   const vpc = pdfVpcFetcher(env);
   if (!vpc) {
-    throw new Error('VPC_PDF (or VPC_INGEST) binding is not configured');
+    throw new Error('VPC_PDF binding is not configured');
   }
   if (!env.PDF_WORKER_URL) {
     throw new Error('PDF_WORKER_URL variable is not configured');

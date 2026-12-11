@@ -1,13 +1,13 @@
 /**
  * Shared Twitter ingest + extraction pipeline.
  *
- * Used by the Cloudflare Worker (inline local dev) and the self-hosted
- * ingest container (production). Archives per-account artifacts to R2,
+ * Used by the Cloudflare Worker (inline local dev) and by the ingest Workflow
+ * (production, #379). Archives per-account artifacts to R2,
  * registers seeds, and runs extractors.
  */
 
 import { registerIngestSeeds } from './register-seeds';
-import { manifestStoreFor, type ArchiveManifestBinding } from './manifest-env';
+import { manifestStoreFor, type AppendKeySource, type ArchiveManifestBinding } from './manifest-env';
 import { archiveColorPaletteCorpora } from './apify-color-palette-corpus';
 import type { R2BucketLike } from '../archive/store';
 import type { DatabaseClient } from '../db';
@@ -60,8 +60,6 @@ export interface IngestPipelineEnv {
   archive: R2BucketLike;
   /** Optional per-investigation append serializer (issue #70). */
   manifestCoordinator?: DurableObjectNamespace;
-  /** Remote manifest append via Worker DO proxy (issue #110, VPC ingest). */
-  manifestRemoteAppend?: ArchiveManifestBinding['MANIFEST_REMOTE_APPEND'];
 }
 
 export interface RunTwitterIngestPipelineContext {
@@ -79,6 +77,39 @@ export interface RunTwitterIngestPipelineContext {
   skipComplete?: boolean;
   /** A tracked ingest must still own its running job when it finishes. */
   requireRunningJob?: boolean;
+  /**
+   * Idempotency keys for the manifest appends of this call (#379). Set by the
+   * ingest Workflow, one source per step, so a replayed step appends nothing twice.
+   */
+  appendKeys?: AppendKeySource;
+  /** Names the extractor runs of this call inside a Workflow step (#379). */
+  stepKey?: string;
+}
+
+/**
+ * What the archive half of an ingest hands to its extract half. Counts and
+ * diagnostics only: a Workflow step returns it as its output (#379), so it holds
+ * no account name, no feature value and no payload.
+ */
+export interface IngestArchivePhase {
+  tweetsProcessed: number;
+  uniqueAccounts: number;
+  artifactsCreated: number;
+  seedsRegistered: number;
+  manifestHashes: string[];
+  /** Per-extractor run diagnostics (image decode coverage). Counts only. */
+  configurationByExtractor?: Record<string, Record<string, unknown>>;
+}
+
+/** Account, event, pair and engagement runs of the extract half. */
+export interface IngestExtractPhase {
+  extractorsRan: boolean;
+  accountExtractorRuns?: unknown[];
+  eventExtractorRuns?: unknown[];
+  pairExtractorRuns?: unknown[];
+  engagementPairExtractorRuns?: unknown[];
+  pairExtractorsSkipped?: boolean;
+  pairExtractorsSkippedReason?: string;
 }
 
 export interface TwitterIngestPipelineResult {
@@ -111,14 +142,40 @@ function manifestBinding(
     expectedAccessTokenHash: ctx.expectedAccessTokenHash,
     runningIngestJobId: ctx.requireRunningJob ? ctx.jobId : undefined,
     MANIFEST_COORDINATOR: env.manifestCoordinator,
-    MANIFEST_REMOTE_APPEND: env.manifestRemoteAppend,
+    appendKeys: ctx.appendKeys,
   };
 }
 
+/**
+ * The whole twitter pipeline: archive half, extract half, then completion.
+ * The ingest Workflow runs the halves as separate steps (#379).
+ */
 export async function runTwitterIngestPipeline(
   env: IngestPipelineEnv,
   ctx: RunTwitterIngestPipelineContext
 ): Promise<TwitterIngestPipelineResult> {
+  const archived = await archiveTwitterIngest(env, ctx);
+  const extracted = await extractTwitterIngest(env, ctx, archived);
+  if (!ctx.skipComplete) {
+    await completeIngestJob(env.db, ctx.jobId, archived.manifestHashes, ctx.requireRunningJob ?? false);
+  }
+  return {
+    investigationId: ctx.investigationId,
+    rawPayloadHash: ctx.rawHash,
+    tweetsProcessed: archived.tweetsProcessed,
+    uniqueAccounts: archived.uniqueAccounts,
+    artifactsCreated: archived.artifactsCreated,
+    seedsRegistered: archived.seedsRegistered,
+    jobId: ctx.jobId,
+    ...extracted,
+  };
+}
+
+/** Archive half (§3.1, §5.4): manifest entries, artifacts, seeds, job manifest hashes. */
+export async function archiveTwitterIngest(
+  env: IngestPipelineEnv,
+  ctx: RunTwitterIngestPipelineContext
+): Promise<IngestArchivePhase> {
   const now = ctx.now ?? new Date().toISOString();
   const parsedTweets = ctx.parsedTweets ?? parseApifyTwitterItems(ctx.payload);
   const handles = ctx.handles ?? extractAllHandlesFromApifyTwitter(ctx.payload);
@@ -216,14 +273,19 @@ export async function runTwitterIngestPipeline(
     }
   );
 
-  const manifestHashes = [
-    ...timelineArchive.manifestHashes,
-    ...profileArchive.manifestHashes,
-    ...imageCorpusArchive.manifestHashes,
-    ...exifCorpusArchive.manifestHashes,
-    ...colorPaletteArchive.manifestHashes,
-    ...networkArchive.manifestHashes,
-  ];
+  // A keyed step names the entries the log holds for it, across every attempt;
+  // an attempt that saw different network answers may have made fewer or other appends.
+  const applied = await manifest.appliedHashes();
+  const manifestHashes = applied
+    ? applied.filter((hash) => hash !== ctx.rawHash)
+    : [
+        ...timelineArchive.manifestHashes,
+        ...profileArchive.manifestHashes,
+        ...imageCorpusArchive.manifestHashes,
+        ...exifCorpusArchive.manifestHashes,
+        ...colorPaletteArchive.manifestHashes,
+        ...networkArchive.manifestHashes,
+      ];
   const artifactsCreated =
     timelineArchive.artifactsCreated +
     profileArchive.artifactsCreated +
@@ -244,6 +306,25 @@ export async function runTwitterIngestPipeline(
 
   await recordIngestManifestHashes(env.db, ctx.jobId, ctx.investigationId, manifestHashes);
 
+  return {
+    tweetsProcessed: parsedTweets.length,
+    uniqueAccounts: handles.length,
+    artifactsCreated,
+    seedsRegistered,
+    manifestHashes,
+    configurationByExtractor: {
+      [POSTED_IMAGE_CORPUS_EXTRACTOR_NAME]: { image_decode: imageDecodeCoverage },
+    },
+  };
+}
+
+/** Extract half (§4, §6): the extractor runs over the manifest the archive half wrote. */
+export async function extractTwitterIngest(
+  env: IngestPipelineEnv,
+  ctx: RunTwitterIngestPipelineContext,
+  archived: Pick<IngestArchivePhase, 'configurationByExtractor'>
+): Promise<IngestExtractPhase> {
+  const handles = ctx.handles ?? extractAllHandlesFromApifyTwitter(ctx.payload);
   const accountExtractors = hasNetworkData(ctx.payload)
     ? TWITTER_ACCOUNT_EXTRACTORS
     : TWITTER_ACCOUNT_EXTRACTORS.filter((extractor) => !NETWORK_EXTRACTORS.includes(extractor));
@@ -255,9 +336,8 @@ export async function runTwitterIngestPipeline(
     investigationId: ctx.investigationId,
     ingestJobId: ctx.requireRunningJob ? ctx.jobId : undefined,
     extractors: accountExtractors,
-    configurationByExtractor: new Map([
-      [POSTED_IMAGE_CORPUS_EXTRACTOR_NAME, { image_decode: imageDecodeCoverage }],
-    ]),
+    stepKey: ctx.stepKey,
+    configurationByExtractor: new Map(Object.entries(archived.configurationByExtractor ?? {})),
     accountFilter: handles.length > 0 ? handles : undefined,
     encKey,
   });
@@ -266,6 +346,7 @@ export async function runTwitterIngestPipeline(
     // §4.2.2: no-op when metadata_json.triggering_events is empty (§6.4.6)
     investigationId: ctx.investigationId,
     ingestJobId: ctx.requireRunningJob ? ctx.jobId : undefined,
+    stepKey: ctx.stepKey,
     accountFilter: handles.length > 0 ? handles : undefined,
     encKey,
   });
@@ -273,6 +354,7 @@ export async function runTwitterIngestPipeline(
   const eventRuns = await runEventExtractors(runnerEnv, {
     investigationId: ctx.investigationId,
     ingestJobId: ctx.requireRunningJob ? ctx.jobId : undefined,
+    stepKey: ctx.stepKey,
     extractors: TWITTER_EVENT_EXTRACTORS,
     accountFilter: handles.length > 0 ? handles : undefined,
     encKey,
@@ -287,6 +369,7 @@ export async function runTwitterIngestPipeline(
     pairRuns = await runPairExtractors(runnerEnv, {
       investigationId: ctx.investigationId,
       ingestJobId: ctx.requireRunningJob ? ctx.jobId : undefined,
+      stepKey: ctx.stepKey,
       extractors: TWITTER_PAIR_EXTRACTORS,
       accountFilter: handles.length > 0 ? handles : undefined,
       encKey,
@@ -294,6 +377,7 @@ export async function runTwitterIngestPipeline(
     engagementPairRuns = await runEngagementPairExtractors(runnerEnv, {
       investigationId: ctx.investigationId,
       ingestJobId: ctx.requireRunningJob ? ctx.jobId : undefined,
+      stepKey: ctx.stepKey,
       extractors: TWITTER_ENGAGEMENT_PAIR_EXTRACTORS,
       accountFilter: handles.length > 0 ? handles : undefined,
       encKey,
@@ -303,18 +387,7 @@ export async function runTwitterIngestPipeline(
     pairExtractorsSkippedReason = `Pair extractors require at least 2 accounts; got ${handles.length}`;
   }
 
-  if (!ctx.skipComplete) {
-    await completeIngestJob(env.db, ctx.jobId, manifestHashes, ctx.requireRunningJob ?? false);
-  }
-
   return {
-    investigationId: ctx.investigationId,
-    rawPayloadHash: ctx.rawHash,
-    tweetsProcessed: parsedTweets.length,
-    uniqueAccounts: handles.length,
-    artifactsCreated,
-    seedsRegistered,
-    jobId: ctx.jobId,
     extractorsRan: true,
     accountExtractorRuns: accountRuns,
     eventExtractorRuns: eventRuns,

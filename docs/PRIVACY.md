@@ -173,13 +173,12 @@ material. The object key still contains the plaintext hash, so the host can test
 known artifact was stored. The host cannot read the bytes. Legacy objects written before
 this encryption still read as plaintext.
 
-Two more limits. The key leaves the Worker, sealed, when work is handed to our own ingest
-container (and exists in its memory for the length of the job), and when a server-key
-attribution job runs as a Cloudflare Workflow. For a Workflow job the sealed key sits in the
-instance's stored params for the length of the job. It is wrapped under a per-job salt that we
+Two more limits. The key leaves the Worker, sealed, when ingest or a server-key attribution
+job runs as a Cloudflare Workflow. For a Workflow job the sealed key sits in the
+instance's stored params for the length of the job. (There is no ingest container any more.) It is wrapped under a per-job salt that we
 delete when the job ends, so the copy that Cloudflare retains afterwards (3 days on Workers
 Free, 7 days by default on Workers Paid) cannot be opened. Anyone with access to the
-Cloudflare account can see the params, which hold ids and that sealed blob only; step results
+Cloudflare account can see the params (Cloudflare's documentation does not say who can read instance state, so we assume every account member and every API token with Workflows access can; see [Workflow limits](https://developers.cloudflare.com/workflows/reference/limits/), and we do not delete instances early because the sealed copy is already dead), which hold ids and that sealed blob only; step results
 hold counts, never feature values or model output. And investigations created before
 encryption shipped, if any remain, are not encrypted at all.
 
