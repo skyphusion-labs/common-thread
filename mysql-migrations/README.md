@@ -3,7 +3,7 @@
 Migrations **0001 through 0006** are folded into the base schema at
 [`mysql-schema.sql`](../mysql-schema.sql). Fresh installs via
 `npm run db:migrate` or the docker-entrypoint init hook already include
-everything through schema version **0021**.
+everything through schema version **0022**.
 
 `npm run db:migrate` applies the squashed schema, then runs any pending
 incremental scripts (same pattern as vivijure's `wrangler d1 migrations apply`:
@@ -29,6 +29,7 @@ databases that were created before those columns landed:
 | `0019_investigation_archive_generation.sql` | Store the archive generation for each new investigation (§3.1.1, §3.1.2) |
 | `0020_retired_archive_generations.sql` | Keep retired archive generations available for cleanup (§3.1) |
 | `0021_investigation_purging_status.sql` | Add the `purging` status so an interrupted purge cannot be sealed or written (§3.1) |
+| `0022_workflow_key_handoffs.sql` | Per-job salt that makes the Workflow key handoff dead after job end, seal and purge (#379) |
 
 Pause seed writes before applying migration 0015 so new duplicate rows
 cannot arrive between cleanup and index creation. Apply it before deploying
@@ -48,6 +49,10 @@ The new column allows NULL for investigations created before this update.
 Apply migration 0020 before deploying the Worker that records archive
 generations during purge.
 
+Apply migration 0022 before deploying the Worker that creates Workflow key
+handoffs. It adds a table only; the previous Worker ignores it. Purge deletes
+from the table, so deploy the Worker that knows it after the migration, never before.
+
 For an existing database, run `node scripts/apply-mysql-migrations.mjs`
 with `MYSQL_URL` set, or apply the pending migrations in order:
 
@@ -66,6 +71,8 @@ mysql -h HOST -u USER -p common_thread < mysql-migrations/0017_job_heartbeats.sq
 mysql -h HOST -u USER -p common_thread < mysql-migrations/0018_extractor_run_ingest_jobs.sql
 mysql -h HOST -u USER -p common_thread < mysql-migrations/0019_investigation_archive_generation.sql
 mysql -h HOST -u USER -p common_thread < mysql-migrations/0020_retired_archive_generations.sql
+mysql -h HOST -u USER -p common_thread < mysql-migrations/0021_investigation_purging_status.sql
+mysql -h HOST -u USER -p common_thread < mysql-migrations/0022_workflow_key_handoffs.sql
 ```
 
 Verify:

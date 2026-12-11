@@ -1,3 +1,4 @@
+import { deleteEndedWorkflowKeyHandoffs } from '../crypto/workflow-handoff';
 import type { DatabaseClient } from '../db';
 import { errorCodes } from '../error-codes';
 
@@ -75,6 +76,8 @@ export async function recoverStalledJobs(db: DatabaseClient, now = new Date()): 
     recovered += queued.meta.changes + running.meta.changes;
   }
   await reconcileExtractorRuns(db);
+  // A job that ended on any path loses its Workflow key salt (#379).
+  await deleteEndedWorkflowKeyHandoffs(db);
   return recovered;
 }
 

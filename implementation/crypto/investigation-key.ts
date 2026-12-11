@@ -231,6 +231,36 @@ export async function unsealInvestigationKeyFromVpcHandoff(
   return key;
 }
 
+/**
+ * Raw 32 bytes of the investigation key, for the Workflow key handoff
+ * (implementation/crypto/workflow-handoff.ts, #379). The caller must wrap the
+ * bytes at once and zero the buffer. The request-scoped key stays
+ * non-extractable; this derivation is a separate, temporary one.
+ */
+export async function exportInvestigationKeyBytes(
+  accessToken: string,
+  investigationId: string
+): Promise<Uint8Array> {
+  const ikm = await crypto.subtle.importKey('raw', encoder.encode(accessToken), 'HKDF', false, ['deriveKey']);
+  const extractable = await crypto.subtle.deriveKey(
+    {
+      name: 'HKDF',
+      hash: 'SHA-256',
+      salt: encoder.encode(investigationId),
+      info: encoder.encode(HKDF_INFO),
+    },
+    ikm,
+    { name: 'AES-GCM', length: 256 },
+    true,
+    ['encrypt', 'decrypt']
+  );
+  const raw = new Uint8Array((await crypto.subtle.exportKey('raw', extractable)) as ArrayBuffer);
+  if (raw.byteLength !== 32) {
+    throw new Error(`exportInvestigationKeyBytes: expected 32-byte key, got ${raw.byteLength}`);
+  }
+  return raw;
+}
+
 /** True if a stored string is an encrypted cell (vs legacy plaintext). */
 export function isEncryptedCell(value: string | null | undefined): boolean {
   return typeof value === 'string' && value.startsWith(CELL_PREFIX);

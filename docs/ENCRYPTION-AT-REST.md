@@ -133,6 +133,53 @@ Pack/read seam: `implementation/crypto/feature-cells.ts`.
   does not add a new public attack surface. mTLS / per-investigation MFA for
   container entry is out of scope for this change.
 
+## Workflow key handoff (#379)
+
+A Cloudflare Workflow instance keeps its params after the job ends, for a
+retention period set by the platform. So the key cannot go into Workflow state
+under a static Worker secret: the blob would stay openable for as long as the
+state is retained. The Workflow handoff (`implementation/crypto/workflow-handoff.ts`)
+makes the blob die with the job:
+
+- Wrapping key: `HKDF-SHA256(ikm=WORKFLOW_HANDOFF_SECRET, salt=<per-job random
+  32 bytes>, info="ct/workflow-handoff-wrap/v1|<kind>")`. A dedicated secret and
+  a new HKDF label; `INGEST_SECRET`, `ATTRIBUTION_SECRET` and the VPC label are
+  not used.
+- Blob: `wf-key-handoff:v1:<base64url(nonce || AES-GCM(key))>`. The AAD is
+  `["ct/workflow-handoff/v1", investigationId, jobId, kind]`, where `kind` is
+  `ingest` or `attribution`. A blob from job A does not open in job B of the same
+  investigation, and an ingest blob does not open as attribution.
+- Per-job salt: the random salt is stored only in `workflow_key_handoffs`
+  (MySQL, migration 0022). The row holds a salt, never the key or a token. The
+  blob goes into Workflow params.
+- Death of the blob: the row is deleted when the job completes or fails, when the
+  investigation is sealed (same transaction as the seal), when it is purged, and
+  by the recovery sweep for a job that ended on another path. After the delete,
+  the blob plus every Worker secret cannot give the key. Before the delete, an
+  open is still refused unless the row exists, the job of that kind is queued or
+  running, and the investigation is active. This check reads the origin: the
+  open runs its SELECT inside a transaction (Hyperdrive never caches a query in
+  an explicit transaction), and `openWorkflowKeyHandoff` accepts only a client
+  that can open one. A plain SELECT could be served from the Hyperdrive query
+  cache for its TTL after the job ended, so "dead even before the delete lands"
+  holds only because of this transactional read. The same is true of any other
+  read path: if one ever returned `job_salt` through a plain SELECT, a cached
+  salt could stay in Hyperdrive for the cache TTL after the delete. No other
+  path reads `job_salt` today. Keep it so.
+- Create gate: `createWorkflowKeyHandoff` inserts only if the investigation is
+  active, and the SELECT takes a shared lock on the investigation row
+  (`FOR SHARE`). Seal holds that row `FOR UPDATE`, so a create waits for a seal
+  and then sees `sealed`, at `REPEATABLE READ` and at `READ COMMITTED`. The gate
+  does not depend on the server isolation level.
+
+What this does not do: while a job runs, a holder of the blob, the Worker
+secrets and read access to MySQL can open the key. The seal and purge deletes do
+not reach a copy of the database that an attacker took earlier together with the
+blob and the secrets. The Workflow state itself stays readable by account
+members and tokens with Workflows read; it holds ids and this blob only. The
+Workflow steps that use the handoff, their retention statement and the removal
+of the container path land in the next PR of #379.
+
 ## Backward compatibility
 
 `crypto_version` NULL means a legacy plaintext investigation (created before

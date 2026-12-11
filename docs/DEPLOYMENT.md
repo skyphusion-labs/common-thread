@@ -89,6 +89,7 @@ browser API use).
 | `ANTHROPIC_API_KEY` | Server-side attribution (optional if users BYOK) |
 | `INGEST_SECRET` | VPC ingest container (required with `VPC_INGEST`) |
 | `PDF_SECRET` | VPC PDF container (required for `?format=pdf`) |
+| `WORKFLOW_HANDOFF_SECRET` | Wraps the investigation key for Workflow params (#379). Its own secret: never reuse `INGEST_SECRET` or `ATTRIBUTION_SECRET`. Required for encrypted ingest and attribution through Workflows; without it those jobs refuse. |
 
 ```bash
 wrangler secret put SIGNER_PUBLIC_KEY
@@ -96,6 +97,8 @@ wrangler secret put SIGNER_PUBLIC_KEY
 # wrangler secret put SIGNER_PRIVATE_KEY --env production
 wrangler secret put INGEST_SECRET --env production
 wrangler secret put PDF_SECRET --env production
+# Generate with `openssl rand -base64 48`; distinct from every other secret:
+wrangler secret put WORKFLOW_HANDOFF_SECRET --env production
 # Optional if not using web BYOK:
 wrangler secret put AI_GATEWAY_URL --env production
 wrangler secret put ANTHROPIC_API_KEY --env production
@@ -208,6 +211,17 @@ sends the job ID. Older Workers accept the extra field. Drain work from
 older containers before switching the Worker.
 
 See `containers/ingest-worker/README.md` and `containers/pdf-worker/README.md`.
+
+### Workflow key handoff (#379)
+
+Apply migration 0022 before you deploy the Worker. It adds
+`workflow_key_handoffs`; seal, purge and the job-end paths delete from it, so a
+Worker that knows the table must not run before the migration. The previous
+Worker ignores the table, so the migration is safe to apply first.
+
+Set `WORKFLOW_HANDOFF_SECRET` before any encrypted Workflow job runs. Rotating
+it makes the blobs of running jobs unreadable; those jobs fail and are retried
+by a new request. Wait until no Workflow job is running before you rotate it.
 
 ### Manifest order for seal and purge
 

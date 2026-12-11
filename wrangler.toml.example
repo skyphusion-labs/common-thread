@@ -244,6 +244,9 @@ enabled = true
 # SIGNER_ID           -- optional signer identity recorded in packet signatures
 # INGEST_SECRET       — VPC ingest container auth (required with VPC_INGEST)
 # PDF_SECRET          — VPC PDF container auth (?format=pdf)
+# WORKFLOW_HANDOFF_SECRET -- wraps the investigation key in Workflow params (#379).
+#                        Its own secret; never reuse INGEST_SECRET/ATTRIBUTION_SECRET.
+#                        Needs migration 0022 first. Not a binding: no wrangler.toml entry.
 
 # =============================================================================
 # Operator (env.operator) -- account owner PRIVATE keyless attribution instance
