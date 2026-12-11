@@ -393,15 +393,32 @@ Scope the production `CLOUDFLARE_API_TOKEN` to these permissions only:
 
 | Permission | Resource |
 |---|---|
-| Workers Scripts Edit, per script (Individual Workers Editor) | the two production Worker scripts only |
+| Workers Scripts Write | the account |
 | Hyperdrive Read, Account Settings Read | the account |
 | Workers Routes Edit | the zone of the production hosts |
 
-Cloudflare can limit a token to named Worker scripts. So a separate token for
-each deploy target contains the script edit right; it is not only an audit
-trail. Do not give the token account-wide Workers edit, token, member, DNS or
-Access permissions. Limit: Workers Routes Edit covers the whole zone. A
-narrower grant is tracked as a follow-up.
+The token must hold Workers Scripts Write at the account level, because the
+backend Worker binds Cloudflare Workflows (`ATTRIBUTION_WORKFLOW`,
+`INGEST_WORKFLOW`, #379). `wrangler deploy` creates or updates each Workflow
+through `/accounts/{account}/workflows/{name}`. That API refuses a token that
+has only a per-script grant (Individual Workers Editor): it returns
+`not_entitled` (code 10105), also when the Workflow exists already (measured
+on the v0.8.0 deploy, CR #483).
+
+Limit: this grant reaches every Worker script on the account, not only the two
+common-thread scripts. The per-script containment of #398 does not hold for
+this token. The remaining guards are the required reviewer on both production
+environments (every tag deploy needs an approval) and the environment-only
+secret. If Cloudflare adds a per-script grant that the Workflows API accepts,
+narrow the token again.
+
+Do not give the token token, member, DNS or Access permissions. Limit:
+Workers Routes Edit covers the whole zone. A narrower grant is tracked as a
+follow-up.
+
+A new `[[env.production.workflows]]` entry needs no separate create step:
+the tag deploy creates the Workflow with this token. Add the entry in the same
+release that exports its class from the Worker entrypoint.
 
 Set these secrets in both production environments:
 
@@ -518,8 +535,10 @@ common-thread-ops.skyphusion.org   OPS web (env.operator), behind CF Access (own
   Set `CLOUDFLARE_OPERATOR_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`,
   `COMMON_THREAD_OPS_BACKEND_WRANGLER`, and
   `COMMON_THREAD_OPS_WEB_WRANGLER` in that environment. Scope the token
-  the same way as the production token, to the two operator Worker scripts
-  only. Do not reuse the production token. Remove any repository copies
+  the same way as the production token. A per-script grant on the two
+  operator Worker scripts is enough only while the operator backend binds no
+  Workflow; with a Workflow binding it needs account-level Workers Scripts
+  Write (see the production token above). Do not reuse the production token. Remove any repository copies
   of the operator configuration secrets. The backend deploys before the web.
 - Cloudflare Access gates the operator host.
   The procedure for Access and operator secrets is not in this public repository.
