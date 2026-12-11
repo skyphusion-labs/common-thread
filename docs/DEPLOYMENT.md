@@ -403,22 +403,42 @@ backend Worker binds Cloudflare Workflows (`ATTRIBUTION_WORKFLOW`,
 through `/accounts/{account}/workflows/{name}`. That API refuses a token that
 has only a per-script grant (Individual Workers Editor): it returns
 `not_entitled` (code 10105), also when the Workflow exists already (measured
-on the v0.8.0 deploy, CR #483).
+on the v0.8.0 deploy, run 48777075288 attempts 1 and 2, CR #483). The
+Workflows for v0.8.0 were created once with an account-level lead token. The
+widened token then UPDATED both on the completed deploy (run 48777075288
+attempt 4, version `14d3a1a8`). Not measured: this token CREATING a new
+Workflow; if a later deploy fails on a new Workflow, create it once with an
+account-level token as in CR #483.
 
 Limit: this grant reaches every Worker script on the account, not only the two
-common-thread scripts. The per-script containment of #398 does not hold for
-this token. The remaining guards are the required reviewer on both production
-environments (every tag deploy needs an approval) and the environment-only
-secret. If Cloudflare adds a per-script grant that the Workflows API accepts,
-narrow the token again.
+common-thread scripts. A holder of the token can replace the code of any Worker
+on the account. That code then runs with that Worker's bindings and secrets, so
+the reach is the account's Worker data (databases, buckets, secrets), not only
+scripts. The per-script containment of #398 does not hold for this token. The
+production deploy job also runs `npm ci` and the build next to the token, so
+every dependency in that job has the same reach. Remaining guards:
+
+- The required reviewers on both production environments: every tag deploy
+  needs an approval.
+- The deploy secrets exist only in the two production environments.
+- The organization tag ruleset limits who can create a `v*` tag. Its bypass
+  list is tracked in #486.
+- The check that the tag commit is on `main` runs in the workflow file AT THE
+  TAG, so a tag on a changed workflow can skip it. Before you approve a
+  deploy, confirm that the tag commit is on `main`
+  (`git merge-base --is-ancestor <tag> origin/main`).
+
+If Cloudflare adds a per-script grant that the Workflows API accepts, narrow
+the token again. Follow-ups (drop the redundant per-script grant, test a
+narrower permission, a rotation date): #486.
 
 Do not give the token token, member, DNS or Access permissions. Limit:
 Workers Routes Edit covers the whole zone. A narrower grant is tracked as a
 follow-up.
 
-A new `[[env.production.workflows]]` entry needs no separate create step:
-the tag deploy creates the Workflow with this token. Add the entry in the same
-release that exports its class from the Worker entrypoint.
+A new `[[env.production.workflows]]` entry: add it in the same release that
+exports its class from the Worker entrypoint. The tag deploy should create the
+Workflow with this token (not measured yet, see above).
 
 Set these secrets in both production environments:
 
@@ -535,10 +555,12 @@ common-thread-ops.skyphusion.org   OPS web (env.operator), behind CF Access (own
   Set `CLOUDFLARE_OPERATOR_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`,
   `COMMON_THREAD_OPS_BACKEND_WRANGLER`, and
   `COMMON_THREAD_OPS_WEB_WRANGLER` in that environment. Scope the token
-  the same way as the production token. A per-script grant on the two
-  operator Worker scripts is enough only while the operator backend binds no
-  Workflow; with a Workflow binding it needs account-level Workers Scripts
-  Write (see the production token above). Do not reuse the production token. Remove any repository copies
+  the same way as the production token. `wrangler.toml.example` binds two
+  Workflows in `env.operator`, so the operator token needs account-level
+  Workers Scripts Write too (see the production token above); a per-script
+  grant works only for an operator backend without Workflows. With the
+  account-level grant a separate token is an audit trail, not containment
+  (#470). Do not reuse the production token. Remove any repository copies
   of the operator configuration secrets. The backend deploys before the web.
 - Cloudflare Access gates the operator host.
   The procedure for Access and operator secrets is not in this public repository.
