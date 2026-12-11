@@ -487,7 +487,7 @@ function handleListingDisabled(): Response {
 
 async function handleCreateInvestigation(ctx: RouteContext): Promise<Response> {
   const { env, request } = ctx;
-  if (isTruthyFlag(env.HOSTED_MAINTENANCE)) {
+  if (isHostedCreationClosed(env)) {
     // Paper §3.1: reject new investigations before writing any investigation state.
     return jsonResponse(
       { error: 'New hosted investigations are temporarily unavailable', code: 'hosted_maintenance' },
@@ -1699,6 +1699,20 @@ async function parseJsonBody<T>(request: Request): Promise<T | Response> {
 function isTruthyFlag(value: string | undefined): boolean {
   const flag = (value ?? '').trim().toLowerCase();
   return flag === 'true' || flag === '1';
+}
+
+/**
+ * Hosted creation gate (#398). In production only an explicit "0" opens
+ * creation; unset, empty and unknown values close it, so a hand deploy that
+ * drops the var cannot reopen creation. Other environments keep the
+ * self-host rule: only a truthy flag closes it. Keep in step with
+ * web/worker.js isHostedCreationClosed.
+ */
+function isHostedCreationClosed(env: Pick<Env, 'ENVIRONMENT' | 'HOSTED_MAINTENANCE'>): boolean {
+  if (env.ENVIRONMENT === 'production') {
+    return (env.HOSTED_MAINTENANCE ?? '').trim() !== '0';
+  }
+  return isTruthyFlag(env.HOSTED_MAINTENANCE);
 }
 
 /**

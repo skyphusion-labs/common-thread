@@ -240,7 +240,7 @@ jobs:
             exit 1
           }
           printf '%s' "$COMMON_THREAD_OPS_BACKEND_WRANGLER" > wrangler.ci.toml
-          npx wrangler deploy --env operator -c wrangler.ci.toml
+          npx wrangler deploy --env operator -c wrangler.ci.toml --var HOSTED_MAINTENANCE:0
           rm -f wrangler.ci.toml
 
       - name: Deploy operator web (common-thread-ops-web)
@@ -256,5 +256,5 @@ jobs:
             exit 1
           }
           printf '%s' "$COMMON_THREAD_OPS_WEB_WRANGLER" > web/wrangler.ci.toml
-          npx wrangler deploy --env operator -c web/wrangler.ci.toml
+          npx wrangler deploy --env operator -c web/wrangler.ci.toml --var HOSTED_MAINTENANCE:0
           rm -f web/wrangler.ci.toml

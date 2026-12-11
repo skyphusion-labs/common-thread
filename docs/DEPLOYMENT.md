@@ -302,8 +302,26 @@ fails the deploy before either production Worker is deployed.
 
 Create the GitHub Actions environments `production-maintenance` and
 `production-active`. Allow only tags that match `v*` in both environments.
-Require reviewers for `production-active`. Prevent self-review and
-administrator bypass.
+Require reviewers in both environments, so each production deploy needs an
+approval, also a maintenance deploy. Prevent administrator bypass. Prevent
+self-review in `production-active`. The project allows self-review in
+`production-maintenance`, because the owner can push the release tag and must
+then be able to approve it. Limit: when the owner pushes the tag, the owner
+alone approves a maintenance deploy.
+
+Scope the production `CLOUDFLARE_API_TOKEN` to these permissions only:
+
+| Permission | Resource |
+|---|---|
+| Workers Scripts Edit, per script (Individual Workers Editor) | the two production Worker scripts only |
+| Hyperdrive Read, Account Settings Read | the account |
+| Workers Routes Edit | the zone of the production hosts |
+
+Cloudflare can limit a token to named Worker scripts. So a separate token for
+each deploy target contains the script edit right; it is not only an audit
+trail. Do not give the token account-wide Workers edit, token, member, DNS or
+Access permissions. Limit: Workers Routes Edit covers the whole zone. A
+narrower grant is tracked as a follow-up.
 
 Set these secrets in both production environments:
 
@@ -328,8 +346,16 @@ In maintenance mode the UI disables Create and the API returns
 `503 hosted_maintenance` on direct creation requests. To pause again, set
 `COMMON_THREAD_HOSTED_MODE` to `maintenance` and dispatch the deploy workflow
 at the current release tag. Direct deployments must set the same
-`HOSTED_MAINTENANCE` value on both Workers. Leave it unset for self-hosted and
-operator deployments.
+`HOSTED_MAINTENANCE` value on both Workers.
+
+The hosted runtime fails closed. When `ENVIRONMENT` is `production`, only an
+explicit `HOSTED_MAINTENANCE` of `0` opens creation. An unset, empty or unknown
+value (`off`, `2`, `false`) keeps creation closed. The operator instance also
+runs with `ENVIRONMENT=production`, so its deploy sets `HOSTED_MAINTENANCE` to
+`0` explicitly. Set `ENVIRONMENT=production` on the web Worker too, or its page
+keeps the old rule and shows Create as open. Self-hosted deployments (any
+other `ENVIRONMENT`) are unchanged: leave `HOSTED_MAINTENANCE` unset and
+creation stays open.
 
 ### Escrow flag gate
 
@@ -411,8 +437,9 @@ common-thread-ops.skyphusion.org   OPS web (env.operator), behind CF Access (own
   Require reviewers and prevent self-review and administrator bypass.
   Set `CLOUDFLARE_OPERATOR_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`,
   `COMMON_THREAD_OPS_BACKEND_WRANGLER`, and
-  `COMMON_THREAD_OPS_WEB_WRANGLER` in that environment. Give the token
-  Editor access to the two operator Workers. Remove any repository copies
+  `COMMON_THREAD_OPS_WEB_WRANGLER` in that environment. Scope the token
+  the same way as the production token, to the two operator Worker scripts
+  only. Do not reuse the production token. Remove any repository copies
   of the operator configuration secrets. The backend deploys before the web.
 - Cloudflare Access gates the operator host.
   The procedure for Access and operator secrets is not in this public repository.

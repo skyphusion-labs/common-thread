@@ -1238,7 +1238,7 @@ function renderHtml(env) {
   const siteHeader = publicUrl
     ? '<a href="' + publicUrl + '" class="text-xs text-slate-500 hidden sm:inline hover:underline">' + publicUrl + '</a>'
     : '';
-  const maintenance = isTruthyFlag(env.HOSTED_MAINTENANCE);
+  const maintenance = isHostedCreationClosed(env);
   return HTML
     .replace('__SITE_HEADER__', siteHeader)
     .replace('__MAINTENANCE_BANNER_CLASS__', maintenance ? '' : 'hidden')
@@ -1254,9 +1254,19 @@ function isTruthyFlag(value) {
   return flag === 'true' || flag === '1';
 }
 
+// Hosted creation gate (#398). In production only an explicit "0" opens
+// creation; unset, empty and unknown values close it. Other environments keep
+// the self-host rule. Keep in step with implementation/workers/index.ts.
+function isHostedCreationClosed(env) {
+  if (env.ENVIRONMENT === 'production') {
+    return String(env.HOSTED_MAINTENANCE ?? '').trim() !== '0';
+  }
+  return isTruthyFlag(env.HOSTED_MAINTENANCE);
+}
+
 function renderAppJs(env) {
   const byokOnly = isTruthyFlag(env.PUBLIC_BYOK_ONLY);
-  const maintenance = isTruthyFlag(env.HOSTED_MAINTENANCE);
+  const maintenance = isHostedCreationClosed(env);
   return APP_JS
     .replace('__PUBLIC_BYOK_ONLY__', byokOnly ? 'true' : 'false')
     .replace('__HOSTED_MAINTENANCE__', maintenance ? 'true' : 'false');
