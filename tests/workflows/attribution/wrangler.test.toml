@@ -1,0 +1,9 @@
+name = "common-thread-attribution-workflow-proof"
+main = "./worker.ts"
+compatibility_date = "2026-11-28"
+workers_dev = false
+
+[[workflows]]
+binding = "ATTR"
+name = "common-thread-attribution-workflow-proof"
+class_name = "AttrProof"

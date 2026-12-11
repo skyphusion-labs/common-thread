@@ -5,7 +5,7 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import type { DatabaseClient } from '../../implementation/db';
+import { withDatabaseConnection, type DatabaseClient } from '../../implementation/db';
 import { createInvestigation } from '../helpers/db';
 import { testDb } from '../helpers/test-env';
 import {
@@ -46,14 +46,14 @@ async function addJob(kind: WorkflowKind, investigationId: string, jobId: string
   const now = new Date().toISOString();
   if (kind === 'ingest') {
     await testDb().prepare(
-      `INSERT INTO ingest_jobs (job_id, investigation_id, provider, status, created_at, container_name)
-       VALUES (?, ?, 'twitter', ?, ?, 'wf')`
-    ).bind(jobId, investigationId, status, now).run();
+      `INSERT INTO ingest_jobs (job_id, investigation_id, provider, status, created_at, container_name, heartbeat_at)
+       VALUES (?, ?, 'twitter', ?, ?, 'wf', ?)`
+    ).bind(jobId, investigationId, status, now, status === 'running' ? now : null).run();
   } else {
     await testDb().prepare(
-      `INSERT INTO attribution_jobs (job_id, investigation_id, status, options_json, created_at, container_name)
-       VALUES (?, ?, ?, '{}', ?, 'wf')`
-    ).bind(jobId, investigationId, status, now).run();
+      `INSERT INTO attribution_jobs (job_id, investigation_id, status, options_json, created_at, container_name, heartbeat_at)
+       VALUES (?, ?, ?, '{}', ?, 'wf', ?)`
+    ).bind(jobId, investigationId, status, now, status === 'running' ? now : null).run();
   }
 }
 
@@ -112,7 +112,7 @@ describe('workflow key handoff: shape and round trip', () => {
 
   it('does not open under another secret, nor as a VPC handoff under the same string', async () => {
     const s = await setup();
-    await expect(openWorkflowKeyHandoff(testDb(), 'some-other-secret', s.blob, s.scope)).rejects.toThrow();
+    await expect(openWorkflowKeyHandoff(testDb(), 'some-other-secret-that-is-long-enough-1', s.blob, s.scope)).rejects.toThrow();
     // Same wrapping string, other module: a blob from this path is not a VPC blob.
     const asVpc = 'inv-enc-handoff:v1:' + s.blob.slice(WORKFLOW_HANDOFF_PREFIX.length);
     await expect(unsealInvestigationKeyFromVpcHandoff(asVpc, SECRET, s.investigationId)).rejects.toThrow();
@@ -308,8 +308,9 @@ describe('F1: the live check reads the origin, never a cacheable plain SELECT', 
     let depth = 0;
     const real = testDb();
     const db: DatabaseClient = {
+      // Every statement on the OUTER client is outside a transaction, even while one is open.
       prepare: (sql) => {
-        log.push({ sql, inTx: depth > 0 });
+        log.push({ sql, inTx: false });
         return real.prepare(sql);
       },
       withTransaction: (run) =>
@@ -317,7 +318,8 @@ describe('F1: the live check reads the origin, never a cacheable plain SELECT', 
           depth++;
           const done = () => { depth--; };
           const p = run({
-            prepare: (sql) => {
+            ...tx,
+            prepare: (sql: string) => {
               log.push({ sql, inTx: true });
               return tx.prepare(sql);
             },
@@ -343,6 +345,82 @@ describe('F1: the live check reads the origin, never a cacheable plain SELECT', 
       openWorkflowKeyHandoffInTransaction(tx, SECRET, s.blob, s.scope)
     );
     await expectsInvestigationKey(key, s.inv.accessToken, s.investigationId);
+  });
+});
+
+describe('B1 carry-over: the in-transaction open takes a real transaction handle', () => {
+  it('refuses a plain client in place of the transaction handle', async () => {
+    const s = await setup('ingest');
+    await expect(
+      openWorkflowKeyHandoffInTransaction(testDb() as never, SECRET, s.blob, s.scope)
+    ).rejects.toThrow('transaction handle');
+    // The same call on the handle of withTransaction works.
+    await testDb().withTransaction((tx) => openWorkflowKeyHandoffInTransaction(tx, SECRET, s.blob, s.scope));
+  });
+
+  it('a read sent on the outer client inside withTransaction is logged as outside it (the recorder can fail)', async () => {
+    const s = await setup('ingest');
+    const { db, log } = (() => {
+      const log: { sql: string; inTx: boolean }[] = [];
+      const real = testDb();
+      const db: DatabaseClient = {
+        prepare: (sql) => { log.push({ sql, inTx: false }); return real.prepare(sql); },
+        withTransaction: (run) => real.withTransaction((tx) => run(tx)),
+      };
+      return { db, log };
+    })();
+    await db.withTransaction(async () => {
+      await db.prepare('SELECT job_salt FROM workflow_key_handoffs WHERE job_id = ?').bind(s.jobId).first();
+    });
+    expect(log.filter((e) => e.sql.includes('job_salt')).every((e) => !e.inTx)).toBe(true);
+    expect(log).toHaveLength(1);
+  });
+
+  it('create refuses a job that is not queued or running, or does not exist', async () => {
+    const investigationId = uid('wfh-job');
+    const inv = await createInvestigation(testDb(), { id: investigationId, encrypted: true });
+    const ended = uid('ended');
+    await addJob('attribution', investigationId, ended, 'completed');
+    const scope = { investigationId, jobId: ended, kind: 'attribution' as const };
+    await expect(createWorkflowKeyHandoff(testDb(), SECRET, inv.accessToken, scope)).rejects.toThrow('not active');
+    await expect(createWorkflowKeyHandoff(testDb(), SECRET, inv.accessToken, { ...scope, jobId: uid('none') })).rejects.toThrow('not active');
+    expect(await handoffRows('investigation_id', investigationId)).toBe(0);
+  });
+
+  it('an unknown or inherited kind throws before any SQL', async () => {
+    const s = await setup('ingest');
+    for (const kind of ['constructor', 'toString', '__proto__']) {
+      await expect(openWorkflowKeyHandoff(testDb(), SECRET, s.blob, { ...s.scope, kind: kind as never })).rejects.toThrow('Unknown workflow kind');
+      await expect(createWorkflowKeyHandoff(testDb(), SECRET, s.inv.accessToken, { ...s.scope, kind: kind as never })).rejects.toThrow('Unknown workflow kind');
+    }
+  });
+
+  it('refuses a wrapping secret shorter than 32 characters', async () => {
+    const s = await setup('ingest');
+    await expect(openWorkflowKeyHandoff(testDb(), 'x'.repeat(31), s.blob, s.scope)).rejects.toThrow('WORKFLOW_HANDOFF_SECRET');
+  });
+
+  it('FOR SHARE on the create gate: a seal that commits while the create waits refuses it, at READ COMMITTED', async () => {
+    const s = await setup('ingest');
+    const jobB = uid('jobB');
+    await addJob('ingest', s.investigationId, jobB);
+    let outcome!: Promise<unknown>;
+    await testDb().withTransaction(async (tx) => {
+      await tx.prepare('SELECT id FROM investigations WHERE id = ? FOR UPDATE').bind(s.investigationId).first();
+      outcome = withDatabaseConnection(testDb(), async (scoped) => {
+        await scoped.prepare('SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED').run();
+        return createWorkflowKeyHandoff(scoped, SECRET, s.inv.accessToken, {
+          investigationId: s.investigationId, jobId: jobB, kind: 'ingest',
+        });
+      }).then(() => 'created', (e: unknown) => e);
+      await new Promise((r) => setTimeout(r, 400)); // the create is now waiting on the row lock
+      await tx.prepare("UPDATE investigations SET status = 'sealed' WHERE id = ?").bind(s.investigationId).run();
+      await tx.prepare('DELETE FROM workflow_key_handoffs WHERE investigation_id = ?').bind(s.investigationId).run();
+    });
+    const result = await outcome;
+    expect(result).not.toBe('created');
+    expect(String((result as Error).message)).toContain('not active');
+    expect(await handoffRows('investigation_id', s.investigationId)).toBe(0);
   });
 });
 

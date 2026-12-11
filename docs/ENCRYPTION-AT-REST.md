@@ -29,7 +29,7 @@ domain-separated derivations:
 | Purpose | Derivation | Stored |
 |---------|-----------|--------|
 | Authorization | `SHA-256(token)` -> `investigations.access_token_hash` | yes (one-way hash) |
-| Encryption | `HKDF-SHA256(ikm=token, salt=investigation_id, info="ct/inv-enc/v1")` -> AES-256-GCM key | no (in-memory, per request) |
+| Encryption | `HKDF-SHA256(ikm=token, salt=investigation_id, info="ct/inv-enc/v1")` -> AES-256-GCM key | no (in-memory, per request; a sealed copy rides a Workflow job, see below) |
 
 Because the encryption key is derived, never stored, the store holds only
 ciphertext plus the authorization hash. Neither reveals the token.
@@ -109,11 +109,12 @@ Pack/read seam: `implementation/crypto/feature-cells.ts`.
 - **Reads:** `getAttributionRun` / `listAttributionRuns` and the evidence-packet
   builders decrypt with the key; the PDF path renders already-decrypted HTML in
   the container, so the key never leaves the Worker.
-- **VPC key-on-dispatch (#246):** when the request holds a valid access token
-  for an encrypted investigation, the Worker may hand work to VPC ingest /
-  attribution. The investigation AES key is **envelope-sealed** under a key
-  derived from the container shared secret (`INGEST_SECRET` /
-  `ATTRIBUTION_SECRET`) + investigation id: wire format
+- **VPC key-on-dispatch (#246), ingest only:** when the request holds a valid
+  access token for an encrypted investigation, the Worker may hand ingest to the
+  VPC ingest container. (Server-key attribution no longer uses a container; it
+  runs as a Workflow, see "Workflow key handoff".) The investigation AES key is
+  **envelope-sealed** under a key derived from the container shared secret
+  (`INGEST_SECRET`) + investigation id: wire format
   `inv-enc-handoff:v1:<base64url>`. Cleartext AES bytes never ride the VPC body.
   The request-scoped `CryptoKey` in the Worker stays **non-extractable**; only
   a temporary extractable derivation exists inside the seal helper.
@@ -128,7 +129,7 @@ Pack/read seam: `implementation/crypto/feature-cells.ts`.
 
   **Trust boundary (accepted, pre-existing):** containers authorize with a
   static bearer shared secret on the private Workers VPC network (no public
-  route). Compromising `INGEST_SECRET` / `ATTRIBUTION_SECRET` or a fleet
+  route). Compromising `INGEST_SECRET` or the ingest
   container is already full data-plane compromise for that path; key-on-dispatch
   does not add a new public attack surface. mTLS / per-investigation MFA for
   container entry is out of scope for this change.
@@ -143,8 +144,8 @@ makes the blob die with the job:
 
 - Wrapping key: `HKDF-SHA256(ikm=WORKFLOW_HANDOFF_SECRET, salt=<per-job random
   32 bytes>, info="ct/workflow-handoff-wrap/v1|<kind>")`. A dedicated secret and
-  a new HKDF label; `INGEST_SECRET`, `ATTRIBUTION_SECRET` and the VPC label are
-  not used.
+  a new HKDF label; `INGEST_SECRET` and the VPC label are not used. The secret
+  must be at least 32 characters.
 - Blob: `wf-key-handoff:v1:<base64url(nonce || AES-GCM(key))>`. The AAD is
   `["ct/workflow-handoff/v1", investigationId, jobId, kind]`, where `kind` is
   `ingest` or `attribution`. A blob from job A does not open in job B of the same
@@ -167,18 +168,89 @@ makes the blob die with the job:
   salt could stay in Hyperdrive for the cache TTL after the delete. No other
   path reads `job_salt` today. Keep it so.
 - Create gate: `createWorkflowKeyHandoff` inserts only if the investigation is
-  active, and the SELECT takes a shared lock on the investigation row
+  active and the job (of that kind) is queued or running, and the SELECT takes a
+  shared lock on the investigation row
   (`FOR SHARE`). Seal holds that row `FOR UPDATE`, so a create waits for a seal
   and then sees `sealed`, at `REPEATABLE READ` and at `READ COMMITTED`. The gate
   does not depend on the server isolation level.
 
+- Liveness: an open also refuses a running job whose heartbeat is missing or
+  older than 15 minutes. The recovery sweep deletes the salt of any job that is
+  not queued, of a running job with no heartbeat, and of any row older than 72
+  hours, whatever the job says.
+
 What this does not do: while a job runs, a holder of the blob, the Worker
 secrets and read access to MySQL can open the key. The seal and purge deletes do
 not reach a copy of the database that an attacker took earlier together with the
-blob and the secrets. The Workflow state itself stays readable by account
-members and tokens with Workflows read; it holds ids and this blob only. The
-Workflow steps that use the handoff, their retention statement and the removal
-of the container path land in the next PR of #379.
+blob and the secrets. That includes operator backups and binary logs: a backup
+or binlog taken while the job ran holds its salt for the backup's retention
+period, and the blob in retained Workflow state plus the Worker secrets then
+opens the key. Apply the same retention thinking to those copies as to Workflow
+state.
+
+## Attribution Workflow (#379, PR B1)
+
+Server-key attribution (credential source `environment`) runs as an instance of
+`AttributionWorkflow` (`implementation/attribution/workflow.ts`), not in a
+container. BYOK attribution never creates an instance; it stays inline in the
+request, so a visitor's AI key never reaches Workflow params, outputs or logs.
+
+What an instance holds (`implementation/attribution/workflow-steps.ts`):
+
+| Where | Holds | Never holds |
+|---|---|---|
+| Params | job id, investigation id, the sealed key blob (encrypted investigations only) | access token, raw key, AI key, run options, feature values |
+| Step outputs | counts, the manifest hash | account names, feature values, basis text, model output |
+| Step errors | one of a fixed list of constant messages | SQL text, driver errors, values, ids from errors |
+| Logs | error codes | the event, params, blob |
+
+Each output is also marked `sensitive: "output"`, so the platform redacts it in
+the dashboard and API. Run options (account filter, seed) stay in
+`attribution_jobs.options_json`, as before.
+
+Order at the request: authenticate the token, check the seal, insert the job row
+(gated on an active investigation), seal the key for the job (gated again),
+and only then create the instance, with the job id as the instance id (server
+random). If no key can be sealed for an encrypted investigation, the request is
+refused and nothing is created.
+
+Order in each step: lock the investigation row (the seal check), update the job
+row (running check and heartbeat), open the key handoff, and write rows, all in
+the same transaction as the lock for each write. A refusal (seal, purge, ended
+job, dead handoff, missing blob) is not retried and writes nothing. A replayed
+pair writes nothing: `attribution_runs` has a unique key on (job, pair, manifest
+hash) (migration 0023).
+
+### Workflow instance state
+
+Source: Cloudflare Workflows
+[limits](https://developers.cloudflare.com/workflows/reference/limits/) and
+[Workers API](https://developers.cloudflare.com/workflows/build/workers-api/),
+read 2026-12-11.
+
+- Retention: instance state and logs are kept 3 days on Workers Free, and 7 days
+  by default on Workers Paid (configurable up to 30 days).
+- Early deletion: the platform documents `WorkflowInstance.delete()` and
+  `Workflow.deleteBatch()`, which remove an instance and its stored state. We do
+  not delete instances ourselves; the blob is already dead after the job ends.
+- Who can read it: the current Cloudflare documentation does not say who can
+  read instance params, outputs or errors. We assume every member of the
+  Cloudflare account and every API token with Workflows permissions can. The
+  design holds under that assumption: params hold ids and a blob that dies with
+  the job, outputs and errors hold no feature value, and Conrad ruled on #379
+  (2026-12-06) that the sealed blob in instance state for the job's lifetime is
+  acceptable.
+- The blob in retained state is useless after the job: see "Death of the blob".
+
+### The recovery cron is required
+
+A terminated instance, or a lost Worker, runs no code. The job stays `running`
+and its salt stays, so the blob keeps opening, with no time limit. Only
+`recoverStalledJobs` (the Cron Trigger) ends that job and deletes the salt, 15
+minutes after the last heartbeat. Every step and every pair write beats the
+heartbeat. So the Cron Trigger is **required** wherever `ATTRIBUTION_WORKFLOW`
+is bound; `wrangler.toml.example` ships it active and a test fails if a scope
+binds the Workflow without it.
 
 ## Backward compatibility
 

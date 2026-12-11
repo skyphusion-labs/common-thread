@@ -11,7 +11,9 @@
  *                      info="ct/inv-enc/v1") -> AES-256-GCM key
  *
  * The encryption key is derived in Worker memory for the lifetime of a request
- * that presents the token, and is NEVER persisted. The server stores only
+ * that presents the token. It is never stored as such. A server-key Workflow job
+ * carries a sealed copy in its params for the job's lifetime (workflow-handoff.ts):
+ * wrapped under a per-job salt that is deleted when the job ends. The server stores only
  * ciphertext plus the auth hash. An at-rest dump of the database or of the
  * archive bucket yields no plaintext of the analytic payload and no plaintext
  * of the archived artifact bytes. Losing the token makes an encrypted
@@ -84,7 +86,7 @@ export async function deriveInvestigationKey(
 /**
  * Wire prefix for VPC handoff payloads. The investigation key is envelope-
  * encrypted under a key derived from the container shared secret
- * (INGEST_SECRET / ATTRIBUTION_SECRET) so cleartext AES material never rides
+ * (INGEST_SECRET; ingest only, attribution is a Workflow, see workflow-handoff.ts) so cleartext AES material never rides
  * the VPC body (#246 adversarial audit critical).
  */
 const HANDOFF_PREFIX = 'inv-enc-handoff:v1:';
@@ -184,8 +186,8 @@ export async function sealInvestigationKeyForVpcHandoff(
 
 /**
  * Unseal a VPC handoff blob produced by {@link sealInvestigationKeyForVpcHandoff}.
- * Used by containers that share the wrapping secret (INGEST_SECRET /
- * ATTRIBUTION_SECRET). Returns a non-extractable CryptoKey for pack/write.
+ * Used by containers that share the wrapping secret (INGEST_SECRET).
+ * Returns a non-extractable CryptoKey for pack/write.
  */
 export async function unsealInvestigationKeyFromVpcHandoff(
   sealed: string,

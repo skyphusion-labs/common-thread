@@ -31,9 +31,24 @@ export interface DbResult<T = Record<string, unknown>> {
   results?: T[];
 }
 
+/**
+ * Marks the handle that `withTransaction` passes to its callback. A function
+ * that must run on the transaction's connection (a locking read, or a read
+ * that must not come from the Hyperdrive cache) takes a TransactionHandle, so
+ * a plain client does not type-check there and is refused at run time too.
+ */
+export const TRANSACTION_BRAND: unique symbol = Symbol.for('common-thread.transaction-handle');
+
+export type TransactionHandle = Pick<DatabaseClient, 'prepare'> & { readonly [TRANSACTION_BRAND]: true };
+
+export function isTransactionHandle(value: unknown): value is TransactionHandle {
+  return typeof value === 'object' && value !== null
+    && (value as Record<symbol, unknown>)[TRANSACTION_BRAND] === true;
+}
+
 export interface DatabaseClient {
   prepare(query: string): PreparedStatement;
-  withTransaction<T>(run: (db: Pick<DatabaseClient, 'prepare'>) => Promise<T>): Promise<T>;
+  withTransaction<T>(run: (db: TransactionHandle) => Promise<T>): Promise<T>;
 }
 
 export interface PreparedStatement {
@@ -209,12 +224,13 @@ class MysqlDatabase implements DatabaseClient {
     return new MysqlPreparedStatement(sql, (query) => this.useConnection(query));
   }
 
-  async withTransaction<T>(run: (db: Pick<DatabaseClient, 'prepare'>) => Promise<T>): Promise<T> {
+  async withTransaction<T>(run: (db: TransactionHandle) => Promise<T>): Promise<T> {
     return this.useConnection(async (connection) => {
       await connection.query('START TRANSACTION');
       try {
         const result = await run({
           prepare: (sql) => new MysqlPreparedStatement(sql, (query) => query(connection)),
+          [TRANSACTION_BRAND]: true,
         });
         await connection.query('COMMIT');
         return result;

@@ -1,70 +1,35 @@
 /**
- * Workers VPC dispatch for the self-hosted attribution executor.
- *
- * Mirrors implementation/ingest/dispatch.ts. The Worker POSTs an
- * AttributionJobHandoff to the executor container over the VPC binding; the
- * container returns 202 immediately and processes the job asynchronously.
+ * Decision and handoff for server-key attribution on a Cloudflare Workflow
+ * (#379, PR B1). Replaces the Workers VPC dispatch to the attribution container.
  */
 
-import type { AttributionJobHandoff } from './handoff';
+import type { AttributionWorkflowParams } from './workflow-steps';
 
 export interface AttributionDispatchEnv {
-  /** Workers VPC binding to the self-hosted attribution container. */
-  VPC_ATTRIBUTION?: Fetcher;
-  /** Full URL for VPC_ATTRIBUTION.fetch(), e.g. http://common-thread-attribution:8082/trigger */
-  ATTRIBUTION_WORKER_URL?: string;
-  /** Bearer token shared with the executor (wrangler secret put ATTRIBUTION_SECRET). */
-  ATTRIBUTION_SECRET?: string;
+  /**
+   * Workflow binding (`[[workflows]]` in wrangler.toml.example). Server-key
+   * attribution runs as an instance of AttributionWorkflow. Absent in local dev
+   * and in tests: attribution then stays inline.
+   */
+  ATTRIBUTION_WORKFLOW?: Workflow<AttributionWorkflowParams>;
 }
 
-/** True when all three async-executor bindings are present. */
-export function attributionExecutorEnabled(env: AttributionDispatchEnv): boolean {
-  return Boolean(
-    env.VPC_ATTRIBUTION && env.ATTRIBUTION_WORKER_URL && env.ATTRIBUTION_SECRET
-  );
+/** True when the Workflow binding is present. */
+export function attributionWorkflowEnabled(env: AttributionDispatchEnv): boolean {
+  return Boolean(env.ATTRIBUTION_WORKFLOW);
 }
 
 /**
- * Decide whether POST /attribute runs asynchronously. Async only when the run
- * uses server-side credentials (source 'environment') AND the executor is
- * bound. BYOK requests (source 'request') always stay on the synchronous inline
- * path so a user-supplied key never outlives the request or reaches the
- * executor (Conrad, 2026-07-11). Without the executor bound (local dev, tests)
- * everything stays inline, preserving current behavior.
+ * Decide whether POST /attribute runs as a Workflow. Only for server-side
+ * credentials (source 'environment') with the binding present. BYOK requests
+ * (source 'request') always stay on the synchronous inline path, so a
+ * user-supplied key never reaches a Workflow instance, its params or its logs
+ * (Conrad, 2026-07-11; TM-CT1211-ERNST #379 MUST 8). Without the binding
+ * everything stays inline.
  */
 export function shouldRunAttributionAsync(
   env: AttributionDispatchEnv,
   credentialSource: 'request' | 'environment'
 ): boolean {
-  return credentialSource === 'environment' && attributionExecutorEnabled(env);
-}
-
-/**
- * POST an attribution job to the executor container over Workers VPC.
- *
- * ATTRIBUTION_WORKER_URL host must match the VPC service hostname
- * (e.g. http://common-thread-attribution:8082/trigger).
- */
-export async function dispatchAttributionJob(
-  env: AttributionDispatchEnv,
-  handoff: AttributionJobHandoff
-): Promise<Response> {
-  if (!env.VPC_ATTRIBUTION) {
-    throw new Error('VPC_ATTRIBUTION binding is not configured');
-  }
-  if (!env.ATTRIBUTION_WORKER_URL) {
-    throw new Error('ATTRIBUTION_WORKER_URL variable is not configured');
-  }
-  if (!env.ATTRIBUTION_SECRET) {
-    throw new Error('ATTRIBUTION_SECRET is not configured');
-  }
-
-  return env.VPC_ATTRIBUTION.fetch(env.ATTRIBUTION_WORKER_URL, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${env.ATTRIBUTION_SECRET}`,
-    },
-    body: JSON.stringify(handoff),
-  });
+  return credentialSource === 'environment' && attributionWorkflowEnabled(env);
 }

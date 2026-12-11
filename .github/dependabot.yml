@@ -41,7 +41,6 @@ updates:
   - package-ecosystem: docker
     directories:
       - "/containers/ingest-worker"
-      - "/containers/attribution-worker"
     schedule:
       interval: weekly
     commit-message:

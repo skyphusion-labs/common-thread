@@ -32,6 +32,7 @@ import { LEGACY_DELETION_EVENT_TYPE, LEGACY_DELETION_EXTRACTOR_NAME } from '../f
 import { loadActiveSeedAccounts } from '../investigations/seeds';
 import { lockActiveInvestigation } from '../investigations/write-guard';
 import { ManifestStore } from '../archive/manifest';
+import { sha256 } from '../archive/hash';
 import type { DatabaseClient } from '../db';
 import {
   canonicalPlatformedPair,
@@ -131,6 +132,35 @@ export interface RunAttributionOptions {
    * Null/undefined leaves the output plaintext (legacy investigation).
    */
   encKey?: CryptoKey | null;
+
+  /** Set by the Workflow executor (#379). Absent for the inline path. */
+  job?: AttributionJobBinding;
+}
+
+/**
+ * Binds the run to one Workflow job. `guard` runs inside each row's write
+ * transaction, after the investigation lock, and throws to refuse the write.
+ */
+export interface AttributionJobBinding {
+  jobId: string;
+  guard(transaction: Pick<DatabaseClient, 'prepare'>): Promise<void>;
+  /** True when this pair already has its row for this manifest hash. Skips the model calls on a retry. */
+  isDone(
+    left: { account: string; platform: string },
+    right: { account: string; platform: string },
+    manifestHash: string
+  ): Promise<boolean>;
+}
+
+/** Stable key of a canonical pair, short enough for a unique index. */
+export async function attributionPairKey(
+  left: { account: string; platform: string },
+  right: { account: string; platform: string }
+): Promise<string> {
+  const bytes = new TextEncoder().encode(
+    JSON.stringify([left.account, left.platform, right.account, right.platform])
+  );
+  return sha256(bytes);
 }
 
 export interface AttributionRunSummary {
@@ -161,6 +191,35 @@ export async function runAttribution(
   env: ReasonerRunnerEnv,
   options: RunAttributionOptions
 ): Promise<AttributionRunSummary[]> {
+  const plan = await planAttribution(env, options);
+  const summaries = await runAttributionPairs(env, options, plan.manifestHash, plan.pairs);
+  await finalizeAttribution(env, options);
+  return summaries;
+}
+
+/** One canonical pair, in the order the runner visits it. */
+export interface PlannedPair {
+  account_a: string;
+  platform_a: string;
+  account_b: string;
+  platform_b: string;
+}
+
+export interface AttributionPlan {
+  /** Manifest hash recorded on every run of this job (§3.4). */
+  manifestHash: string;
+  pairs: PlannedPair[];
+}
+
+/**
+ * Seal check, manifest hash and the ordered pair list. Writes nothing.
+ * A Workflow runs this once and keeps the result, so every batch of the job
+ * sees the same pairs and the same manifest hash.
+ */
+export async function planAttribution(
+  env: ReasonerRunnerEnv,
+  options: RunAttributionOptions
+): Promise<AttributionPlan> {
   // Reject jobs that started after the seal before reading evidence or calling a model.
   await env.DB.withTransaction((transaction) =>
     lockActiveInvestigation(transaction, options.investigationId, options.expectedAccessTokenHash)
@@ -193,12 +252,40 @@ export async function runAttribution(
     );
   }
 
+  const pairs: PlannedPair[] = [];
+  for (let i = 0; i < candidates.length - 1; i++) {
+    for (let j = i + 1; j < candidates.length; j++) {
+      const [left, right] = canonicalPlatformedPair(candidates[i], candidates[j]);
+      pairs.push({
+        account_a: left.account,
+        platform_a: left.platform,
+        account_b: right.account,
+        platform_b: right.platform,
+      });
+    }
+  }
+  return { manifestHash, pairs };
+}
+
+/** Run the given pairs and write one attribution_runs row per pair. */
+export async function runAttributionPairs(
+  env: ReasonerRunnerEnv,
+  options: RunAttributionOptions,
+  manifestHash: string,
+  pairs: readonly PlannedPair[]
+): Promise<AttributionRunSummary[]> {
+  const accounts = new Set<string>();
+  for (const p of pairs) {
+    accounts.add(p.account_a);
+    accounts.add(p.account_b);
+  }
+
   // Investigation-level context (basis statements, time bounds) once.
   const encKey = options.encKey ?? null;
   const basisStatements = await loadBasisStatements(
     env.DB,
     options.investigationId,
-    candidates.map(c => c.account),
+    [...accounts],
     encKey
   );
   const timeBounds = await loadTimeBounds(env.DB, options.investigationId, encKey);
@@ -207,9 +294,6 @@ export async function runAttribution(
     env.DB,
     options.investigationId,
     encKey
-  );
-  const controlKeys = new Set(
-    controlAccounts.map((c) => `${c.platform}:${c.account}`)
   );
 
   const accountContexts = new Map<string, Promise<AccountSignalContext>>();
@@ -228,177 +312,190 @@ export async function runAttribution(
 
   const summaries: AttributionRunSummary[] = [];
 
-  for (let i = 0; i < candidates.length - 1; i++) {
-    for (let j = i + 1; j < candidates.length; j++) {
-      const [left, right] = canonicalPlatformedPair(candidates[i], candidates[j]);
-      const startMs = Date.now();
-      const startedAt = new Date().toISOString();
+  for (const pair of pairs) {
+    const left: AccountIdentity = { account: pair.account_a, platform: pair.platform_a };
+    const right: AccountIdentity = { account: pair.account_b, platform: pair.platform_b };
+    if (options.job && await options.job.isDone(left, right, manifestHash)) continue;
+    const startMs = Date.now();
+    const startedAt = new Date().toISOString();
 
-      const seed = options.randomizationSeed ?? crypto.randomUUID();
+    const seed = options.randomizationSeed ?? crypto.randomUUID();
 
-      const signalTable = await buildSignalTable(env.DB, {
-        investigationId: options.investigationId,
-        pair: {
-          account_a: left.account,
-          account_b: right.account,
-          platform_a: left.platform,
-          platform_b: right.platform,
-        },
-        loadAccountContext,
-        basisStatementsForPair: basisStatements.filter(
-          b => (b.account === left.account && b.platform === left.platform) ||
-            (b.account === right.account && b.platform === right.platform)
-        ),
-        timeBounds,
-        controlAccounts,
-        randomizationSeed: seed,
-        nonEnglishInvestigation: languageProfile.is_non_english,
-        encKey,
-      });
-
-      const triageUserPrompt = buildTriageUserPrompt({
+    const signalTable = await buildSignalTable(env.DB, {
+      investigationId: options.investigationId,
+      pair: {
         account_a: left.account,
         account_b: right.account,
         platform_a: left.platform,
         platform_b: right.platform,
-        signal_table: signalTable,
-      });
-      const triagePromptSha = await promptSha256(TRIAGE_SYSTEM_PROMPT, triageUserPrompt);
+      },
+      loadAccountContext,
+      basisStatementsForPair: basisStatements.filter(
+        b => (b.account === left.account && b.platform === left.platform) ||
+          (b.account === right.account && b.platform === right.platform)
+      ),
+      timeBounds,
+      controlAccounts,
+      randomizationSeed: seed,
+      nonEnglishInvestigation: languageProfile.is_non_english,
+      encKey,
+    });
 
-      let triageOut: TriageOutput | undefined;
-      let escalate = !!options.skipTriage;
-      let reasoningOutput: ReasoningOutput | undefined;
-      let reasoningAttempts: number | undefined;
-      let reasoningDeclined = false;
-      let transportFailure = false;
-      let recordedPromptSha = triagePromptSha;
-      let recordedPromptVersion = TRIAGE_PROMPT_VERSION;
+    const triageUserPrompt = buildTriageUserPrompt({
+      account_a: left.account,
+      account_b: right.account,
+      platform_a: left.platform,
+      platform_b: right.platform,
+      signal_table: signalTable,
+    });
+    const triagePromptSha = await promptSha256(TRIAGE_SYSTEM_PROMPT, triageUserPrompt);
 
-      try {
-        if (!options.skipTriage) {
-          triageOut = await runTriage({
-            apiKey: env.ANTHROPIC_API_KEY,
-            cfAigToken: env.CF_AIG_TOKEN,
-            gatewayUrl: env.AI_GATEWAY_URL,
-            model: env.TRIAGE_MODEL,
-            pair: {
-              account_a: left.account,
-              account_b: right.account,
-              platform_a: left.platform,
-              platform_b: right.platform,
-            },
-            signal_table: signalTable,
-          });
-          escalate = triageOut.verdict === 'warrants_further_analysis';
-        }
+    let triageOut: TriageOutput | undefined;
+    let escalate = !!options.skipTriage;
+    let reasoningOutput: ReasoningOutput | undefined;
+    let reasoningAttempts: number | undefined;
+    let reasoningDeclined = false;
+    let transportFailure = false;
+    let recordedPromptSha = triagePromptSha;
+    let recordedPromptVersion = TRIAGE_PROMPT_VERSION;
 
-        if (escalate) {
-          const result = await runReasoning({
-            apiKey: env.ANTHROPIC_API_KEY,
-            cfAigToken: env.CF_AIG_TOKEN,
-            gatewayUrl: env.AI_GATEWAY_URL,
-            model: env.REASONING_MODEL,
-            signal_table: signalTable,
-            max_attempts: options.maxRetries,
-          });
-          reasoningOutput = result.output;
-          reasoningAttempts = result.attempts;
-          reasoningDeclined = result.declined;
-          recordedPromptSha = result.prompt_sha256;
-          recordedPromptVersion = REASONING_PROMPT_VERSION;
-
-          if (reasoningOutput) {
-            reasoningOutput = await annotateControlComparisons(
-              env.DB,
-              options.investigationId,
-              {
-                account_a: left.account,
-                account_b: right.account,
-                platform_a: left.platform,
-                platform_b: right.platform,
-              },
-              controlAccounts,
-              reasoningOutput
-            );
-          }
-        }
-      } catch (err) {
-        if (!isLlmTransportError(err)) throw err;
-        transportFailure = true;
-        reasoningDeclined = true;
-        reasoningOutput = buildTransportFailureOutput(signalTable, err);
+    try {
+      if (!options.skipTriage) {
+        triageOut = await runTriage({
+          apiKey: env.ANTHROPIC_API_KEY,
+          cfAigToken: env.CF_AIG_TOKEN,
+          gatewayUrl: env.AI_GATEWAY_URL,
+          model: env.TRIAGE_MODEL,
+          pair: {
+            account_a: left.account,
+            account_b: right.account,
+            platform_a: left.platform,
+            platform_b: right.platform,
+          },
+          signal_table: signalTable,
+        });
+        escalate = triageOut.verdict === 'warrants_further_analysis';
       }
 
-      const completedAt = new Date().toISOString();
+      if (escalate) {
+        const result = await runReasoning({
+          apiKey: env.ANTHROPIC_API_KEY,
+          cfAigToken: env.CF_AIG_TOKEN,
+          gatewayUrl: env.AI_GATEWAY_URL,
+          model: env.REASONING_MODEL,
+          signal_table: signalTable,
+          max_attempts: options.maxRetries,
+        });
+        reasoningOutput = result.output;
+        reasoningAttempts = result.attempts;
+        reasoningDeclined = result.declined;
+        recordedPromptSha = result.prompt_sha256;
+        recordedPromptVersion = REASONING_PROMPT_VERSION;
 
-      const { band, summary, outputJson } = transportFailure
-        ? synthesizeTransportFailureOutput({
-            triageOut,
-            reasoningOutput: reasoningOutput!,
-            pair: {
+        if (reasoningOutput) {
+          reasoningOutput = await annotateControlComparisons(
+            env.DB,
+            options.investigationId,
+            {
               account_a: left.account,
               account_b: right.account,
               platform_a: left.platform,
               platform_b: right.platform,
             },
-            transportError: reasoningOutput!.declined_pairs[0]?.reason ?? 'LLM transport failure',
-          })
-        : synthesizeAttributionOutput({
-            triageOut,
-            reasoningOutput,
-            pair: {
-              account_a: left.account,
-              account_b: right.account,
-              platform_a: left.platform,
-              platform_b: right.platform,
-            },
-            isNonEnglish: languageProfile.is_non_english,
-          });
-
-      // Paper §7.4.1: record when the scoped signal table has no evidence to present.
-      const noScopedSignals = signalTable.signals.length === 0;
-      const attributionRunId = await writeAttributionRun(env.DB, options.encKey ?? null, options.expectedAccessTokenHash, {
-        investigation_id: options.investigationId,
-        accounts: [left.account, right.account],
-        platforms: [left.platform, right.platform],
-        model_name:
-          reasoningOutput?.methodology_metadata.model_identifier ??
-          triageOut?.methodology_metadata.model_identifier ??
-          env.TRIAGE_MODEL,
-        model_version:
-          reasoningOutput?.methodology_metadata.model_version ??
-          triageOut?.methodology_metadata.model_version ??
-          '',
-        reasoning_prompt_version: recordedPromptVersion,
-        prompt_sha256: recordedPromptSha,
-        randomization_seed: seed,
-        input_feature_count: signalTable.signals.length,
-        confidence_band: band,
-        output_summary: noScopedSignals
-          ? `No signals matched the account platforms for this pair. ${summary}`
-          : summary,
-        output: outputJson,
-        started_at: startedAt,
-        completed_at: completedAt,
-        manifest_hash_at_run: manifestHash,
-      });
-
-      summaries.push({
-        account_a: left.account,
-        account_b: right.account,
-        platform_a: left.platform,
-        platform_b: right.platform,
-        attributionRunId,
-        confidence_band: band,
-        warning: noScopedSignals ? 'no_scoped_signals' : undefined,
-        triage_verdict: triageOut?.verdict,
-        reasoning_invoked: !!reasoningOutput,
-        reasoning_declined: reasoningDeclined,
-        reasoning_attempts: reasoningAttempts,
-        durationMs: Date.now() - startMs,
-      });
+            controlAccounts,
+            reasoningOutput
+          );
+        }
+      }
+    } catch (err) {
+      if (!isLlmTransportError(err)) throw err;
+      transportFailure = true;
+      reasoningDeclined = true;
+      reasoningOutput = buildTransportFailureOutput(signalTable, err);
     }
+
+    const completedAt = new Date().toISOString();
+
+    const { band, summary, outputJson } = transportFailure
+      ? synthesizeTransportFailureOutput({
+          triageOut,
+          reasoningOutput: reasoningOutput!,
+          pair: {
+            account_a: left.account,
+            account_b: right.account,
+            platform_a: left.platform,
+            platform_b: right.platform,
+          },
+          transportError: reasoningOutput!.declined_pairs[0]?.reason ?? 'LLM transport failure',
+        })
+      : synthesizeAttributionOutput({
+          triageOut,
+          reasoningOutput,
+          pair: {
+            account_a: left.account,
+            account_b: right.account,
+            platform_a: left.platform,
+            platform_b: right.platform,
+          },
+          isNonEnglish: languageProfile.is_non_english,
+        });
+
+    // Paper §7.4.1: record when the scoped signal table has no evidence to present.
+    const noScopedSignals = signalTable.signals.length === 0;
+    const attributionRunId = await writeAttributionRun(env.DB, options.encKey ?? null, options.expectedAccessTokenHash, options.job, {
+      investigation_id: options.investigationId,
+      accounts: [left.account, right.account],
+      platforms: [left.platform, right.platform],
+      model_name:
+        reasoningOutput?.methodology_metadata.model_identifier ??
+        triageOut?.methodology_metadata.model_identifier ??
+        env.TRIAGE_MODEL,
+      model_version:
+        reasoningOutput?.methodology_metadata.model_version ??
+        triageOut?.methodology_metadata.model_version ??
+        '',
+      reasoning_prompt_version: recordedPromptVersion,
+      prompt_sha256: recordedPromptSha,
+      randomization_seed: seed,
+      input_feature_count: signalTable.signals.length,
+      confidence_band: band,
+      output_summary: noScopedSignals
+        ? `No signals matched the account platforms for this pair. ${summary}`
+        : summary,
+      output: outputJson,
+      started_at: startedAt,
+      completed_at: completedAt,
+      manifest_hash_at_run: manifestHash,
+    });
+
+    summaries.push({
+      account_a: left.account,
+      account_b: right.account,
+      platform_a: left.platform,
+      platform_b: right.platform,
+      attributionRunId,
+      confidence_band: band,
+      warning: noScopedSignals ? 'no_scoped_signals' : undefined,
+      triage_verdict: triageOut?.verdict,
+      reasoning_invoked: !!reasoningOutput,
+      reasoning_declined: reasoningDeclined,
+      reasoning_attempts: reasoningAttempts,
+      durationMs: Date.now() - startMs,
+    });
   }
+
+  return summaries;
+}
+
+/** Cluster composition and investigation metadata after the last pair. */
+export async function finalizeAttribution(
+  env: ReasonerRunnerEnv,
+  options: RunAttributionOptions
+): Promise<void> {
+  const encKey = options.encKey ?? null;
+  const controlAccounts = await loadControlAccounts(env.DB, options.investigationId);
+  const controlKeys = new Set(controlAccounts.map((c) => `${c.platform}:${c.account}`));
+  const languageProfile = await determineInvestigationLanguage(env.DB, options.investigationId, encKey);
 
   const runRows = await env.DB
     .prepare(
@@ -425,8 +522,6 @@ export async function runAttribution(
     encKey,
     options.expectedAccessTokenHash
   );
-
-  return summaries;
 }
 
 // ---------------------------------------------------------------------------
@@ -1202,6 +1297,7 @@ async function writeAttributionRun(
   db: DatabaseClient,
   encKey: CryptoKey | null,
   expectedAccessTokenHash: string | undefined,
+  job: AttributionJobBinding | undefined,
   row: NewAttributionRun
 ): Promise<number> {
   // Use the same platform-aware ordering as the features and the SQL constraint.
@@ -1225,6 +1321,36 @@ async function writeAttributionRun(
   // Paper §3.1: the seal and each evidence write serialize on the investigation row.
   return db.withTransaction(async (transaction) => {
     await lockActiveInvestigation(transaction, row.investigation_id, expectedAccessTokenHash);
+    if (job) {
+      // Workflow job (#379): same transaction as the row. The guard checks the
+      // running job and records the heartbeat; a refusal throws and writes nothing.
+      await job.guard(transaction);
+      const pairKey = await attributionPairKey(left, right);
+      const existing = await transaction.prepare(
+        `SELECT id FROM attribution_runs
+          WHERE job_id = ? AND pair_key = ? AND manifest_hash_at_run = ?`
+      ).bind(job.jobId, pairKey, row.manifest_hash_at_run).first<{ id: number }>();
+      // A replayed pair writes nothing (the migration 0023 unique key backs this up).
+      if (existing) return existing.id;
+      const inserted = await transaction.prepare(
+        `INSERT INTO attribution_runs (
+           investigation_id, account_a, account_b, platform_a, platform_b,
+           model_name, model_version, reasoning_prompt_version,
+           prompt_sha256, randomization_seed,
+           input_feature_count, confidence_band,
+           output_summary, output_json,
+           started_at, completed_at, manifest_hash_at_run, job_id, pair_key
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      ).bind(
+        row.investigation_id, left.account, right.account, left.platform, right.platform,
+        row.model_name, row.model_version, row.reasoning_prompt_version,
+        row.prompt_sha256 ?? null, row.randomization_seed,
+        row.input_feature_count, row.confidence_band,
+        outputSummaryCell, outputJsonCell,
+        row.started_at, row.completed_at, row.manifest_hash_at_run, job.jobId, pairKey
+      ).run();
+      return inserted.meta.last_row_id as number;
+    }
     const result = await transaction
       .prepare(
         `INSERT INTO attribution_runs (

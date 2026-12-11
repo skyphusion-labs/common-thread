@@ -89,7 +89,7 @@ browser API use).
 | `ANTHROPIC_API_KEY` | Server-side attribution (optional if users BYOK) |
 | `INGEST_SECRET` | VPC ingest container (required with `VPC_INGEST`) |
 | `PDF_SECRET` | VPC PDF container (required for `?format=pdf`) |
-| `WORKFLOW_HANDOFF_SECRET` | Wraps the investigation key for Workflow params (#379). Its own secret: never reuse `INGEST_SECRET` or `ATTRIBUTION_SECRET`. Required for encrypted ingest and attribution through Workflows; without it those jobs refuse. |
+| `WORKFLOW_HANDOFF_SECRET` | Wraps the investigation key for Workflow params (#379), at least 32 characters. Its own secret: never reuse `INGEST_SECRET`. Required for encrypted ingest and attribution through Workflows; without it those jobs refuse. |
 
 ```bash
 wrangler secret put SIGNER_PUBLIC_KEY
@@ -212,6 +212,27 @@ older containers before switching the Worker.
 
 See `containers/ingest-worker/README.md` and `containers/pdf-worker/README.md`.
 
+### Attribution Workflow (#379)
+
+Server-key attribution runs as the `AttributionWorkflow` Cloudflare Workflow.
+The attribution container, its VPC service, `ATTRIBUTION_WORKER_URL` and the
+`ATTRIBUTION_SECRET` secret are gone: remove them from the Worker configuration
+and from `wrangler secret`. BYOK attribution still runs inline.
+
+Deploy order:
+
+1. Apply migrations 0022 and 0023 (0023 adds `job_id`, `pair_key` and a unique
+   key to `attribution_runs`; the previous Worker ignores both).
+2. Deploy the Worker with the `[[workflows]]` binding `ATTRIBUTION_WORKFLOW`
+   (class `AttributionWorkflow`, exported from the Worker entrypoint).
+3. Keep the recovery Cron Trigger below. It is required with this binding.
+4. Let any job queued on the old container finish or fail first: the Worker no
+   longer dispatches to it, and the recovery sweep fails a queued job after 30
+   minutes.
+
+Retention and visibility of Workflow state are in `docs/ENCRYPTION-AT-REST.md`
+("Workflow instance state").
+
 ### Workflow key handoff (#379)
 
 Apply migration 0022 before you deploy the Worker. It adds
@@ -245,6 +266,12 @@ investigation lock. It is also the longest time seal and purge wait for the
 coordinator. Past it, seal and purge answer `503` `busy_retry`.
 
 ### Stalled job recovery
+
+**Required when `ATTRIBUTION_WORKFLOW` is bound.** A terminated Workflow instance
+runs no code; only this cron fails its job and deletes its key salt. Without it,
+the job stays `running` and the sealed key blob in the instance keeps opening.
+The recovery sweep also deletes the salt of a running job with no heartbeat and
+any salt older than 72 hours.
 
 Apply migration 0017 and update the Worker and optional job executors. Then
 add the Cron Trigger to the Worker configuration. Use the production environment

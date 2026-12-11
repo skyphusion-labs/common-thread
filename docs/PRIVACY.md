@@ -173,8 +173,14 @@ material. The object key still contains the plaintext hash, so the host can test
 known artifact was stored. The host cannot read the bytes. Legacy objects written before
 this encryption still read as plaintext.
 
-Two more limits. The key leaves the Worker, sealed, when work is handed to our own containers,
-and exists in their memory for the length of the job. And investigations created before
+Two more limits. The key leaves the Worker, sealed, when work is handed to our own ingest
+container (and exists in its memory for the length of the job), and when a server-key
+attribution job runs as a Cloudflare Workflow. For a Workflow job the sealed key sits in the
+instance's stored params for the length of the job. It is wrapped under a per-job salt that we
+delete when the job ends, so the copy that Cloudflare retains afterwards (3 days on Workers
+Free, 7 days by default on Workers Paid) cannot be opened. Anyone with access to the
+Cloudflare account can see the params, which hold ids and that sealed blob only; step results
+hold counts, never feature values or model output. And investigations created before
 encryption shipped, if any remain, are not encrypted at all.
 
 ## 7. Where the data goes
@@ -182,7 +188,7 @@ encryption shipped, if any remain, are not encrypted at all.
 | Where | What |
 |---|---|
 | **Cloudflare** | Runs the Workers, the archive (R2) and the database connection, and keeps request logs. |
-| **Vultr** (our server host) | Runs the database and the ingest, PDF and attribution containers. The PDF container handles a fully decrypted evidence packet while it renders it. |
+| **Vultr** (our server host) | Runs the database and the ingest and PDF containers. The PDF container handles a fully decrypted evidence packet while it renders it. |
 | **The AI gateway you name, and the model provider behind it** | When you run attribution: the investigation id, handles and platforms, your basis statements, control accounts, time bounds, and the full signal table. |
 | **The platform's image CDN** | On Twitter/X ingest, **our** servers fetch the images referenced in your upload in order to hash them. The CDN sees our address, not yours. |
 
