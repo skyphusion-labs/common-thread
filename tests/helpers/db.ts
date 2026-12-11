@@ -337,3 +337,16 @@ export async function readAttributionRuns(
 /** Deterministic 64-hex-char manifest hash for use across tests. */
 export const TEST_MANIFEST_HASH =
   'a'.repeat(64);
+
+/**
+ * A client that forwards to `db` but is not a MysqlDatabase, so
+ * withDatabaseConnection leaves it alone. Tests that spy on `prepare` or
+ * `withTransaction` of the client they pass in use it, because a scoped
+ * connection is a different object (#378).
+ */
+export function unscoped(db: DatabaseClient): DatabaseClient {
+  return {
+    prepare: (sql) => db.prepare(sql),
+    withTransaction: (run) => db.withTransaction(run),
+  };
+}

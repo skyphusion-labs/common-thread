@@ -28,6 +28,7 @@ import {
   addSeedAccount,
   createInvestigation,
   insertAccountFeature,
+  unscoped,
 } from '../helpers/db';
 import { testDb } from '../helpers/test-env';
 
@@ -196,7 +197,7 @@ describe('runAccountExtractors', () => {
 
   it('refuses a feature replacement if the investigation seals during extraction', async () => {
     const investigationId = `feature-seal-${crypto.randomUUID()}`;
-    const db = testDb();
+    const db = unscoped(testDb());
     await createInvestigation(db, { id: investigationId });
     await collectArtifact(env, new TextEncoder().encode(JSON.stringify(SAMPLE_PROFILE)), {
       source: 'https://twitter.com/alice',
@@ -230,7 +231,7 @@ describe('runAccountExtractors', () => {
 
   it('keeps the prior feature and provenance visible when a replacement fails', async () => {
     const investigationId = `extractor-rollback-${crypto.randomUUID()}`;
-    const db = testDb();
+    const db = unscoped(testDb());
     await createInvestigation(db, { id: investigationId });
     await collectArtifact(env, new TextEncoder().encode(JSON.stringify(SAMPLE_PROFILE)), {
       source: 'https://twitter.com/alice',
@@ -271,7 +272,8 @@ describe('runAccountExtractors', () => {
       }))
     );
     try {
-      await expect(runAccountExtractors(runnerEnv, options)).rejects.toThrow('fixture provenance write failed');
+      // The batch reports the failure without the driver message (#378).
+      await expect(runAccountExtractors(runnerEnv, options)).rejects.toThrow('Feature batch write failed');
     } finally {
       spy.mockRestore();
     }
@@ -454,7 +456,7 @@ describe('runPairExtractors', () => {
 
   it('loads provenance in one batch per extractor and records only the sources for each pair', async () => {
     const investigationId = `pair-provenance-${crypto.randomUUID()}`;
-    const db = testDb();
+    const db = unscoped(testDb());
     await createInvestigation(db, { id: investigationId });
     const artifacts = new Map<string, { profile: string; timeline: string }>();
     for (const [index, account] of ['alice', 'bob', 'carol'].entries()) {
