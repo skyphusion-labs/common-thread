@@ -500,6 +500,20 @@ with the flag UNSET. A flag set under `[env.staging.vars]`,
 The script never prints the resolved value. These TOML files come from Actions
 secrets and this repo is public, so only the verdict reaches the log.
 
+**ENVIRONMENT guard.** Both production jobs also run the script in exact mode
+with a fifth argument:
+
+```
+.github/scripts/require-wrangler-flag.sh <toml> production ENVIRONMENT <SECRET_NAME> production
+```
+
+It requires `ENVIRONMENT = "production"` under `[env.production.vars]`: a
+quoted string, compared whole, case and whitespace exact (`"Production"` and
+`"production "` fail), with the same scope, comment and no-fallback rules as
+above. The hosted runtime fails closed only on that exact value, so an escrow
+edit that drops or alters it would silently reopen creation. The operator jobs
+do not run this check: the operator web config has no `ENVIRONMENT` by design.
+
 `tests/deploy/require-wrangler-flag.test.ts` holds the config matrix, asserted
 in both directions so the gate is shown going red on a bad config and green on
 a good one.

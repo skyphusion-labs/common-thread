@@ -3,7 +3,15 @@
 # Fail closed unless a wrangler var is set TRUTHY in the exact environment
 # scope that the deploy resolves.
 #
-# Usage: require-wrangler-flag.sh <toml-path> <env-name> <KEY> <secret-name>
+# Usage: require-wrangler-flag.sh <toml-path> <env-name> <KEY> <secret-name> [<exact-value>]
+#
+# With the optional fifth argument the gate runs in EXACT mode instead: the var
+# must be a quoted string under [env.<env-name>.vars] whose whole value equals
+# <exact-value>, byte for byte. No trim, no lowercase, no truthiness: "Production",
+# "production " and an unquoted production all FAIL. Same scope rules, same
+# comment stripping, same fail-closed verdicts as the truthy mode. Used to
+# require ENVIRONMENT = "production", which the hosted runtime matches exactly
+# (web/worker.js), so a looser gate would accept a value the runtime rejects.
 #
 # WHY THIS IS A SCRIPT AND NOT A grep PIPELINE
 #
@@ -53,8 +61,8 @@
 
 set -euo pipefail
 
-if [ "$#" -ne 4 ]; then
-  echo "usage: $0 <toml-path> <env-name> <KEY> <secret-name>" >&2
+if [ "$#" -ne 4 ] && [ "$#" -ne 5 ]; then
+  echo "usage: $0 <toml-path> <env-name> <KEY> <secret-name> [<exact-value>]" >&2
   exit 2
 fi
 
@@ -63,13 +71,22 @@ env_name=$2
 key=$3
 secret_name=$4
 scope="env.${env_name}.vars"
+# Exact mode only when a fifth argument was passed, even an empty one (which then
+# can never match a quoted non-empty value and so fails closed).
+if [ "$#" -eq 5 ]; then
+  mode=exact
+  export CT_EXPECT=$5
+else
+  mode=truthy
+  export CT_EXPECT=
+fi
 
 if [ ! -f "$toml_path" ]; then
   echo "::error::${toml_path} does not exist; cannot check ${key}"
   exit 1
 fi
 
-verdict=$(awk -v target="$scope" -v want="$key" '
+verdict=$(awk -v target="$scope" -v want="$key" -v mode="$mode" '
   function trim(s) { sub(/^[ \t\r]+/, "", s); sub(/[ \t\r]+$/, "", s); return s }
 
   # Drop a trailing comment, but only a "#" that is OUTSIDE a quoted string.
@@ -86,6 +103,12 @@ verdict=$(awk -v target="$scope" -v want="$key" '
       out = out c
     }
     return out
+  }
+
+  function is_quoted(s,    f, l) {
+    if (length(s) < 2) return 0
+    f = substr(s, 1, 1); l = substr(s, length(s), 1)
+    return ((f == "\"" && l == "\"") || (f == "'\''" && l == "'\''"))
   }
 
   function unquote(s,    f, l) {
@@ -118,16 +141,49 @@ verdict=$(awk -v target="$scope" -v want="$key" '
     if (k != want) next
 
     seen++
-    value = tolower(unquote(trim(substr(line, eq + 1))))
+    rawval = trim(substr(line, eq + 1))
+    quoted = is_quoted(rawval)
+    value = tolower(unquote(rawval))
+    exactval = unquote(rawval)
   }
 
   END {
     if (seen > 1) { print "DUPLICATE"; exit }
     if (seen == 0) { print "MISSING"; exit }
+    if (mode == "exact") {
+      # ENVIRON, not -v: -v would interpret backslash escapes in the expected value.
+      if (quoted && exactval == ENVIRON["CT_EXPECT"]) { print "EXACT"; exit }
+      print "MISMATCH"; exit
+    }
     if (value == "1" || value == "true") { print "TRUTHY"; exit }
     print "FALSY"
   }
 ' "$toml_path")
+
+if [ "$mode" = exact ]; then
+  case "$verdict" in
+    EXACT)
+      echo "${key} is set to the required value under [${scope}]"
+      ;;
+    MISSING)
+      echo "::error::${secret_name} must set ${key} = \"${CT_EXPECT}\" under [${scope}]. It is not set in that table. wrangler does not inherit top-level [vars] into a named environment, so setting it anywhere else leaves it UNSET on this deploy."
+      exit 1
+      ;;
+    MISMATCH)
+      echo "::error::${secret_name} sets ${key} under [${scope}] to a value that is not exactly \"${CT_EXPECT}\" (a quoted string, case and whitespace exact). A trailing comment does not count as the value."
+      exit 1
+      ;;
+    DUPLICATE)
+      echo "::error::${secret_name} sets ${key} more than once under [${scope}]. Remove the stale line; the gate will not guess which one wins."
+      exit 1
+      ;;
+    *)
+      echo "::error::${key} check could not resolve a verdict for [${scope}] in ${toml_path}"
+      exit 1
+      ;;
+  esac
+  exit 0
+fi
 
 case "$verdict" in
   TRUTHY)

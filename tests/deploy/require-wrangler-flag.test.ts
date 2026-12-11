@@ -218,3 +218,90 @@ describe('the gate reports the scope its error message names', () => {
     expect(`${r.stdout}${r.stderr}`).not.toContain('sentinel-value-0');
   });
 });
+
+/** Exact-value mode (#475): the fifth argument. Returns the full result. */
+function runExact(path: string, expected = 'production', key = 'ENVIRONMENT') {
+  const r = spawnSync('bash', [GATE, path, 'production', key, 'TEST_SECRET', expected], {
+    encoding: 'utf8',
+  });
+  if (r.error) throw r.error;
+  return r;
+}
+
+describe('require-wrangler-flag.sh exact mode (ENVIRONMENT guard, #475)', () => {
+  it.each([
+    ['a plain quoted value', 'ENVIRONMENT = "production"'],
+    ['a single-quoted literal', "ENVIRONMENT = 'production'"],
+    ['a trailing comment', 'ENVIRONMENT = "production"   # must be exactly this'],
+  ])('passes with %s', (label, production) => {
+    const r = runExact(writeConfig(`exact-pass-${label.replace(/\W+/g, '-')}`, { production }));
+    expect(r.status).toBe(PASS);
+  });
+
+  it('ignores a different value in another env', () => {
+    const path = writeConfig('exact-pass-other-env', {
+      staging: 'ENVIRONMENT = "development"',
+      production: 'ENVIRONMENT = "production"',
+    });
+    expect(runExact(path).status).toBe(PASS);
+  });
+
+  it.each([
+    ['development', 'ENVIRONMENT = "development"'],
+    ['different case', 'ENVIRONMENT = "Production"'],
+    ['trailing space inside the value', 'ENVIRONMENT = "production "'],
+    ['leading space inside the value', 'ENVIRONMENT = " production"'],
+    ['an empty value', 'ENVIRONMENT = ""'],
+    ['an unquoted bare word', 'ENVIRONMENT = production'],
+    ['a longer value with the word inside', 'ENVIRONMENT = "production-eu"'],
+    ['a value only in a trailing comment', 'ENVIRONMENT = "development"   # "production"'],
+    ['a commented out assignment', '# ENVIRONMENT = "production"'],
+    ['the key set twice', 'ENVIRONMENT = "development"\nENVIRONMENT = "production"'],
+    ['a different key only', 'ENVIRONMENT_NAME = "production"'],
+  ])('fails with %s', (label, production) => {
+    const r = runExact(writeConfig(`exact-fail-${label.replace(/\W+/g, '-')}`, { production }));
+    expect(r.status).not.toBe(PASS);
+  });
+
+  it('fails when the key is missing from the production table', () => {
+    expect(runExact(writeConfig('exact-fail-missing', {})).status).not.toBe(PASS);
+  });
+
+  it('fails when the value is only under top level [vars]', () => {
+    const path = writeConfig('exact-fail-toplevel', { topLevel: 'ENVIRONMENT = "production"' });
+    expect(runExact(path).status).not.toBe(PASS);
+  });
+
+  it('fails when the value is only under [env.staging.vars] or [env.operator.vars]', () => {
+    expect(runExact(writeConfig('exact-fail-staging', { staging: 'ENVIRONMENT = "production"' })).status).not.toBe(PASS);
+    expect(runExact(writeConfig('exact-fail-operator', { operator: 'ENVIRONMENT = "production"' })).status).not.toBe(PASS);
+  });
+
+  it('fails when the env table is missing entirely', () => {
+    const path = writeConfig('exact-fail-no-table', { topLevel: 'ENVIRONMENT = "production"', noProductionTable: true });
+    expect(runExact(path).status).not.toBe(PASS);
+  });
+
+  it('fails when the config file is absent', () => {
+    expect(runExact(join(work, 'does-not-exist-exact.toml')).status).not.toBe(PASS);
+  });
+
+  it('fails an empty expected value against any quoted value (fails closed)', () => {
+    const path = writeConfig('exact-empty-expect', { production: 'ENVIRONMENT = "production"' });
+    expect(runExact(path, '').status).not.toBe(PASS);
+  });
+
+  it('names the secret and the required value, and never prints the resolved value', () => {
+    const path = writeConfig('exact-msg', { production: 'ENVIRONMENT = "sentinel-env-value"' });
+    const r = runExact(path);
+    expect(r.status).not.toBe(PASS);
+    expect(r.stdout).toContain('TEST_SECRET');
+    expect(r.stdout).toContain('[env.production.vars]');
+    expect(`${r.stdout}${r.stderr}`).not.toContain('sentinel-env-value');
+  });
+
+  it('keeps the four-argument truthy mode untouched by a stray ENVIRONMENT var', () => {
+    const path = writeConfig('exact-no-bleed', { production: 'HOSTED_MAINTENANCE = "1"\nENVIRONMENT = "production"' });
+    expect(runGate(path)).toBe(PASS);
+  });
+});
