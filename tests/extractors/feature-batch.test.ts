@@ -2,7 +2,7 @@
  * Batched feature and provenance writes (#378; paper §3.1, §6.1.2, §6.3, §8.1).
  * Synthetic data only. Each test names the TM-CT1211-ERNST item it proves.
  */
-import { readFileSync, readdirSync, statSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import worker from '../../implementation/workers/index';
@@ -344,10 +344,10 @@ describe('#378 MUST 6: prior rows are superseded and kept', () => {
   it('no source file deletes feature rows, except purge', () => {
     const offenders: string[] = [];
     const walk = (dir: string) => {
-      for (const name of readdirSync(dir)) {
-        const path = join(dir, name);
-        if (statSync(path).isDirectory()) walk(path);
-        else if (path.endsWith('.ts') && !path.endsWith('investigations/purge.ts')) {
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        const path = join(dir, entry.name);
+        if (entry.isDirectory()) walk(path);
+        else if (entry.isFile() && path.endsWith('.ts') && !path.endsWith('investigations/purge.ts')) {
           if (/DELETE\s+FROM\s+(account|pair|event)_features/i.test(readFileSync(path, 'utf8'))) offenders.push(path);
         }
       }
