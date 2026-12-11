@@ -5,10 +5,9 @@
 -- row, and a repeated DELETE finishes the purge.
 USE common_thread;
 
+-- One statement, so a failure cannot leave the table with no status CHECK.
 ALTER TABLE investigations
-  DROP CHECK chk_investigations_status;
-
-ALTER TABLE investigations
+  DROP CHECK chk_investigations_status,
   ADD CONSTRAINT chk_investigations_status
     CHECK (status IN ('active', 'archived', 'sealed', 'purging'));
 
