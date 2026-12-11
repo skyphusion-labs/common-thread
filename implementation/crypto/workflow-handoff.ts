@@ -122,7 +122,7 @@ export async function createWorkflowKeyHandoff(
 
   const inserted = await db.prepare(
     `INSERT INTO workflow_key_handoffs (job_id, investigation_id, workflow_kind, job_salt, created_at)
-     SELECT ?, id, ?, ?, ? FROM investigations WHERE id = ? AND status = 'active'`
+     SELECT ?, id, ?, ?, ? FROM investigations WHERE id = ? AND status = 'active' FOR SHARE`
   ).bind(scope.jobId, scope.kind, toBase64Url(salt), new Date().toISOString(), scope.investigationId).run();
   if (inserted.meta.changes !== 1) {
     throw new InvestigationAccessError(
@@ -138,10 +138,34 @@ export async function createWorkflowKeyHandoff(
  * row exists for this exact (investigation, job, kind), the job of that kind is
  * queued or running, and the investigation is active. Every cryptographic
  * failure (wrong job, wrong kind, wrong secret, tampering) throws as well.
- * Pass the caller's transaction so the check shares the step's lock.
+ *
+ * The live check must see committed origin state. Hyperdrive serves a plain
+ * SELECT from its query cache for a TTL after a write, so a cached row could
+ * hand the salt to a retried step after the job ended or the investigation was
+ * sealed. Queries inside an explicit transaction are never cached. So this
+ * function takes a client that can open a transaction and owns one for the
+ * read; a bare `prepare` handle is not accepted by type. A step that already
+ * holds a transaction (its lock) calls openWorkflowKeyHandoffInTransaction.
+ * The read takes no row lock (a plain consistent read), so it cannot deadlock
+ * with seal, which locks the investigation row and then deletes the handoff rows.
  */
 export async function openWorkflowKeyHandoff(
-  db: Pick<DatabaseClient, 'prepare'>,
+  db: Pick<DatabaseClient, 'withTransaction'>,
+  wrappingSecret: string,
+  sealed: string,
+  scope: WorkflowHandoffScope
+): Promise<CryptoKey> {
+  return db.withTransaction((tx) => openWorkflowKeyHandoffInTransaction(tx, wrappingSecret, sealed, scope));
+}
+
+/**
+ * Same as openWorkflowKeyHandoff, for a caller that already runs inside a
+ * transaction. `tx` MUST be a transaction handle (the argument of
+ * `withTransaction`), never a plain client: a plain client can be served from
+ * the Hyperdrive cache.
+ */
+export async function openWorkflowKeyHandoffInTransaction(
+  tx: Pick<DatabaseClient, 'prepare'>,
   wrappingSecret: string,
   sealed: string,
   scope: WorkflowHandoffScope
@@ -151,7 +175,7 @@ export async function openWorkflowKeyHandoff(
   }
   const table = JOB_TABLE[scope.kind];
   if (!table) throw new Error('Unknown workflow kind.');
-  const row = await db.prepare(
+  const row = await tx.prepare(
     `SELECT h.job_salt AS job_salt
        FROM workflow_key_handoffs h
        JOIN ${table} j ON j.job_id = h.job_id AND j.investigation_id = h.investigation_id

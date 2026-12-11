@@ -157,7 +157,20 @@ makes the blob die with the job:
   by the recovery sweep for a job that ended on another path. After the delete,
   the blob plus every Worker secret cannot give the key. Before the delete, an
   open is still refused unless the row exists, the job of that kind is queued or
-  running, and the investigation is active.
+  running, and the investigation is active. This check reads the origin: the
+  open runs its SELECT inside a transaction (Hyperdrive never caches a query in
+  an explicit transaction), and `openWorkflowKeyHandoff` accepts only a client
+  that can open one. A plain SELECT could be served from the Hyperdrive query
+  cache for its TTL after the job ended, so "dead even before the delete lands"
+  holds only because of this transactional read. The same is true of any other
+  read path: if one ever returned `job_salt` through a plain SELECT, a cached
+  salt could stay in Hyperdrive for the cache TTL after the delete. No other
+  path reads `job_salt` today. Keep it so.
+- Create gate: `createWorkflowKeyHandoff` inserts only if the investigation is
+  active, and the SELECT takes a shared lock on the investigation row
+  (`FOR SHARE`). Seal holds that row `FOR UPDATE`, so a create waits for a seal
+  and then sees `sealed`, at `REPEATABLE READ` and at `READ COMMITTED`. The gate
+  does not depend on the server isolation level.
 
 What this does not do: while a job runs, a holder of the blob, the Worker
 secrets and read access to MySQL can open the key. The seal and purge deletes do

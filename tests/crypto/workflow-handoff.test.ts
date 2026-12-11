@@ -5,12 +5,14 @@
  */
 
 import { describe, expect, it } from 'vitest';
+import type { DatabaseClient } from '../../implementation/db';
 import { createInvestigation } from '../helpers/db';
 import { testDb } from '../helpers/test-env';
 import {
   createWorkflowKeyHandoff,
   deleteEndedWorkflowKeyHandoffs,
   openWorkflowKeyHandoff,
+  openWorkflowKeyHandoffInTransaction,
   WORKFLOW_HANDOFF_PREFIX,
   WorkflowHandoffInactiveError,
   type WorkflowKind,
@@ -296,5 +298,69 @@ describe('MUST 3: the blob is dead after the job, a seal or a purge', () => {
       createWorkflowKeyHandoff(testDb(), SECRET, s.inv.accessToken, { investigationId: s.investigationId, jobId: jobB, kind: 'ingest' })
     ).rejects.toThrow('not active');
     expect(await handoffRows('job_id', jobB)).toBe(0);
+  });
+});
+
+describe('F1: the live check reads the origin, never a cacheable plain SELECT', () => {
+  /** Records every statement with whether it ran inside withTransaction. */
+  function recordingDb() {
+    const log: { sql: string; inTx: boolean }[] = [];
+    let depth = 0;
+    const real = testDb();
+    const db: DatabaseClient = {
+      prepare: (sql) => {
+        log.push({ sql, inTx: depth > 0 });
+        return real.prepare(sql);
+      },
+      withTransaction: (run) =>
+        real.withTransaction((tx) => {
+          depth++;
+          const done = () => { depth--; };
+          const p = run({
+            prepare: (sql) => {
+              log.push({ sql, inTx: true });
+              return tx.prepare(sql);
+            },
+          });
+          return p.then((v) => { done(); return v; }, (e) => { done(); throw e; });
+        }),
+    };
+    return { db, log };
+  }
+
+  it('the salt SELECT of an open runs inside a transaction', async () => {
+    const s = await setup('ingest');
+    const { db, log } = recordingDb();
+    await openWorkflowKeyHandoff(db, SECRET, s.blob, s.scope);
+    const reads = log.filter((e) => e.sql.includes('workflow_key_handoffs') && e.sql.includes('job_salt'));
+    expect(reads.length).toBe(1);
+    expect(reads.every((e) => e.inTx)).toBe(true);
+  });
+
+  it('the in-transaction variant reads inside the caller transaction', async () => {
+    const s = await setup('ingest');
+    const key = await testDb().withTransaction((tx) =>
+      openWorkflowKeyHandoffInTransaction(tx, SECRET, s.blob, s.scope)
+    );
+    await expectsInvestigationKey(key, s.inv.accessToken, s.investigationId);
+  });
+});
+
+describe('N2: a repeated seal runs the delete again', () => {
+  it('a salt row that appears after the first seal is deleted by the second seal', async () => {
+    const s = await setup('ingest');
+    const hash = await hashAccessToken(s.inv.accessToken);
+    expect((await sealInvestigation(testDb(), s.investigationId, hash, new Date().toISOString())).sealed).toBe(true);
+    expect(await handoffRows('investigation_id', s.investigationId)).toBe(0);
+    // Plant a row as if a stray write landed after the first seal.
+    await testDb().prepare(
+      `INSERT INTO workflow_key_handoffs (job_id, investigation_id, workflow_kind, job_salt, created_at)
+       VALUES (?, ?, 'ingest', ?, ?)`
+    ).bind(s.jobId, s.investigationId, 'B'.repeat(43), new Date().toISOString()).run();
+    expect(await handoffRows('investigation_id', s.investigationId)).toBe(1);
+    const again = await sealInvestigation(testDb(), s.investigationId, hash, new Date().toISOString());
+    expect(again.sealed).toBe(false);
+    expect(again.status).toBe('sealed');
+    expect(await handoffRows('investigation_id', s.investigationId)).toBe(0);
   });
 });
