@@ -121,6 +121,8 @@ const nodeSuites = [
   'tests/workers/job-recovery.test.ts',
   'tests/workflows/mysql-batch.test.ts',
   'tests/workflows/handoff-expiry.test.ts',
+  // Workflow key handoff: salt in MySQL, dead after job end, seal and purge (#379).
+  'tests/crypto/workflow-handoff.test.ts',
   'tests/attribution/async-dispatch.test.ts',
   // Pure unit suites that import ingest/archive modules (avoid workers-pool mysql2 load).
   'tests/extractors/profile-banner-visual.test.ts',

@@ -171,6 +171,13 @@ export interface Env {
   /** Required when delegating ingest to the VPC container (wrangler secret put INGEST_SECRET). */
   INGEST_SECRET?: string;
   /**
+   * Wraps the investigation key for Workflow params (#379). A separate secret and
+   * HKDF label from INGEST_SECRET / ATTRIBUTION_SECRET (wrangler secret put
+   * WORKFLOW_HANDOFF_SECRET). Required for encrypted ingest and attribution
+   * through Workflows; never reuse another secret here.
+   */
+  WORKFLOW_HANDOFF_SECRET?: string;
+  /**
    * Public backend base URL for VPC callbacks (manifest append proxy, #110).
    * Example: https://common-thread-backend.skyphusion.org
    */

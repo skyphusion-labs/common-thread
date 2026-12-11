@@ -9,6 +9,7 @@
  */
 
 import type { DatabaseClient } from '../db';
+import { deleteWorkflowKeyHandoff } from '../crypto/workflow-handoff';
 import { sanitizeJobErrorMessage } from '../workers/job-error';
 import { JOB_UTC_TIMESTAMP_SQL } from '../workers/job-recovery';
 
@@ -49,6 +50,7 @@ export async function completeAttributionJob(
     )
     .bind(now, pairCount, jobId, containerName)
     .run();
+  if (result.meta.changes === 1) await deleteWorkflowKeyHandoff(db, jobId);
   return result.meta.changes === 1;
 }
 
@@ -74,5 +76,6 @@ export async function failAttributionJob(
       containerName
     )
     .run();
+  if (result.meta.changes === 1) await deleteWorkflowKeyHandoff(db, jobId);
   return result.meta.changes === 1;
 }

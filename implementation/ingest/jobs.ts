@@ -1,6 +1,7 @@
 import type { DatabaseClient } from '../db';
 import { InvestigationAccessError } from '../investigations/access';
 import { lockActiveInvestigation, type LockedInvestigation } from '../investigations/write-guard';
+import { deleteWorkflowKeyHandoff } from '../crypto/workflow-handoff';
 import { sanitizeJobErrorMessage } from '../workers/job-error';
 import { JOB_UTC_TIMESTAMP_SQL } from '../workers/job-recovery';
 
@@ -92,6 +93,7 @@ export async function completeIngestJob(
   if (requireRunningJob && result.meta.changes !== 1) {
     throw new Error('Ingest job lost its running claim.');
   }
+  if (result.meta.changes === 1) await deleteWorkflowKeyHandoff(db, jobId);
 }
 
 export async function failIngestJob(
@@ -101,7 +103,7 @@ export async function failIngestJob(
   expectedStatus: 'queued' | 'running' = 'running'
 ): Promise<void> {
   const now = new Date().toISOString();
-  await db
+  const result = await db
     .prepare(
       `UPDATE ingest_jobs
        SET status = 'failed', completed_at = ?, error_message = ?
@@ -109,4 +111,5 @@ export async function failIngestJob(
     )
     .bind(now, sanitizeJobErrorMessage(errorMessage), jobId, expectedStatus)
     .run();
+  if (result.meta.changes === 1) await deleteWorkflowKeyHandoff(db, jobId);
 }

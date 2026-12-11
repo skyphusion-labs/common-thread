@@ -38,6 +38,7 @@ import { InvestigationAccessError } from './access';
 import { lockPurgeableInvestigation } from './write-guard';
 
 const CHILD_TABLES = [
+  'workflow_key_handoffs',
   'account_features',
   'pair_features',
   'event_features',

@@ -21,6 +21,7 @@
  * against a manifest append.
  */
 
+import { deleteWorkflowKeyHandoffsForInvestigation } from '../crypto/workflow-handoff';
 import { resolveDatabase, type DatabaseClient } from '../db';
 import { callManifestCoordinator, LEGACY_GENERATION } from '../archive/manifest-coordinator-client';
 import { InvestigationAccessError } from './access';
@@ -78,6 +79,9 @@ export async function sealInvestigation(
         options.lockBoundMs
       );
     }
+    // Make every Workflow key handoff of this investigation dead in the same
+    // transaction as the seal (#379). A repeated seal runs it again.
+    await deleteWorkflowKeyHandoffsForInvestigation(transaction, investigationId);
     if (row.status !== 'active') {
       return { sealed: false, status: row.status, updatedAt: row.updated_at };
     }

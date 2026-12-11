@@ -350,6 +350,20 @@ CREATE TABLE retired_archive_generations (
   INDEX idx_archive_generations_retired_at (retired_at, archive_generation)
 ) ENGINE=InnoDB;
 
+-- Per-job salt for the Workflow key handoff (migration 0022, #379). Deleted at
+-- job end, seal and purge, which makes the blob in Workflow params undecryptable.
+CREATE TABLE workflow_key_handoffs (
+  job_id            VARCHAR(255) PRIMARY KEY,
+  investigation_id  VARCHAR(255) NOT NULL,
+  workflow_kind     VARCHAR(16) NOT NULL,
+  job_salt          VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  created_at        VARCHAR(64) NOT NULL,
+  INDEX idx_workflow_key_handoffs_investigation (investigation_id),
+  CONSTRAINT chk_workflow_key_handoffs_kind CHECK (workflow_kind IN ('ingest', 'attribution')),
+  CONSTRAINT fk_workflow_key_handoffs_investigation
+    FOREIGN KEY (investigation_id) REFERENCES investigations(id)
+) ENGINE=InnoDB;
+
 -- ---------------------------------------------------------------------------
 -- Schema metadata.
 -- ---------------------------------------------------------------------------
@@ -361,5 +375,5 @@ CREATE TABLE schema_metadata (
 ) ENGINE=InnoDB;
 
 INSERT INTO schema_metadata (`key`, value, updated_at) VALUES
-  ('schema_version', '0021', '1970-01-01T00:00:00.000Z'),
+  ('schema_version', '0022', '1970-01-01T00:00:00.000Z'),
   ('schema_initialized_at', '1970-01-01T00:00:00.000Z', '1970-01-01T00:00:00.000Z');
