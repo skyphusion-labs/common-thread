@@ -182,6 +182,14 @@ jobs:
             rm -f wrangler.ci.toml
             exit 1
           fi
+          # The hosted runtime fails closed only when ENVIRONMENT is exactly
+          # "production" (#475). A dropped or altered value would silently turn
+          # the fail-closed maintenance rule off.
+          if ! .github/scripts/require-wrangler-flag.sh \
+            wrangler.ci.toml production ENVIRONMENT COMMON_THREAD_BACKEND_WRANGLER production; then
+            rm -f wrangler.ci.toml
+            exit 1
+          fi
           npx wrangler deploy --env production -c wrangler.ci.toml --var "HOSTED_MAINTENANCE:${MAINTENANCE:?hosting mode is required}"
           rm -f wrangler.ci.toml
 
@@ -200,6 +208,12 @@ jobs:
           printf '%s' "$COMMON_THREAD_WEB_WRANGLER" > web/wrangler.ci.toml
           if ! .github/scripts/require-wrangler-flag.sh \
             web/wrangler.ci.toml production PUBLIC_BYOK_ONLY COMMON_THREAD_WEB_WRANGLER; then
+            rm -f web/wrangler.ci.toml
+            exit 1
+          fi
+          # Same ENVIRONMENT guard as the backend job (#475).
+          if ! .github/scripts/require-wrangler-flag.sh \
+            web/wrangler.ci.toml production ENVIRONMENT COMMON_THREAD_WEB_WRANGLER production; then
             rm -f web/wrangler.ci.toml
             exit 1
           fi
