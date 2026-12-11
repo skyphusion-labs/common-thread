@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+## v0.8.1
+
+- Refuse a production deploy whose web or backend wrangler config does not set
+  `ENVIRONMENT = "production"` exactly under `[env.production.vars]` (#475,
+  #487). The web Worker keeps Create disabled unless `HOSTED_MAINTENANCE` is
+  `"0"` only when `ENVIRONMENT` is exactly `"production"`, so a config without
+  the line would open Create by accident. The check fails closed on TOML shapes
+  it does not parse: multi-line strings, brace lines in the target table,
+  malformed or escaped table headers, and array-of-tables headers named `env` or
+  `env.<name>`.
+- Document that the production deploy token needs account-level Workers Scripts
+  Write, because the Workflows API refuses per-script grants (#483, #485).
+- No migrations in this release.
+
 ## v0.8.0
 
 - Run ingest as a Cloudflare Workflow (`IngestWorkflow`) instead of the ingest
