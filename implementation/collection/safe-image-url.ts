@@ -2,7 +2,8 @@
  * Fail-closed URL gate for collection-layer image fetches (#279).
  *
  * Twitter ingest used to fetch any http(s) media URL from visitor JSON.
- * The VPC ingest container sits on the fleet VLAN, so that was SSRF.
+ * The retired ingest container sat on the fleet VLAN, so that was SSRF. The
+ * ingest Workflow runs on the Worker; the gate stays as the fetch boundary.
  */
 
 /** Twitter image CDN. Subdomains (pbs / video / abs / ton) match via suffix. */

@@ -109,30 +109,17 @@ Pack/read seam: `implementation/crypto/feature-cells.ts`.
 - **Reads:** `getAttributionRun` / `listAttributionRuns` and the evidence-packet
   builders decrypt with the key; the PDF path renders already-decrypted HTML in
   the container, so the key never leaves the Worker.
-- **VPC key-on-dispatch (#246), ingest only:** when the request holds a valid
-  access token for an encrypted investigation, the Worker may hand ingest to the
-  VPC ingest container. (Server-key attribution no longer uses a container; it
-  runs as a Workflow, see "Workflow key handoff".) The investigation AES key is
-  **envelope-sealed** under a key derived from the container shared secret
-  (`INGEST_SECRET`) + investigation id: wire format
-  `inv-enc-handoff:v1:<base64url>`. Cleartext AES bytes never ride the VPC body.
-  The request-scoped `CryptoKey` in the Worker stays **non-extractable**; only
-  a temporary extractable derivation exists inside the seal helper.
-  Sealed material is sent **only** in the bearer-authenticated VPC handoff
-  body -- **never** `ingest_jobs` / `attribution_jobs`, R2, logs, or HTTP client
-  responses. Containers unseal, optional `key_check` verify, pack/write, then
-  drop the key. Error logs record `jobId` + message only (no Error object /
-  handoff dump). **Fail closed:** `crypto_version` set with no sealed material
-  refuses the job. BYOK AI credentials still never leave the Worker.
-  Encrypted-cell reads throw on missing/wrong key (never return `enc:1:`
-  ciphertext to callers or the LLM).
-
-  **Trust boundary (accepted, pre-existing):** containers authorize with a
-  static bearer shared secret on the private Workers VPC network (no public
-  route). Compromising `INGEST_SECRET` or the ingest
-  container is already full data-plane compromise for that path; key-on-dispatch
-  does not add a new public attack surface. mTLS / per-investigation MFA for
-  container entry is out of scope for this change.
+- **Key handoff to a background job (#246, replaced in #379):** an encrypted
+  investigation's background work (ingest and server-key attribution) runs as a
+  Cloudflare Workflow. The key does not go to a container any more. It goes into
+  the instance params as a sealed blob that dies with the job: see "Workflow key
+  handoff" below. The earlier VPC key-on-dispatch (`inv-enc-handoff:v1`, wrapped
+  under `INGEST_SECRET`) and the ingest container were removed in PR B2. The
+  request-scoped `CryptoKey` in the Worker stays **non-extractable**; only a
+  temporary extractable derivation exists inside the export helper. **Fail
+  closed:** `crypto_version` set with no sealed material refuses the job. BYOK AI
+  credentials still never leave the Worker. Encrypted-cell reads throw on
+  missing/wrong key (never return `enc:1:` ciphertext to callers or the LLM).
 
 ## Workflow key handoff (#379)
 
@@ -144,7 +131,7 @@ makes the blob die with the job:
 
 - Wrapping key: `HKDF-SHA256(ikm=WORKFLOW_HANDOFF_SECRET, salt=<per-job random
   32 bytes>, info="ct/workflow-handoff-wrap/v1|<kind>")`. A dedicated secret and
-  a new HKDF label; `INGEST_SECRET` and the VPC label are not used. The secret
+  a new HKDF label, separate from the retired VPC handoff label. The secret
   must be at least 32 characters.
 - Blob: `wf-key-handoff:v1:<base64url(nonce || AES-GCM(key))>`. The AAD is
   `["ct/workflow-handoff/v1", investigationId, jobId, kind]`, where `kind` is
@@ -190,6 +177,57 @@ or binlog taken while the job ran holds its salt for the backup's retention
 period, and the blob in retained Workflow state plus the Worker secrets then
 opens the key. Apply the same retention thinking to those copies as to Workflow
 state.
+
+## Ingest Workflow (#379, PR B2)
+
+Ingest of an Apify export runs as an instance of `IngestWorkflow`
+(`implementation/ingest/workflow.ts`) when `INGEST_WORKFLOW` is bound. Without the
+binding it runs inline (local dev). The step module is
+`implementation/ingest/workflow-steps.ts`; the operations are in
+`workflow-ops.ts`.
+
+Steps: `claim`, `plan`, then per platform `archive <n>:<platform>` and
+`extract <n>:<platform>`, then `finish`. A step that fails for good records the
+failure and deletes the key salt.
+
+What an ingest instance holds:
+
+| Where | Holds | Never holds |
+|---|---|---|
+| Params | job id, investigation id, the sealed key blob (encrypted investigations only) | access token, raw key, the export, the export hash, account names |
+| Step outputs | platform names, counts, image-decode counters | account names, post text, feature values, manifest lines |
+| Step errors | one of a fixed list of constant messages | SQL text, driver errors, values |
+| Logs | error codes | the event, params, blob |
+
+Each output is `sensitive: "output"`. The export itself stays in R2 (encrypted
+for an encrypted investigation); each step reads it by the hash stored in
+`ingest_jobs`, never from the params.
+
+Idempotency (a retried or replayed step writes nothing twice):
+
+- **Manifest:** every append carries a key `<job>:<step>:<n>`. The
+  `ManifestCoordinator` Durable Object applies a key once. The dedupe is on the
+  key, never on the line bytes, because every encrypted line has a fresh nonce.
+  An append that was in flight when it failed is settled by comparing the
+  manifest size with the size recorded before it. Keys are cleared on seal and
+  on purge, so a key is no licence after either, and a later use of the id
+  starts clean. Without a coordinator binding the job refuses.
+- **MySQL:** seeds are keyed by identity. An extractor run is keyed by
+  (job, step, extractor) (migration 0024): a replay skips a completed run, and
+  for an unfinished run it supersedes that run's feature rows and redoes it, so
+  the active rows equal a clean run. Superseded rows of a failed attempt stay as
+  history (paper §8.1: rows are superseded, never deleted).
+- **R2:** artifacts are content-addressed, so a replayed put writes the same key.
+
+The job's clock is its creation time, fixed at claim, so a replay stamps the
+same values. Order at the request and in each step is the same as for
+attribution (above): token, seal check, job row, key handoff, then the instance;
+each step re-checks the seal, the running job and the heartbeat under the
+investigation lock, and each write checks them again in its own transaction.
+
+Instance state: the retention, early-deletion and visibility notes under
+"Workflow instance state" below apply unchanged. An ingest instance holds the
+same kind of params as an attribution instance, and its blob is dead after the job.
 
 ## Attribution Workflow (#379, PR B1)
 
@@ -281,6 +319,7 @@ runbook) by piping the migration SQL through `docker exec` into the
 
 ## Release status
 
-- **v0.3.0** ships #246/#250/#251 on Workers + GHCR images (tag-gated roll;
-  fleet pin `:e420661` at cut). Live smoke: encrypted inv → VPC ingest 202 →
-  completed on `json-ingest` → BYOK attribute → packet.
+- **v0.3.0** shipped #246/#250/#251 on Workers + GHCR images (tag-gated roll;
+  fleet pin `:e420661` at cut). Live smoke at the time: encrypted inv → VPC ingest
+  202 → completed on `json-ingest` → BYOK attribute → packet. (Historical: the
+  ingest container was removed in #379, PR B2.)

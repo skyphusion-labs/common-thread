@@ -23,7 +23,7 @@
  * Binding: jobId and the workflow kind are in the AAD and the HKDF info, so a
  * blob from job A fails in job B of the same investigation, and a blob made for
  * ingest fails for attribution. The secret and the HKDF label are separate from
- * INGEST_SECRET and the VPC handoff label.
+ * the retired VPC handoff label.
  *
  * Never log the blob, the params or the key. Instance params hold ids and the
  * blob only. The Workflow instance keeps its params for the platform retention

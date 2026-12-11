@@ -6,8 +6,8 @@ export interface ApifyIngestResult {
   artifactsCreated: number;
   seedsRegistered: number;
   jobId?: string;
-  /** True when the job was handed off to the self-hosted extraction container. */
-  delegatedToContainer?: boolean;
+  /** True when an IngestWorkflow instance runs the job (202); the response then holds counts of the upload only. */
+  delegatedToWorkflow?: boolean;
   extractorsRan: boolean;
   accountExtractorRuns?: unknown[];
   eventExtractorRuns?: unknown[];

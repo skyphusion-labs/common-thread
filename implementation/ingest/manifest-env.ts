@@ -12,11 +12,22 @@ export interface ArchiveManifestBinding {
   MANIFEST_COORDINATOR?: DurableObjectNamespace;
   /** Longest time, in ms, that a write holds the investigation row lock. Default 10000. */
   lockBoundMs?: number;
-  MANIFEST_REMOTE_APPEND?: {
-    appendUrl: string;
-    secret: string;
-    jobId: string;
-  };
+  /**
+   * Idempotency keys for manifest appends (#379). One source per Workflow step,
+   * shared by every store that step opens, so the Nth append of a step always
+   * gets the same key.
+   */
+  appendKeys?: AppendKeySource;
+}
+
+/** Deterministic keys: `<job>:<step>:<n>`. The order of appends in a step is fixed. */
+export interface AppendKeySource {
+  next(): string;
+}
+
+export function appendKeySource(jobId: string, stepName: string): AppendKeySource {
+  let n = 0;
+  return { next: () => `${jobId}:${stepName}:${n++}` };
 }
 
 /**
@@ -84,30 +95,13 @@ export function manifestStoreFor(
     encKey: encKey ?? null,
     coordinator: env.MANIFEST_COORDINATOR,
     lockBoundMs: env.lockBoundMs,
-    remoteAppend: env.MANIFEST_REMOTE_APPEND,
-    // The remote callback takes the guard. Holding it before the callback would
-    // block the receiver on a lock owned by its caller.
+    appendKey: env.appendKeys ? () => env.appendKeys!.next() : undefined,
     // Keep guarded appends sequential within each ingest invocation so waiting
     // database connections leave room for the lock holder's archive request.
-    guardAppend: db && !env.MANIFEST_REMOTE_APPEND
+    guardAppend: db
       ? guardInvestigationWrite(
         db, investigationId, env.expectedAccessTokenHash, env.runningIngestJobId, env.lockBoundMs
       )
       : undefined,
   });
-}
-
-export function buildManifestRemoteAppend(
-  baseUrl: string | undefined,
-  secret: string | undefined,
-  investigationId: string,
-  jobId: string
-): ArchiveManifestBinding['MANIFEST_REMOTE_APPEND'] {
-  if (!baseUrl || !secret) return undefined;
-  const base = baseUrl.replace(/\/$/, '');
-  return {
-    appendUrl: `${base}/${encodeURIComponent(investigationId)}/append`,
-    secret,
-    jobId,
-  };
 }

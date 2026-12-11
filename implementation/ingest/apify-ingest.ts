@@ -4,9 +4,7 @@ import { readCommittedRow, resolveDatabase, type DatabaseClient } from '../db';
 import { errorCodes } from '../error-codes';
 import { JOB_UTC_TIMESTAMP_SQL, withJobHeartbeat } from '../workers/job-recovery';
 import { GENERIC_JOB_ERROR } from '../workers/job-error';
-import type { IngestJobHandoff } from './handoff';
-import { sealInvestigationKeyForVpcHandoff } from '../crypto/investigation-key';
-import { dispatchIngestJob } from './dispatch';
+import { ingestWorkflowEnabled, startIngestWorkflow } from './enqueue';
 import { ingestArchiveStoreFor } from './manifest-env';
 import { lockActiveInvestigation } from '../investigations/write-guard';
 import {
@@ -33,7 +31,7 @@ import type { ApifyIngestResult } from './apify-ingest-types';
 
 interface IngestOptions {
   encKey?: CryptoKey | null;
-  /** Access token for sealing VPC handoff material (#246). */
+  /** Access token for the Workflow key handoff (#379). Never stored. */
   accessToken?: string;
   /** The capability accepted by the upload request. Keep it in request memory. */
   expectedAccessTokenHash?: string;
@@ -46,7 +44,8 @@ async function registerIngestJob(db: DatabaseClient, job: {
   itemCount: number;
   rawHash: string;
   now: string;
-  useVpc: boolean;
+  /** True when a Workflow instance runs the job: the row starts queued. */
+  queued: boolean;
   expectedAccessTokenHash?: string;
 }): Promise<void> {
   await db.withTransaction(async tx => {
@@ -57,15 +56,11 @@ async function registerIngestJob(db: DatabaseClient, job: {
        (job_id, investigation_id, provider, status, item_count, manifest_hashes, raw_file_hashes, created_at, started_at, heartbeat_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, IF(?, NULL, ${JOB_UTC_TIMESTAMP_SQL}))`
     ).bind(
-      job.jobId, job.investigationId, job.provider, job.useVpc ? 'queued' : 'running',
+      job.jobId, job.investigationId, job.provider, job.queued ? 'queued' : 'running',
       job.itemCount, JSON.stringify([]), JSON.stringify([job.rawHash]), job.now,
-      job.useVpc ? null : job.now, job.useVpc,
+      job.queued ? null : job.now, job.queued,
     ).run();
   });
-}
-
-function vpcIngestEnabled(env: Env): boolean {
-  return Boolean(env.VPC_INGEST && env.INGEST_WORKER_URL && env.INGEST_SECRET);
 }
 
 /**
@@ -77,23 +72,9 @@ export class EncryptedIngestKeyRequiredError extends Error {
   override name = 'EncryptedIngestKeyRequiredError';
   constructor(investigationId: string) {
     super(
-      `Investigation ${investigationId} is encrypted at rest; ingest requires the request-scoped encryption key (key-on-dispatch or inline).`
+      `Investigation ${investigationId} is encrypted at rest; ingest requires the request-scoped encryption key and, for a Workflow, WORKFLOW_HANDOFF_SECRET.`
     );
   }
-}
-
-async function prepareVpcKeyMaterial(
-  env: Env,
-  investigationId: string,
-  isEncrypted: boolean,
-  accessToken?: string
-): Promise<string | undefined> {
-  // Paper §3.5: encrypt the handoff before tracking the queued job.
-  if (accessToken && env.INGEST_SECRET) {
-    return sealInvestigationKeyForVpcHandoff(accessToken, investigationId, env.INGEST_SECRET);
-  }
-  if (isEncrypted) throw new EncryptedIngestKeyRequiredError(investigationId);
-  return undefined;
 }
 
 async function recordIngestFailure<T>(
@@ -112,25 +93,18 @@ async function recordIngestFailure<T>(
   }
 }
 
-async function dispatchQueuedIngest(env: Env, db: DatabaseClient, handoff: IngestJobHandoff): Promise<void> {
-  await recordIngestFailure(db, handoff.jobId, 'queued', async () => {
-    const response = await dispatchIngestJob(env, handoff);
-    if (!response.ok) throw new Error(`Ingest worker dispatch failed: ${response.status}`);
-  });
-}
-
 /**
  * Ingest an Apify Twitter export.
  *
- * Production (VPC_INGEST configured): archive raw JSON once, enqueue job,
- * dispatch to the self-hosted extraction container, return immediately.
+ * Production (INGEST_WORKFLOW bound, #379): archive the raw JSON once, queue the
+ * job, start an IngestWorkflow instance, return immediately.
  *
- * Encrypted investigations (#246 / §3.5): VPC dispatch is allowed when the
- * request-scoped key is present; raw key material is sent only in the VPC
- * handoff body (never written to ingest_jobs). Missing key on crypto_version
- * investigations fails closed.
+ * Encrypted investigations (§3.5): the instance gets the key as a sealed blob in
+ * its params (docs/ENCRYPTION-AT-REST.md, "Workflow instance state"); the blob is
+ * dead when the job ends. A missing key, or a missing WORKFLOW_HANDOFF_SECRET,
+ * on an encrypted investigation fails closed before anything is stored.
  *
- * Local dev / no VPC: full pipeline inline.
+ * Local dev, no binding: full pipeline inline.
  */
 export async function ingestApifyTwitter(
   env: Env,
@@ -164,10 +138,11 @@ export async function ingestApifyTwitter(
     throw new EncryptedIngestKeyRequiredError(investigationId);
   }
 
-  const useVpc = vpcIngestEnabled(env);
-  const encryptionKeyMaterial = useVpc
-    ? await prepareVpcKeyMaterial(env, investigationId, isEncrypted, accessToken)
-    : undefined;
+  const useWorkflow = ingestWorkflowEnabled(env);
+  // Paper §3.5: refuse before the export is stored or the job tracked.
+  if (useWorkflow && isEncrypted && (!accessToken || !env.WORKFLOW_HANDOFF_SECRET)) {
+    throw new EncryptedIngestKeyRequiredError(investigationId);
+  }
   const db = resolveDatabase(env.DB);
   const archive = ingestArchiveStoreFor(env.ARCHIVE, investigationId, encKey, db, expectedAccessTokenHash);
   const rawBytes = new TextEncoder().encode(JSON.stringify(payload, null, 2));
@@ -177,23 +152,13 @@ export async function ingestApifyTwitter(
   });
 
   await registerIngestJob(db, {
-    jobId, investigationId, provider: 'twitter', itemCount: parsedTweets.length, rawHash, now, useVpc, expectedAccessTokenHash,
+    jobId, investigationId, provider: 'twitter', itemCount: parsedTweets.length, rawHash, now, queued: useWorkflow, expectedAccessTokenHash,
   });
 
-  if (useVpc) {
-    await dispatchQueuedIngest(env, db, {
-      jobId,
-      investigationId,
-      provider: 'twitter',
-      rawFileHash: rawHash,
-      itemCount: parsedTweets.length,
-      accounts: handles,
-      manifestAppendBaseUrl: env.PUBLIC_API_BASE_URL
-        ? `${env.PUBLIC_API_BASE_URL.replace(/\/$/, '')}/internal/manifest`
-        : undefined,
-      encryptionKeyMaterial,
+  if (useWorkflow) {
+    await startIngestWorkflow(env, db, {
+      jobId, investigationId, encryptedWith: isEncrypted ? { accessToken: accessToken! } : undefined,
     });
-
     return {
       investigationId,
       rawPayloadHash: rawHash,
@@ -202,7 +167,7 @@ export async function ingestApifyTwitter(
       artifactsCreated: 0,
       seedsRegistered: 0,
       jobId,
-      delegatedToContainer: true,
+      delegatedToWorkflow: true,
       extractorsRan: false,
     };
   }
@@ -223,7 +188,7 @@ export async function ingestApifyTwitter(
     }
   ));
 
-  return { ...result, delegatedToContainer: false };
+  return { ...result, delegatedToWorkflow: false };
 }
 
 export class EmptyApifyIngestError extends Error {
@@ -302,10 +267,11 @@ async function ingestApifyExport(
     throw new EncryptedIngestKeyRequiredError(investigationId);
   }
 
-  const useVpc = vpcIngestEnabled(env);
-  const encryptionKeyMaterial = useVpc
-    ? await prepareVpcKeyMaterial(env, investigationId, isEncrypted, accessToken)
-    : undefined;
+  const useWorkflow = ingestWorkflowEnabled(env);
+  // Paper §3.5: refuse before the export is stored or the job tracked.
+  if (useWorkflow && isEncrypted && (!accessToken || !env.WORKFLOW_HANDOFF_SECRET)) {
+    throw new EncryptedIngestKeyRequiredError(investigationId);
+  }
   const db = resolveDatabase(env.DB);
   const archive = ingestArchiveStoreFor(env.ARCHIVE, investigationId, encKey, db, expectedAccessTokenHash);
   const rawBytes = new TextEncoder().encode(JSON.stringify(payload, null, 2));
@@ -315,23 +281,13 @@ async function ingestApifyExport(
   });
 
   await registerIngestJob(db, {
-    jobId, investigationId, provider, itemCount, rawHash, now, useVpc, expectedAccessTokenHash,
+    jobId, investigationId, provider, itemCount, rawHash, now, queued: useWorkflow, expectedAccessTokenHash,
   });
 
-  if (useVpc) {
-    await dispatchQueuedIngest(env, db, {
-      jobId,
-      investigationId,
-      provider,
-      rawFileHash: rawHash,
-      itemCount,
-      accounts: handles,
-      manifestAppendBaseUrl: env.PUBLIC_API_BASE_URL
-        ? `${env.PUBLIC_API_BASE_URL.replace(/\/$/, '')}/internal/manifest`
-        : undefined,
-      encryptionKeyMaterial,
+  if (useWorkflow) {
+    await startIngestWorkflow(env, db, {
+      jobId, investigationId, encryptedWith: isEncrypted ? { accessToken: accessToken! } : undefined,
     });
-
     return {
       investigationId,
       rawPayloadHash: rawHash,
@@ -340,7 +296,7 @@ async function ingestApifyExport(
       artifactsCreated: 0,
       seedsRegistered: 0,
       jobId,
-      delegatedToContainer: true,
+      delegatedToWorkflow: true,
       extractorsRan: false,
     };
   }
@@ -397,7 +353,7 @@ function mergeIngestResults(
     artifactsCreated: 0,
     seedsRegistered: 0,
     jobId,
-    delegatedToContainer: false,
+    delegatedToWorkflow: false,
     extractorsRan: results.some((r) => r.extractorsRan),
     accountExtractorRuns: [],
     pairExtractorRuns: [],

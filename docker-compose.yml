@@ -1,7 +1,7 @@
-# Common Thread -- MySQL, ingest + PDF containers, and Cloudflare Tunnel.
+# Common Thread -- MySQL, PDF container, and Cloudflare Tunnel.
 #
 # All services share common-thread-network. Workers VPC Hyperdrive reaches
-# MySQL at mysql:3306; VPC_INGEST → json-ingest:8080; VPC_PDF → json-pdf:8081.
+# MySQL at mysql:3306; VPC_PDF → json-pdf:8081.
 #
 # Usage:
 #   cp docker-compose.env.example .env
@@ -15,15 +15,13 @@
 # No service publishes a host port (#29): Docker port-publishing writes iptables
 # rules that bypass UFW, so a published port would expose MySQL / the containers
 # on the box's public interface regardless of the firewall. The Worker reaches
-# json-ingest / json-pdf and MySQL (via Hyperdrive) through the cloudflared VPC
+# json-pdf and MySQL (via Hyperdrive) through the cloudflared VPC
 # connector on this shared network, by service name. If a host-local debug port
 # is ever truly needed, bind loopback explicitly (127.0.0.1:3306:3306), never the
 # bare 3306:3306 form.
 #
 # Worker (wrangler.toml):
-#   INGEST_WORKER_URL = "http://json-ingest:8080/trigger"
 #   PDF_WORKER_URL    = "http://json-pdf:8081/render"
-#   INGEST_SECRET     = same value as INGEST_SECRET in .env
 #   PDF_SECRET        = same value as PDF_SECRET in .env (wrangler secret put PDF_SECRET)
 
 services:
@@ -81,49 +79,6 @@ services:
     networks:
       - common-thread
 
-  json-ingest:
-    image: ghcr.io/skyphusion-labs/common-thread-ingest:0.1.0
-    container_name: common-thread-ingest
-    hostname: json-ingest
-    restart: unless-stopped
-    depends_on:
-      mysql:
-        condition: service_healthy
-    environment:
-      PORT: "8080"
-      CONTAINER_NAME: json-ingest
-      MYSQL_URL: mysql://${MYSQL_USER:?set MYSQL_USER in .env}:${MYSQL_PASSWORD:?set MYSQL_PASSWORD in .env}@mysql:3306/${MYSQL_DATABASE:-common_thread}
-      R2_ACCOUNT_ID: ${R2_ACCOUNT_ID:?set R2_ACCOUNT_ID in .env}
-      R2_ACCESS_KEY_ID: ${R2_ACCESS_KEY_ID:?set R2_ACCESS_KEY_ID in .env}
-      R2_SECRET_ACCESS_KEY: ${R2_SECRET_ACCESS_KEY:?set R2_SECRET_ACCESS_KEY in .env}
-      R2_BUCKET_NAME: ${R2_BUCKET_NAME:-common-thread-archive}
-      INGEST_SECRET: ${INGEST_SECRET:?set INGEST_SECRET in .env}
-    # Hardening (#33): non-root, read-only rootfs with a tmpfs scratch, no caps,
-    # no privilege escalation. The server only needs to read its bundled code and
-    # talk out over the network; it writes nothing to disk.
-    user: "1000:1000"
-    read_only: true
-    tmpfs:
-      - /tmp
-    cap_drop:
-      - ALL
-    security_opt:
-      - no-new-privileges:true
-    healthcheck:
-      test:
-        [
-          "CMD",
-          "node",
-          "-e",
-          "fetch('http://127.0.0.1:8080/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
-        ]
-      interval: 10s
-      timeout: 5s
-      retries: 5
-      start_period: 15s
-    networks:
-      - common-thread
-
   json-pdf:
     image: ghcr.io/skyphusion-labs/common-thread-pdf:0.1.0
     container_name: common-thread-pdf
@@ -165,8 +120,6 @@ services:
     container_name: cloudflared_tunnel
     restart: unless-stopped
     depends_on:
-      json-ingest:
-        condition: service_healthy
       json-pdf:
         condition: service_healthy
     volumes:

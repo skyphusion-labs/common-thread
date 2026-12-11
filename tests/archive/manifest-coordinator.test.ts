@@ -14,7 +14,7 @@ import { ManifestCoordinator } from "../../implementation/archive/manifest-coord
 import { investigationManifestPath } from "../../implementation/archive/paths";
 import type { ManifestEntry } from "../../implementation/archive/types";
 import type { R2BucketLike } from "../../implementation/archive/store";
-import { createCoordinator } from "../helpers/fake-coordinator";
+import { createCoordinator, fakeStorage } from "../helpers/fake-coordinator";
 
 function makeEntry(investigationId: string, i: number): ManifestEntry {
   return {
@@ -382,5 +382,120 @@ describe("ManifestCoordinator seal, purge and generations (#376)", () => {
     // The abandoned seal did not run: the next append still works.
     expect((await call(coordinator, { op: "append", investigationId: id, generation: "g1", line: line(id, 2) })).status).toBe(204);
     expect(bucket.countLines(id)).toBe(2);
+  });
+});
+
+/** Idempotency keys for manifest appends (#379, B2; ernst threat T6). */
+describe("ManifestCoordinator idempotency keys (#379)", () => {
+  class SizedBucket extends DelayBucket {
+    async head(key?: string) {
+      const bytes = key ? this.data.get(key) : undefined;
+      return bytes ? ({ size: bytes.byteLength } as never) : null;
+    }
+  }
+  const call = (coordinator: ManifestCoordinator, body: Record<string, unknown>) =>
+    coordinator.fetch(new Request("https://manifest-coordinator/op", { method: "POST", body: JSON.stringify(body) }));
+  const line = (id: string, i: number) => JSON.stringify(makeEntry(id, i)) + "\n";
+
+  it("a repeated key writes one line; a different key writes another; no key always writes", async () => {
+    const id = "key-repeat";
+    const bucket = new SizedBucket();
+    const c = coordinatorFor(bucket);
+    const append = (i: number, key?: string) => call(c, { op: "append", investigationId: id, generation: "g1", line: line(id, i), key });
+    expect((await append(1, "j:s:0")).status).toBe(204);
+    expect((await append(1, "j:s:0")).status).toBe(204);
+    expect(bucket.countLines(id)).toBe(1);
+    expect((await append(2, "j:s:1")).status).toBe(204);
+    expect(bucket.countLines(id)).toBe(2);
+    await append(3);
+    await append(3);
+    expect(bucket.countLines(id)).toBe(4); // keyless appends are not deduped (inline path, unchanged)
+  });
+
+  it("the dedupe is on the key, not the bytes: the same line under a new key is written", async () => {
+    const id = "key-not-bytes";
+    const bucket = new SizedBucket();
+    const c = coordinatorFor(bucket);
+    await call(c, { op: "append", investigationId: id, generation: "g1", line: line(id, 1), key: "a" });
+    await call(c, { op: "append", investigationId: id, generation: "g1", line: line(id, 1), key: "b" });
+    expect(bucket.countLines(id)).toBe(2);
+  });
+
+  it("a put that stored its bytes but threw is settled by size: the retry adds nothing", async () => {
+    const id = "key-inflight-stored";
+    const bucket = new SizedBucket();
+    const realPut = bucket.put.bind(bucket);
+    let failOnce = true;
+    bucket.put = async (k: string, v: Uint8Array | ArrayBuffer | string) => {
+      await realPut(k, v);
+      if (failOnce) { failOnce = false; throw new Error("answer lost"); }
+      return {};
+    };
+    const c = coordinatorFor(bucket);
+    const body = { op: "append", investigationId: id, generation: "g1", line: line(id, 1), key: "j:s:0" };
+    expect((await call(c, body)).status).toBe(500);
+    expect((await call(c, body)).status).toBe(204);
+    expect(bucket.countLines(id)).toBe(1);
+  });
+
+  it("a put that did not store is retried and lands once", async () => {
+    const id = "key-inflight-not-stored";
+    const bucket = new SizedBucket();
+    const realPut = bucket.put.bind(bucket);
+    let failOnce = true;
+    bucket.put = async (k: string, v: Uint8Array | ArrayBuffer | string) => {
+      if (failOnce) { failOnce = false; throw new Error("not stored"); }
+      return realPut(k, v);
+    };
+    const c = coordinatorFor(bucket);
+    const body = { op: "append", investigationId: id, generation: "g1", line: line(id, 1), key: "j:s:0" };
+    expect((await call(c, body)).status).toBe(500);
+    expect((await call(c, body)).status).toBe(204);
+    expect(bucket.countLines(id)).toBe(1);
+  });
+
+  it("a key is no licence after seal or purge, and a new use of the id starts clean", async () => {
+    const id = "key-lifecycle";
+    const bucket = new SizedBucket();
+    const c = coordinatorFor(bucket);
+    const append = (gen: string, i: number, key: string) =>
+      call(c, { op: "append", investigationId: id, generation: gen, line: line(id, i), key });
+    expect((await append("g1", 1, "k")).status).toBe(204);
+    await call(c, { op: "seal", investigationId: id, generation: "g1" });
+    // A replayed key after the seal is refused like any append, never answered 204 from the key record.
+    expect((await append("g1", 1, "k")).status).toBe(409);
+    expect((await append("g1", 2, "other")).status).toBe(409);
+    await call(c, { op: "purge", investigationId: id, generation: "g1" });
+    expect((await append("g1", 1, "k")).status).toBe(409);
+    // New use of the id: the same key text writes, because the earlier use's keys are gone.
+    expect((await append("g2", 5, "k")).status).toBe(204);
+    expect(bucket.countLines(id)).toBe(1);
+  });
+
+  it("rejects a key that is empty, not a string, or too long", async () => {
+    const c = coordinatorFor(new SizedBucket());
+    for (const key of ["", 7, "x".repeat(1000)]) {
+      const res = await call(c, { op: "append", investigationId: "k", generation: "g1", line: "{}\n", key });
+      expect(res.status).toBe(400);
+    }
+  });
+
+  it("seal, purge and a new use of the id leave no applied-key records behind", async () => {
+    const id = "key-storage";
+    const bucket = new SizedBucket();
+    const map = new Map<string, unknown>();
+    const c = new ManifestCoordinator(fakeStorage(map), { ARCHIVE: bucket as never });
+    const append = (gen: string, key: string) =>
+      call(c, { op: "append", investigationId: id, generation: gen, line: line(id, 1), key });
+    const keys = () => [...map.keys()].filter((k) => k.startsWith("applied:") || k === "manifest-inflight");
+    await append("g1", "a");
+    expect(keys().length).toBeGreaterThan(0);
+    await call(c, { op: "seal", investigationId: id, generation: "g1" });
+    expect(keys()).toEqual([]);
+    await call(c, { op: "purge", investigationId: id, generation: "g1" });
+    await append("g2", "b"); // rotation to a new use
+    expect(keys()).toEqual(["applied:g2:b"]);
+    await call(c, { op: "purge", investigationId: id, generation: "g2" });
+    expect(keys()).toEqual([]);
   });
 });

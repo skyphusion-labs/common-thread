@@ -41,6 +41,13 @@ export interface ManifestRequest {
   investigationId: string;
   generation: string;
   line?: string;
+  /**
+   * Idempotency key of an append (#379). The coordinator applies one append per
+   * key and answers a repeat with success and no write. Deterministic, never
+   * derived from the line: each encryption uses a fresh nonce, so equal entries
+   * differ in bytes.
+   */
+  key?: string;
 }
 
 export async function callManifestCoordinator(

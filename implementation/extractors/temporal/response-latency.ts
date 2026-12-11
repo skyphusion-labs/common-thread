@@ -11,7 +11,7 @@
  * Default investigations are dormant for this signal.
  */
 
-import { beginExtractorRun } from '../run-record';
+import { beginRun } from '../run-record';
 import { openArchiveStore } from '../../archive/store';
 import { ManifestStore } from '../../archive/manifest';
 import type { DatabaseClient } from '../../db';
@@ -36,6 +36,8 @@ const PAIR_VERSION = '1.0.0';
 export interface RunResponseLatencyOptions {
   investigationId: string;
   ingestJobId?: string;
+  /** Names this pass inside an ingest Workflow step (#379). Omit for the inline path. */
+  stepKey?: string;
   accountFilter?: string[];
   /** §6.1.2 explicit cross-version replace. Default false. */
   replacePriorVersions?: boolean;
@@ -75,14 +77,18 @@ export async function runResponseLatencyExtraction(
   const manifestHash = (await manifest.manifestHash()) ?? '';
   const startedAt = new Date().toISOString();
 
-  const extractorRunId = await beginExtractorRun(env.DB, {
+  const begun = await beginRun(env.DB, {
     investigationId: options.investigationId,
     ingestJobId: options.ingestJobId,
     extractorName: ACCOUNT_RUNNER_NAME,
     extractorVersion: ACCOUNT_RUNNER_VERSION,
     manifestHash,
     startedAt,
-  });
+  }, options.stepKey === undefined ? undefined : `${options.stepKey}:${ACCOUNT_RUNNER_NAME}`);
+  if (begun.state === 'done') {
+    return { featuresWritten: begun.outputFeatureCount, extractorRunId: begun.id };
+  }
+  const extractorRunId = begun.id;
 
   const archive = openArchiveStore(env.ARCHIVE, options.investigationId, options.encKey);
   const entries = await manifest.list({

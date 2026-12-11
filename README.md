@@ -28,7 +28,7 @@ applying the methodology.
 | `implementation/` | Backend reference implementation (AGPL-3.0-only) |
 | `web/` | Browser UI Worker (proxies API, BYOK for attribution) |
 | `docs/` | Setup, deployment, API, testing |
-| `containers/` | Optional VPC ingest and PDF workers |
+| `containers/` | Optional VPC PDF worker (ingest and attribution run as Cloudflare Workflows) |
 | `tests/` | Vitest suite (Workers pool + MySQL integration) |
 | `examples/` | Worked case studies (synthetic §9 walkthrough in v1) |
 
@@ -130,7 +130,7 @@ volunteers are welcome via GitHub Discussions.
 ## Status
 
 v1 in active stabilization. Methodology paper complete. Backend Worker, web
-frontend, and optional VPC ingest/PDF containers are implemented.
+frontend, the optional VPC PDF container, and the ingest and attribution Workflows are implemented.
 
 **Public UI / API:** none. Hosting was retired 2026-11-09 (Conrad); `common-thread.skyphusion.org` and `common-thread-backend.skyphusion.org` no longer resolve. The API is documented in [docs/API.md](docs/API.md) for self-hosted deploys.
 There is no hosted API any more. To use Common Thread, self-host per `docs/SETUP.md`; no

@@ -3,7 +3,7 @@
 Migrations **0001 through 0006** are folded into the base schema at
 [`mysql-schema.sql`](../mysql-schema.sql). Fresh installs via
 `npm run db:migrate` or the docker-entrypoint init hook already include
-everything through schema version **0023**.
+everything through schema version **0024**.
 
 `npm run db:migrate` applies the squashed schema, then runs any pending
 incremental scripts (same pattern as vivijure's `wrangler d1 migrations apply`:
@@ -31,6 +31,7 @@ databases that were created before those columns landed:
 | `0021_investigation_purging_status.sql` | Add the `purging` status so an interrupted purge cannot be sealed or written (§3.1) |
 | `0022_workflow_key_handoffs.sql` | Per-job salt that makes the Workflow key handoff dead after job end, seal and purge (#379) |
 | `0023_attribution_run_idempotency.sql` | `job_id`, `pair_key` and a unique key so a replayed Workflow pair writes nothing (#379) |
+| `0024_extractor_run_step_key.sql` | `step_key` and a unique key so a replayed ingest Workflow step finds its extractor run (#379) |
 
 Pause seed writes before applying migration 0015 so new duplicate rows
 cannot arrive between cleanup and index creation. Apply it before deploying
@@ -75,6 +76,7 @@ mysql -h HOST -u USER -p common_thread < mysql-migrations/0020_retired_archive_g
 mysql -h HOST -u USER -p common_thread < mysql-migrations/0021_investigation_purging_status.sql
 mysql -h HOST -u USER -p common_thread < mysql-migrations/0022_workflow_key_handoffs.sql
 mysql -h HOST -u USER -p common_thread < mysql-migrations/0023_attribution_run_idempotency.sql
+mysql -h HOST -u USER -p common_thread < mysql-migrations/0024_extractor_run_step_key.sql
 ```
 
 Verify:

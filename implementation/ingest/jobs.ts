@@ -100,16 +100,19 @@ export async function failIngestJob(
   db: DatabaseClient,
   jobId: string,
   errorMessage: string,
-  expectedStatus: 'queued' | 'running' = 'running'
-): Promise<void> {
+  expectedStatus: 'queued' | 'running' = 'running',
+  /** When set, the job must also belong to this investigation (the Workflow passes it). */
+  investigationId?: string
+): Promise<boolean> {
   const now = new Date().toISOString();
   const result = await db
     .prepare(
       `UPDATE ingest_jobs
        SET status = 'failed', completed_at = ?, error_message = ?
-       WHERE job_id = ? AND status = ?`
+       WHERE job_id = ? AND status = ? AND (? IS NULL OR investigation_id = ?)`
     )
-    .bind(now, sanitizeJobErrorMessage(errorMessage), jobId, expectedStatus)
+    .bind(now, sanitizeJobErrorMessage(errorMessage), jobId, expectedStatus, investigationId ?? null, investigationId ?? null)
     .run();
   if (result.meta.changes === 1) await deleteWorkflowKeyHandoff(db, jobId);
+  return result.meta.changes === 1;
 }

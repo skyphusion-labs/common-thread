@@ -21,8 +21,6 @@ import {
   decryptCell,
   deriveInvestigationKey,
   encryptCell,
-  sealInvestigationKeyForVpcHandoff,
-  unsealInvestigationKeyFromVpcHandoff,
 } from '../../implementation/crypto/investigation-key';
 import {
   completeIngestJob,
@@ -110,15 +108,12 @@ describe('workflow key handoff: shape and round trip', () => {
     expect(await handoffRows('job_id', jobId)).toBe(0);
   });
 
-  it('does not open under another secret, nor as a VPC handoff under the same string', async () => {
+  it('does not open under another secret, nor under another prefix', async () => {
     const s = await setup();
     await expect(openWorkflowKeyHandoff(testDb(), 'some-other-secret-that-is-long-enough-1', s.blob, s.scope)).rejects.toThrow();
-    // Same wrapping string, other module: a blob from this path is not a VPC blob.
+    // The retired VPC prefix is not a workflow blob.
     const asVpc = 'inv-enc-handoff:v1:' + s.blob.slice(WORKFLOW_HANDOFF_PREFIX.length);
-    await expect(unsealInvestigationKeyFromVpcHandoff(asVpc, SECRET, s.investigationId)).rejects.toThrow();
-    // And a VPC blob is not a workflow blob.
-    const vpc = await sealInvestigationKeyForVpcHandoff(s.inv.accessToken, s.investigationId, SECRET);
-    await expect(openWorkflowKeyHandoff(testDb(), SECRET, vpc, s.scope)).rejects.toThrow('Unknown workflow key handoff format');
+    await expect(openWorkflowKeyHandoff(testDb(), SECRET, asVpc, s.scope)).rejects.toThrow('Unknown workflow key handoff format');
   });
 });
 

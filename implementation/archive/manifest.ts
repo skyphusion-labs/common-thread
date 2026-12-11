@@ -23,7 +23,6 @@
  */
 
 import { sha256 } from './hash';
-import { appendManifestPreparedLine } from './manifest-remote';
 import { investigationManifestPath } from './paths';
 import { callManifestCoordinator, LEGACY_GENERATION, MANIFEST_LOCK_BOUND_MS } from './manifest-coordinator-client';
 import { manifestLineAad } from './encryption';
@@ -81,14 +80,12 @@ export interface ManifestStoreOptions {
   lockBoundMs?: number;
 
   /**
-   * Remote append endpoint for out-of-Worker writers (VPC ingest container,
-   * issue #110). When set, appends POST to the Worker which fronts the DO.
+   * Gives each append a deterministic idempotency key (#379). A Workflow step
+   * that runs again then appends nothing twice. Needs the coordinator: the
+   * inline read-modify-write cannot dedupe, so a store with a key source and no
+   * coordinator refuses to append.
    */
-  remoteAppend?: {
-    appendUrl: string;
-    secret: string;
-    jobId: string;
-  };
+  appendKey?: () => string;
 
   /**
    * When set, each new line is encrypted before it is stored. List decrypts
@@ -142,17 +139,7 @@ export class ManifestStore {
       line = cell + '\n';
     }
 
-    if (this.options.remoteAppend) {
-      await appendManifestPreparedLine({
-        appendUrl: this.options.remoteAppend.appendUrl,
-        secret: this.options.remoteAppend.secret,
-        jobId: this.options.remoteAppend.jobId,
-        line,
-      });
-      return;
-    }
-
-    await this.writeLine(line);
+    await this.writeLine(line, this.options.appendKey?.());
   }
 
   /**
@@ -160,19 +147,23 @@ export class ManifestStore {
    * The line may be a plaintext entry or an enc:1: cell. This does not
    * encrypt again.
    */
-  async writeLine(line: string): Promise<void> {
+  async writeLine(line: string, key?: string): Promise<void> {
     if (!line.endsWith('\n') || line.slice(0, -1).includes('\n')) {
       throw new InvalidManifestLineError();
     }
+    if (key !== undefined && !(this.options.coordinator && this.investigationId)) {
+      // Without the coordinator nothing can dedupe, so a retry would append twice.
+      throw new Error('ManifestStore: an idempotent append needs the manifest coordinator');
+    }
 
     if (this.options.guardAppend) {
-      await this.options.guardAppend((generation) => this.persistLine(line, generation));
+      await this.options.guardAppend((generation) => this.persistLine(line, generation, key));
       return;
     }
-    await this.persistLine(line);
+    await this.persistLine(line, undefined, key);
   }
 
-  private async persistLine(line: string, generation?: string): Promise<void> {
+  private async persistLine(line: string, generation?: string, key?: string): Promise<void> {
     // Serialized path (issue #70): route the append through the per-investigation
     // Durable Object so concurrent writers cannot lose each other entries. Only
     // available when scoped by investigationId (the DO is keyed by it).
@@ -184,6 +175,7 @@ export class ManifestStore {
           investigationId: this.investigationId,
           generation: generation ?? LEGACY_GENERATION,
           line,
+          ...(key === undefined ? {} : { key }),
         },
         this.options.lockBoundMs ?? MANIFEST_LOCK_BOUND_MS
       );

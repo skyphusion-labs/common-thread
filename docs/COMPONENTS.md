@@ -61,11 +61,15 @@ AGPL-3.0. Deploy from git + wrangler; not npm libraries.
 
 ## Containers (deploy-from-git, GHCR)
 
-Private images, not npm. `containers/ingest-worker` and `containers/pdf-worker` --
-VPC-reached from the Worker (`VPC_INGEST`, `VPC_PDF`), bearer-authed. Server-key
-attribution is not a container: it runs as the `AttributionWorkflow` Cloudflare
-Workflow (`implementation/attribution/workflow.ts`). Adopters need these only for the VPC ingest/PDF path; the inline
-Worker path runs the pipeline without them for small exports.
+Private image, not npm. `containers/pdf-worker` -- VPC-reached from the Worker
+(`VPC_PDF`), bearer-authed. Ingest and server-key attribution are not containers:
+they run as the `IngestWorkflow` and `AttributionWorkflow` Cloudflare Workflows
+(`implementation/ingest/workflow.ts`, `implementation/attribution/workflow.ts`).
+The ingest container, its image, its bearer secret and the remote manifest append
+route were removed in #379 (PR B2); manifest appends now go through the
+`ManifestCoordinator` Durable Object with an idempotency key. Adopters need the
+PDF container only for `?format=pdf`; the inline Worker path runs ingest without a
+Workflow binding for small exports.
 
 ## Explicit non-publish (unless Conrad expands scope)
 

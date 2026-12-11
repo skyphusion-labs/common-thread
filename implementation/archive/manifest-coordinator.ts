@@ -22,6 +22,16 @@
  *     is refused (§3.1.1, §3.1.2). `retired` keeps the last purged generations
  *     so that a late call from an older use is not mistaken for a new use.
  *
+ * An append may carry an idempotency key (#379). A Workflow step can run again
+ * after a partial failure, and each encryption uses a fresh nonce, so a repeated
+ * entry has different bytes and a dedupe on bytes cannot work. The key is
+ * deterministic (job id, step name, position in the step). The DO stores one
+ * marker per applied key and answers a repeated key with 204 and no write. A key
+ * whose write may or may not have landed (the PUT threw after R2 stored it, or
+ * the DO restarted) is kept as `inflight` with the manifest size before the PUT;
+ * the next call compares sizes and settles it, so a retry never writes twice.
+ * Keys are cleared on seal and purge.
+ *
  * The manifest bytes stay canonical in R2, so ManifestStore.list() and
  * ManifestStore.manifestHash() are unchanged and the §3.4 hash contract holds.
  *
@@ -40,6 +50,18 @@ import { LEGACY_GENERATION, MANIFEST_LOCK_BOUND_MS, type ManifestOp } from './ma
 const MAX_RETIRED_GENERATIONS = 32;
 
 const RECORD_KEY = 'manifest-record';
+const INFLIGHT_KEY = 'manifest-inflight';
+const APPLIED_PREFIX = 'applied:';
+
+/** Longest idempotency key the DO accepts. */
+export const MAX_IDEMPOTENCY_KEY_LENGTH = 512;
+
+interface InflightAppend {
+  generation: string;
+  key: string;
+  /** Manifest size, in bytes, before the PUT started. */
+  baseSize: number;
+}
 
 /** Minimal env subset the coordinator needs (structural subset of the Worker Env). */
 interface ManifestCoordinatorEnv {
@@ -53,6 +75,8 @@ interface RequestBody {
   investigationId: string;
   generation?: string;
   line?: string;
+  /** Idempotency key of an append (#379). */
+  key?: string;
   /** Longest time, in ms, that seal or purge waits for an in-flight operation. */
   waitMs?: number;
 }
@@ -104,11 +128,17 @@ export class ManifestCoordinator {
     if (body.generation !== undefined && typeof body.generation !== 'string') {
       return new Response('Invalid generation', { status: 400 });
     }
+    if (
+      body.key !== undefined &&
+      (typeof body.key !== 'string' || body.key.length === 0 || body.key.length > MAX_IDEMPOTENCY_KEY_LENGTH)
+    ) {
+      return new Response('Invalid key', { status: 400 });
+    }
     const generation = body.generation || LEGACY_GENERATION;
 
     try {
       if (op === 'append') {
-        return await this.enqueue(() => this.append(body.investigationId, generation, body.line as string));
+        return await this.enqueue(() => this.append(body.investigationId, generation, body.line as string, body.key));
       }
       const waitMs = boundedWait(body.waitMs);
       const result = await this.enqueueBounded(waitMs, () =>
@@ -172,7 +202,12 @@ export class ManifestCoordinator {
     await this.state.storage.put(RECORD_KEY, record);
   }
 
-  private async append(investigationId: string, generation: string, line: string): Promise<Response> {
+  private async append(
+    investigationId: string,
+    generation: string,
+    line: string,
+    key?: string
+  ): Promise<Response> {
     let record = await this.load();
     if (record?.retired.includes(generation)) return refusal('manifest_purged');
     if (!record) {
@@ -184,13 +219,55 @@ export class ManifestCoordinator {
       if (record.status !== 'purged') return refusal('manifest_generation_mismatch');
       record = rotate(record, generation, 'open');
       await this.save(record);
+      await this.clearAppendKeys();
     } else if (record.status === 'sealed') {
       return refusal('manifest_sealed');
     } else if (record.status === 'purged') {
       return refusal('manifest_purged');
     }
-    await appendManifestLine(this.env.ARCHIVE, investigationManifestPath(investigationId), line);
+
+    const path = investigationManifestPath(investigationId);
+    // Settle an earlier append that may or may not have landed, before anything else.
+    await this.settleInflight(path);
+    if (key !== undefined && (await this.state.storage.get(appliedKey(generation, key))) !== undefined) {
+      return new Response(null, { status: 204 });
+    }
+    if (key === undefined) {
+      await appendManifestLine(this.env.ARCHIVE, path, line);
+      return new Response(null, { status: 204 });
+    }
+    const baseSize = await manifestSize(this.env.ARCHIVE, path);
+    await this.state.storage.put(INFLIGHT_KEY, { generation, key, baseSize } satisfies InflightAppend);
+    await appendManifestLine(this.env.ARCHIVE, path, line);
+    await this.state.storage.put(appliedKey(generation, key), true);
+    await this.state.storage.delete(INFLIGHT_KEY);
     return new Response(null, { status: 204 });
+  }
+
+  /**
+   * An append that threw after its PUT may have landed. The manifest only grows,
+   * so a size above the recorded base means it did: mark its key applied. A size
+   * equal to the base means it did not: drop the record and let the retry write.
+   */
+  private async settleInflight(path: string): Promise<void> {
+    const inflight = await this.state.storage.get<InflightAppend>(INFLIGHT_KEY);
+    if (!inflight) return;
+    if ((await manifestSize(this.env.ARCHIVE, path)) > inflight.baseSize) {
+      await this.state.storage.put(appliedKey(inflight.generation, inflight.key), true);
+    }
+    await this.state.storage.delete(INFLIGHT_KEY);
+  }
+
+  /** Forget every idempotency key. Used when the manifest closes or is replaced. */
+  private async clearAppendKeys(): Promise<void> {
+    const { storage } = this.state;
+    await storage.delete(INFLIGHT_KEY);
+    if (!storage.list) return;
+    for (;;) {
+      const keys = [...(await storage.list({ prefix: APPLIED_PREFIX, limit: 128 })).keys()];
+      if (keys.length === 0) return;
+      await storage.delete(keys);
+    }
   }
 
   /** Close the manifest. Repeating it is safe. */
@@ -208,6 +285,8 @@ export class ManifestCoordinator {
         ? { ...record, status: 'sealed' as const }
         : rotate(record, generation, 'sealed');
     await this.save(next);
+    // No append lands after a seal, so no key can be asked for again.
+    await this.clearAppendKeys();
     return new Response(null, { status: 204 });
   }
 
@@ -232,8 +311,17 @@ export class ManifestCoordinator {
     if (!bucket.delete) throw new Error('bucket has no delete');
     await bucket.delete(investigationManifestPath(investigationId));
     await bucket.delete(investigationSignaturesPath(investigationId));
+    await this.clearAppendKeys();
     return new Response(null, { status: 204 });
   }
+}
+
+function appliedKey(generation: string, key: string): string {
+  return `${APPLIED_PREFIX}${generation}:${key}`;
+}
+
+async function manifestSize(bucket: R2Bucket, path: string): Promise<number> {
+  return (await bucket.head(path))?.size ?? 0;
 }
 
 function rotate(

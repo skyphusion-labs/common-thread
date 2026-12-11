@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Run ingest as a Cloudflare Workflow (`IngestWorkflow`) instead of the ingest
+  container (#379, part 2 of 2). Add an idempotency key to manifest appends, so a
+  retried step cannot write a duplicate manifest line; key extractor runs by
+  (job, step) so a replay skips or supersedes them (migration 0024). Remove the
+  ingest container, its VPC dispatch, the remote manifest append route,
+  `INGEST_SECRET`, `INGEST_WORKER_URL`, `PUBLIC_API_BASE_URL` and the ingest image
+  workflow. Apply migration 0024 before deploying the Worker, and bind
+  `INGEST_WORKFLOW` with `MANIFEST_COORDINATOR`.
+
 - Run server-key attribution as a Cloudflare Workflow (`AttributionWorkflow`)
   instead of the attribution container (#379, part 1 of 2). BYOK stays inline.
   Remove the attribution container, its VPC dispatch and `ATTRIBUTION_SECRET`.

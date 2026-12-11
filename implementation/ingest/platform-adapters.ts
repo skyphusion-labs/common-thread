@@ -10,7 +10,16 @@ import { archiveAccountTimelines } from './apify-timeline';
 import { manifestStoreFor } from './manifest-env';
 import { registerIngestSeeds } from './register-seeds';
 import { completeIngestJob } from './jobs';
-import { runTwitterIngestPipeline, type IngestPipelineEnv, type RunTwitterIngestPipelineContext, type TwitterIngestPipelineResult } from './pipeline';
+import {
+  archiveTwitterIngest,
+  extractTwitterIngest,
+  runTwitterIngestPipeline,
+  type IngestArchivePhase,
+  type IngestExtractPhase,
+  type IngestPipelineEnv,
+  type RunTwitterIngestPipelineContext,
+  type TwitterIngestPipelineResult,
+} from './pipeline';
 import { extractAllHandlesFromApifyTwitter } from './apify-twitter-parser';
 import { aggregateInstagramPostsByAccount, extractInstagramHandles } from './instagram-parser';
 import { aggregateRedditByAccount, extractRedditHandles } from './reddit-parser';
@@ -24,8 +33,17 @@ import type { DetectedPlatform, SplitApifyPayload } from './platform-detect';
 
 type IngestContext = Omit<RunTwitterIngestPipelineContext, 'parsedTweets' | 'handles'>;
 
-interface PlatformAdapter {
+export interface PlatformAdapter {
   handles(payload: unknown): string[];
+  /** Archive half: manifest entries, artifacts, seeds. The ingest Workflow runs it as one step (#379). */
+  archive(env: IngestPipelineEnv, ctx: IngestContext): Promise<IngestArchivePhase>;
+  /** Extract half: the extractor runs. A second Workflow step. */
+  extract(
+    env: IngestPipelineEnv,
+    ctx: IngestContext,
+    archived: Pick<IngestArchivePhase, 'configurationByExtractor'>
+  ): Promise<IngestExtractPhase>;
+  /** Both halves, then completion unless `skipComplete`. The inline path. */
   run(env: IngestPipelineEnv, ctx: IngestContext): Promise<TwitterIngestPipelineResult>;
 }
 
@@ -47,6 +65,8 @@ function timelineAdapter<Post>(
 ): PlatformAdapter {
   return {
     handles: spec.handles,
+    archive: (env, ctx) => archiveTimelineIngest(env, ctx, platform, spec),
+    extract: (env, ctx) => extractTimelineIngest(env, ctx, spec),
     run: (env, ctx) => runTimelineIngest(env, ctx, platform, spec),
   };
 }
@@ -61,7 +81,12 @@ function mastodonSource(account: string): string {
 
 // Order matches the existing mixed-upload pipeline order.
 export const APIFY_PLATFORM_ADAPTERS: Record<DetectedPlatform, PlatformAdapter> = {
-  twitter: { handles: extractAllHandlesFromApifyTwitter, run: runTwitterIngestPipeline },
+  twitter: {
+    handles: extractAllHandlesFromApifyTwitter,
+    archive: archiveTwitterIngest,
+    extract: extractTwitterIngest,
+    run: runTwitterIngestPipeline,
+  },
   instagram: timelineAdapter('instagram', {
     label: 'Instagram',
     tool: 'apify-instagram-timeline',
@@ -153,6 +178,29 @@ async function runTimelineIngest<Post>(
   platform: Exclude<DetectedPlatform, 'twitter'>,
   spec: TimelineSpec<Post>
 ): Promise<TwitterIngestPipelineResult> {
+  const archived = await archiveTimelineIngest(env, ctx, platform, spec);
+  const extracted = await extractTimelineIngest(env, ctx, spec);
+  if (!ctx.skipComplete) {
+    await completeIngestJob(env.db, ctx.jobId, archived.manifestHashes, ctx.requireRunningJob ?? false);
+  }
+  return {
+    investigationId: ctx.investigationId,
+    rawPayloadHash: ctx.rawHash,
+    tweetsProcessed: archived.tweetsProcessed,
+    uniqueAccounts: archived.uniqueAccounts,
+    artifactsCreated: archived.artifactsCreated,
+    seedsRegistered: archived.seedsRegistered,
+    jobId: ctx.jobId,
+    ...extracted,
+  };
+}
+
+async function archiveTimelineIngest<Post>(
+  env: IngestPipelineEnv,
+  ctx: IngestContext,
+  platform: Exclude<DetectedPlatform, 'twitter'>,
+  spec: TimelineSpec<Post>
+): Promise<IngestArchivePhase> {
   const now = ctx.now ?? new Date().toISOString();
   const handles = spec.handles(ctx.payload);
   const archiveEnv = {
@@ -161,7 +209,7 @@ async function runTimelineIngest<Post>(
     expectedAccessTokenHash: ctx.expectedAccessTokenHash,
     runningIngestJobId: ctx.requireRunningJob ? ctx.jobId : undefined,
     MANIFEST_COORDINATOR: env.manifestCoordinator,
-    MANIFEST_REMOTE_APPEND: env.manifestRemoteAppend,
+    appendKeys: ctx.appendKeys,
   };
   const encKey = ctx.encKey ?? null;
   const manifest = manifestStoreFor(archiveEnv, ctx.investigationId, encKey);
@@ -219,10 +267,27 @@ async function runTimelineIngest<Post>(
   await env.db.prepare('UPDATE ingest_jobs SET manifest_hashes = ? WHERE job_id = ?')
     .bind(JSON.stringify(timelineArchive.manifestHashes), ctx.jobId).run();
 
-  const runnerEnv = { DB: env.db, ARCHIVE: archiveEnv.ARCHIVE };
+  return {
+    tweetsProcessed: listings.reduce((count, { posts }) => count + posts.length, 0),
+    uniqueAccounts: handles.length,
+    artifactsCreated: timelineArchive.artifactsCreated,
+    seedsRegistered,
+    manifestHashes: timelineArchive.manifestHashes,
+  };
+}
+
+async function extractTimelineIngest<Post>(
+  env: IngestPipelineEnv,
+  ctx: IngestContext,
+  spec: TimelineSpec<Post>
+): Promise<IngestExtractPhase> {
+  const handles = spec.handles(ctx.payload);
+  const encKey = ctx.encKey ?? null;
+  const runnerEnv = { DB: env.db, ARCHIVE: env.archive as R2Bucket };
   const accountRuns = await runAccountExtractors(runnerEnv, {
     investigationId: ctx.investigationId,
     ingestJobId: ctx.requireRunningJob ? ctx.jobId : undefined,
+    stepKey: ctx.stepKey,
     extractors: spec.accountExtractors,
     accountFilter: handles.length > 0 ? handles : undefined,
     encKey,
@@ -231,21 +296,12 @@ async function runTimelineIngest<Post>(
   const pairRuns = pairExtractorsSkipped ? [] : await runPairExtractors(runnerEnv, {
     investigationId: ctx.investigationId,
     ingestJobId: ctx.requireRunningJob ? ctx.jobId : undefined,
+    stepKey: ctx.stepKey,
     extractors: spec.pairExtractors,
     accountFilter: handles,
     encKey,
   });
-  if (!ctx.skipComplete) {
-    await completeIngestJob(env.db, ctx.jobId, timelineArchive.manifestHashes, ctx.requireRunningJob ?? false);
-  }
   return {
-    investigationId: ctx.investigationId,
-    rawPayloadHash: ctx.rawHash,
-    tweetsProcessed: listings.reduce((count, { posts }) => count + posts.length, 0),
-    uniqueAccounts: handles.length,
-    artifactsCreated: timelineArchive.artifactsCreated,
-    seedsRegistered,
-    jobId: ctx.jobId,
     extractorsRan: true,
     accountExtractorRuns: accountRuns,
     pairExtractorRuns: pairRuns,
