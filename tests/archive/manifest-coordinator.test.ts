@@ -14,6 +14,7 @@ import { ManifestCoordinator } from "../../implementation/archive/manifest-coord
 import { investigationManifestPath } from "../../implementation/archive/paths";
 import type { ManifestEntry } from "../../implementation/archive/types";
 import type { R2BucketLike } from "../../implementation/archive/store";
+import { createCoordinator } from "../helpers/fake-coordinator";
 
 function makeEntry(investigationId: string, i: number): ManifestEntry {
   return {
@@ -32,6 +33,9 @@ class DelayBucket implements R2BucketLike {
   data = new Map<string, Uint8Array>();
   async head() {
     return null;
+  }
+  async delete(key: string) {
+    this.data.delete(key);
   }
   async get(key: string) {
     const snapshot = this.data.get(key) ?? new Uint8Array(0);
@@ -121,7 +125,7 @@ function fakeNamespace(coordinator: ManifestCoordinator): DurableObjectNamespace
 }
 
 function coordinatorFor(bucket: R2BucketLike): ManifestCoordinator {
-  return new ManifestCoordinator({} as DurableObjectState, { ARCHIVE: bucket as R2Bucket });
+  return createCoordinator(bucket);
 }
 
 async function postAppend(
@@ -229,5 +233,133 @@ describe("ManifestCoordinator serialization (issue #70)", () => {
 
     const entries = await store.list();
     expect(entries.length).toBeLessThan(N);
+  });
+});
+
+/** Coordinator-level proofs for #376: seal and purge go through the same chain as append. */
+describe("ManifestCoordinator seal, purge and generations (#376)", () => {
+  const call = (
+    coordinator: ManifestCoordinator,
+    body: Record<string, unknown>
+  ): Promise<Response> =>
+    coordinator.fetch(
+      new Request("https://manifest-coordinator/op", { method: "POST", body: JSON.stringify(body) })
+    );
+  const line = (investigationId: string, i: number) =>
+    JSON.stringify(makeEntry(investigationId, i)) + "\n";
+
+  it("refuses an append after seal and leaves the bytes unchanged", async () => {
+    const id = "seal-closes";
+    const bucket = new DelayBucket();
+    const coordinator = coordinatorFor(bucket);
+    expect((await call(coordinator, { op: "append", investigationId: id, generation: "g1", line: line(id, 1) })).status).toBe(204);
+    const before = bucket.data.get(investigationManifestPath(id));
+
+    expect((await call(coordinator, { op: "seal", investigationId: id, generation: "g1" })).status).toBe(204);
+    const late = await call(coordinator, { op: "append", investigationId: id, generation: "g1", line: line(id, 2) });
+    expect(late.status).toBe(409);
+    expect(await late.text()).toBe("manifest_sealed");
+    expect(bucket.data.get(investigationManifestPath(id))).toEqual(before);
+    // Repeating seal is safe.
+    expect((await call(coordinator, { op: "seal", investigationId: id, generation: "g1" })).status).toBe(204);
+  });
+
+  it("seal waits for an append already in flight, so its bytes are in the sealed manifest", async () => {
+    const id = "seal-waits";
+    const bucket = new DelayBucket();
+    const coordinator = coordinatorFor(bucket);
+    const append = call(coordinator, { op: "append", investigationId: id, generation: "g1", line: line(id, 1) });
+    const seal = call(coordinator, { op: "seal", investigationId: id, generation: "g1" });
+    expect((await append).status).toBe(204);
+    expect((await seal).status).toBe(204);
+    expect(bucket.countLines(id)).toBe(1);
+    expect((await call(coordinator, { op: "append", investigationId: id, generation: "g1", line: line(id, 2) })).status).toBe(409);
+    expect(bucket.countLines(id)).toBe(1);
+  });
+
+  it("a late append cannot recreate the manifest after purge", async () => {
+    const id = "purge-closes";
+    const bucket = new DelayBucket();
+    const coordinator = coordinatorFor(bucket);
+    await call(coordinator, { op: "append", investigationId: id, generation: "g1", line: line(id, 1) });
+    expect((await call(coordinator, { op: "purge", investigationId: id, generation: "g1" })).status).toBe(204);
+    expect(bucket.data.has(investigationManifestPath(id))).toBe(false);
+
+    const late = await call(coordinator, { op: "append", investigationId: id, generation: "g1", line: line(id, 2) });
+    expect(late.status).toBe(409);
+    expect(await late.text()).toBe("manifest_purged");
+    expect(bucket.data.has(investigationManifestPath(id))).toBe(false);
+  });
+
+  it("an append from an earlier use of an id never reaches a later use", async () => {
+    const id = "reused-id";
+    const bucket = new DelayBucket();
+    const coordinator = coordinatorFor(bucket);
+    await call(coordinator, { op: "append", investigationId: id, generation: "g1", line: line(id, 1) });
+    await call(coordinator, { op: "purge", investigationId: id, generation: "g1" });
+
+    // New use of the id: a new generation opens its own manifest.
+    expect((await call(coordinator, { op: "append", investigationId: id, generation: "g2", line: line(id, 10) })).status).toBe(204);
+    // Late append from the first use, after the new use has written.
+    const late = await call(coordinator, { op: "append", investigationId: id, generation: "g1", line: line(id, 2) });
+    expect(late.status).toBe(409);
+    expect(bucket.countLines(id)).toBe(1);
+
+    // Purge g2, then a late g1 append must not look like a new use either.
+    await call(coordinator, { op: "purge", investigationId: id, generation: "g2" });
+    const later = await call(coordinator, { op: "append", investigationId: id, generation: "g1", line: line(id, 3) });
+    expect(later.status).toBe(409);
+    expect(bucket.data.has(investigationManifestPath(id))).toBe(false);
+  });
+
+  it("a late append from an earlier use leaves a new use with zero lines", async () => {
+    const id = "reused-id-empty";
+    const bucket = new DelayBucket();
+    const coordinator = coordinatorFor(bucket);
+    await call(coordinator, { op: "append", investigationId: id, generation: "g1", line: line(id, 1) });
+    await call(coordinator, { op: "purge", investigationId: id, generation: "g1" });
+    // The new use has not written yet. The late g1 append is still refused.
+    expect((await call(coordinator, { op: "append", investigationId: id, generation: "g1", line: line(id, 2) })).status).toBe(409);
+    expect(bucket.countLines(id)).toBe(0);
+  });
+
+  it("purge is repeatable after a failed delete and still blocks appends meanwhile", async () => {
+    const id = "purge-retry";
+    const bucket = new DelayBucket();
+    const coordinator = coordinatorFor(bucket);
+    await call(coordinator, { op: "append", investigationId: id, generation: "g1", line: line(id, 1) });
+    const realDelete = bucket.delete.bind(bucket);
+    bucket.delete = async () => {
+      throw new Error("simulated R2 delete failure");
+    };
+    expect((await call(coordinator, { op: "purge", investigationId: id, generation: "g1" })).status).toBe(500);
+    expect((await call(coordinator, { op: "append", investigationId: id, generation: "g1", line: line(id, 2) })).status).toBe(409);
+
+    bucket.delete = realDelete;
+    expect((await call(coordinator, { op: "purge", investigationId: id, generation: "g1" })).status).toBe(204);
+    expect(bucket.data.has(investigationManifestPath(id))).toBe(false);
+  });
+
+  it("answers busy, and never seals later, when seal cannot start within its bound", async () => {
+    const id = "seal-busy";
+    const bucket = new DelayBucket();
+    const gate = Promise.withResolvers<void>();
+    const originalPut = bucket.put.bind(bucket);
+    bucket.put = async (k: string, v: Uint8Array | ArrayBuffer | string) => {
+      await gate.promise;
+      return originalPut(k, v);
+    };
+    const coordinator = coordinatorFor(bucket);
+    const append = call(coordinator, { op: "append", investigationId: id, generation: "g1", line: line(id, 1) });
+    const started = Date.now();
+    const seal = await call(coordinator, { op: "seal", investigationId: id, generation: "g1", waitMs: 100 });
+    expect(seal.status).toBe(503);
+    expect(Date.now() - started).toBeLessThan(2000);
+
+    gate.resolve();
+    expect((await append).status).toBe(204);
+    // The abandoned seal did not run: the next append still works.
+    expect((await call(coordinator, { op: "append", investigationId: id, generation: "g1", line: line(id, 2) })).status).toBe(204);
+    expect(bucket.countLines(id)).toBe(2);
   });
 });

@@ -66,8 +66,12 @@ bucket_name = "common-thread-archive"
 # =============================================================================
 # MANIFEST_COORDINATOR serializes manifest appends per investigation so that
 # concurrent ingests / extractor runs cannot drop chain-of-custody entries
-# (the last-write-wins race). Optional: without this binding ManifestStore
-# falls back to a non-serialized inline read-modify-write.
+# (the last-write-wins race). It also owns manifest seal and purge, and keeps a
+# small durable record per investigation id (generation and open, sealed or
+# purged state) so a write that outlives its caller cannot land after a seal or
+# a purge (issue #376). Optional: without this binding ManifestStore falls back
+# to a non-serialized inline read-modify-write and only the SQL row lock orders
+# a seal or purge against an append.
 [[durable_objects.bindings]]
 name = "MANIFEST_COORDINATOR"
 class_name = "ManifestCoordinator"

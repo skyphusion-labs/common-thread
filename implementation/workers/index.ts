@@ -42,11 +42,15 @@ import {
 import {
   assertInvestigationActiveForWrite,
   insertSeedIfActive,
-  sealInvestigationIfActive,
   softDeleteSeedIfActive,
   updateInvestigationMetadataIfActive,
 } from '../investigations/write-guard';
 import { purgeInvestigation } from '../investigations/purge';
+import { sealInvestigation } from '../investigations/seal';
+import {
+  ManifestBusyError,
+  ManifestClosedError,
+} from '../archive/manifest-coordinator-client';
 import { isExtractorPlatform } from '../extractors/platform';
 import {
   canonicalPairCount,
@@ -123,6 +127,12 @@ export interface Env {
    * investigation (issue #70). When bound, ManifestStore routes appends here to
    * close the last-write-wins race; when absent, appends fall back to inline. */
   MANIFEST_COORDINATOR?: DurableObjectNamespace;
+  /**
+   * Longest time, in ms, that a write holds the investigation row lock and that
+   * seal or purge waits for the coordinator (#376). Default 10000. A seal or a
+   * purge that waits longer answers 503 `busy_retry`.
+   */
+  MANIFEST_LOCK_BOUND_MS?: string;
   ENVIRONMENT: string;
   TRIAGE_MODEL?: string;
   REASONING_MODEL?: string;
@@ -262,6 +272,8 @@ type RouteHandler = (ctx: RouteContext) => Promise<Response> | Response;
 interface AuthConfig {
   /** Require a write-capable token (mutating routes). Default false. */
   requireWrite?: boolean;
+  /** Admit a half-purged (`purging`) row so DELETE can finish the purge (#376). */
+  allowPurging?: boolean;
   /**
    * Where the investigation id comes from. 'param' (default) reads capture
    * group `idParamIndex` (default 0); 'query' reads `?investigation=` and
@@ -342,7 +354,8 @@ async function handle(request: Request, env: Env): Promise<Response> {
         request,
         url,
         ctx.investigationId,
-        route.auth.requireWrite ?? false
+        route.auth.requireWrite ?? false,
+        route.auth.allowPurging ?? false
       );
       if (authed instanceof Response) return authed;
       ctx.auth = authed;
@@ -372,7 +385,7 @@ const ROUTES: Route[] = [
   {
     method: 'DELETE',
     pattern: /^\/investigations\/([^/]+)$/,
-    auth: { requireWrite: true },
+    auth: { requireWrite: true, allowPurging: true },
     handler: handleDeleteInvestigation,
   },
 
@@ -391,8 +404,10 @@ const ROUTES: Route[] = [
     handler: handleInternalManifestAppend,
   },
 
-  // Seal investigation (read-only thereafter; requires capability token)
-  { method: 'POST', pattern: /^\/investigations\/([^/]+)\/seal$/, auth: { requireWrite: true }, handler: handleSeal },
+  // Seal investigation (read-only thereafter; requires capability token).
+  // No requireWrite: a repeat call on a sealed row is idempotent and finishes
+  // closing the manifest if an earlier seal stopped part way (#376).
+  { method: 'POST', pattern: /^\/investigations\/([^/]+)\/seal$/, auth: {}, handler: handleSeal },
 
   // List seed accounts
   { method: 'GET', pattern: /^\/investigations\/([^/]+)\/seeds$/, auth: {}, handler: handleListSeeds },
@@ -580,7 +595,8 @@ async function handleDeleteInvestigation(ctx: RouteContext): Promise<Response> {
 
   try {
     const result = await purgeInvestigation(
-      env.DB, env.ARCHIVE, investigationId, ctx.auth!.access_token_hash
+      env.DB, env.ARCHIVE, investigationId, ctx.auth!.access_token_hash,
+      { coordinator: env.MANIFEST_COORDINATOR, lockBoundMs: lockBoundMs(env) }
     );
     return jsonResponse({
       investigationId,
@@ -594,7 +610,18 @@ async function handleDeleteInvestigation(ctx: RouteContext): Promise<Response> {
     if (err instanceof InvestigationAccessError) {
       return jsonResponse({ error: err.message, code: err.code }, accessErrorStatus(err.code));
     }
-    throw err;
+    const retry = retryLaterResponse(err);
+    if (retry) return retry;
+    // The row stays `purging` after a partial failure: nothing can seal or
+    // write it. Repeat DELETE with the same token to finish (#376).
+    console.error('Purge interrupted:', JSON.stringify(errorCodes(err)));
+    return jsonResponse(
+      {
+        error: 'Purge did not finish. The investigation is purging and read-only. Repeat DELETE to finish.',
+        code: 'purge_incomplete',
+      },
+      500
+    );
   }
 }
 
@@ -688,6 +715,7 @@ async function handleInternalManifestAppend(ctx: RouteContext): Promise<Response
       manifestDatabase: resolveDatabase(env.DB),
       runningIngestJobId: body.jobId,
       MANIFEST_COORDINATOR: env.MANIFEST_COORDINATOR,
+      lockBoundMs: lockBoundMs(env),
     },
     investigationId
   );
@@ -716,6 +744,9 @@ async function handleInternalManifestAppend(ctx: RouteContext): Promise<Response
       if (err instanceof InvestigationAccessError) {
         return jsonResponse({ error: err.message, code: err.code }, accessErrorStatus(err.code));
       }
+      if (err instanceof ManifestClosedError) return manifestClosedResponse(err);
+      const retry = retryLaterResponse(err);
+      if (retry) return retry;
       // Paper §5.4.3: distinguish record validation from archive write failures.
       if (err instanceof InvalidManifestLineError) {
         return jsonResponse({ error: 'Invalid manifest line', code: 'bad_manifest_line' }, 400);
@@ -747,12 +778,32 @@ async function handleInternalManifestAppend(ctx: RouteContext): Promise<Response
     );
   }
 
+  // This branch stores the entry as plaintext. An encrypted investigation must
+  // send a prepared enc:1: line instead (§3.5). Refuse before any write.
+  const keyed = await readCommittedRow<{ crypto_version: string | null }>(
+    env.DB,
+    'SELECT crypto_version FROM investigations WHERE id = ?',
+    [investigationId]
+  );
+  if (keyed?.crypto_version) {
+    return jsonResponse(
+      {
+        error: 'Encrypted investigations accept only prepared manifest lines.',
+        code: 'encrypted_requires_prepared_line',
+      },
+      409
+    );
+  }
+
   try {
     await manifest.append(body.entry);
   } catch (err) {
     if (err instanceof InvestigationAccessError) {
       return jsonResponse({ error: err.message, code: err.code }, accessErrorStatus(err.code));
     }
+    if (err instanceof ManifestClosedError) return manifestClosedResponse(err);
+    const retry = retryLaterResponse(err);
+    if (retry) return retry;
     throw err;
   }
   return new Response(null, { status: 204 });
@@ -764,23 +815,35 @@ async function handleSeal(ctx: RouteContext): Promise<Response> {
   const investigationId = ctx.investigationId;
   const now = new Date().toISOString();
 
-  // Seal transactionally: the UPDATE only fires when the row is still active at
-  // the origin, so a stale-active cache read (the requireWrite guard reads
-  // status through Hyperdrive's query cache) can neither re-seal nor otherwise
-  // mutate an already-sealed investigation. Idempotent when already sealed
-  // (§3.1 chain of custody; §3.1.1 immutable archival).
-  const sealed = await sealInvestigationIfActive(env.DB, investigationId, now);
-  if (!sealed) {
-    const current = await readCommittedRow<{ status: string; updated_at: string }>(
-      env.DB,
-      'SELECT status, updated_at FROM investigations WHERE id = ? FOR UPDATE',
-      [investigationId]
-    );
+  // Seal in one transaction under the row lock: close the manifest through the
+  // coordinator, then set the status. The UPDATE only fires when the row is
+  // still active at the origin, so a stale-active cache read (the requireWrite
+  // guard reads status through Hyperdrive's query cache) can neither re-seal nor
+  // mutate an already-sealed investigation. Repeating the call finishes a seal
+  // that stopped after the manifest closed (#376; §3.1 chain of custody; §3.1.1).
+  let outcome;
+  try {
+    outcome = await sealInvestigation(env.DB, investigationId, now, {
+      coordinator: env.MANIFEST_COORDINATOR,
+      lockBoundMs: lockBoundMs(env),
+    });
+  } catch (err) {
+    if (err instanceof InvestigationAccessError) {
+      return jsonResponse({ error: err.message, code: err.code }, accessErrorStatus(err.code));
+    }
+    if (err instanceof ManifestClosedError) return manifestClosedResponse(err);
+    const retry = retryLaterResponse(err);
+    if (retry) return retry;
+    throw err;
+  }
+
+  if (!outcome.sealed) {
+    if (outcome.status !== 'sealed') return readOnlyResponse();
     return jsonResponse({
       investigation: {
         ...publicInvestigationView(auth),
-        status: current?.status ?? auth.status,
-        updated_at: current?.updated_at ?? auth.updated_at,
+        status: outcome.status as InvestigationRow['status'],
+        updated_at: outcome.updatedAt,
       },
       message: 'Investigation is already sealed (read-only).',
     });
@@ -1256,18 +1319,25 @@ async function handleAttribute(ctx: RouteContext): Promise<Response> {
         env.ATTRIBUTION_SECRET
       );
     }
-    const { jobId, status } = await enqueueAttributionJob(
-      env,
-      investigationId,
-      {
-        accountFilter,
-        skipTriage,
-        maxRetries,
-        randomizationSeed,
-      },
-      encryptionKeyMaterial
-    );
-    return jsonResponse({ investigationId, jobId, status, mode: 'async' }, 202);
+    try {
+      const { jobId, status } = await enqueueAttributionJob(
+        env,
+        investigationId,
+        {
+          accountFilter,
+          skipTriage,
+          maxRetries,
+          randomizationSeed,
+        },
+        encryptionKeyMaterial
+      );
+      return jsonResponse({ investigationId, jobId, status, mode: 'async' }, 202);
+    } catch (err) {
+      if (err instanceof InvestigationAccessError) {
+        return jsonResponse({ error: err.message, code: err.code }, accessErrorStatus(err.code));
+      }
+      throw err;
+    }
   }
 
   const db = resolveDatabase(env.DB);
@@ -1634,11 +1704,13 @@ async function authorizeOrRespond(
   request: Request,
   url: URL,
   investigationId: string,
-  requireWrite = false
+  requireWrite = false,
+  allowPurging = false
 ): Promise<InvestigationRow | Response> {
   try {
     return await authorizeInvestigation(env.DB, request, url, investigationId, {
       requireWrite,
+      allowPurging,
     });
   } catch (err) {
     if (err instanceof InvestigationAccessError) {
@@ -1670,6 +1742,36 @@ async function guardWriteOrRespond(
 }
 
 /** Uniform 403 for a write refused because the investigation is not active. */
+/**
+ * A lock wait that ran past its bound is a retry, not a server fault (#376).
+ * Covers the coordinator bound and a MySQL lock wait timeout (errno 1205).
+ */
+function retryLaterResponse(err: unknown): Response | null {
+  const lockWait = errorCodes(err).errno === 1205;
+  if (!(err instanceof ManifestBusyError) && !lockWait) return null;
+  return new Response(
+    JSON.stringify(
+      {
+        error: 'The investigation is busy with another write. Retry shortly.',
+        code: 'busy_retry',
+        retry_after_seconds: 5,
+      },
+      null,
+      2
+    ) + '\n',
+    { status: 503, headers: { 'Content-Type': 'application/json', 'Retry-After': '5' } }
+  );
+}
+
+function lockBoundMs(env: Env): number | undefined {
+  const value = Number(env.MANIFEST_LOCK_BOUND_MS);
+  return Number.isFinite(value) && value > 0 ? value : undefined;
+}
+
+function manifestClosedResponse(err: ManifestClosedError): Response {
+  return jsonResponse({ error: 'The manifest is closed for this investigation.', code: err.code }, 409);
+}
+
 function readOnlyResponse(): Response {
   return jsonResponse(
     {

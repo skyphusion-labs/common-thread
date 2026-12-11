@@ -209,6 +209,20 @@ older containers before switching the Worker.
 
 See `containers/ingest-worker/README.md` and `containers/pdf-worker/README.md`.
 
+### Manifest order for seal and purge
+
+Apply migration 0021 before you deploy the Worker. Purge sets the new
+`purging` status. Without the migration, the database refuses that status and
+purge fails.
+
+Bind `MANIFEST_COORDINATOR` on the Worker. It orders manifest appends against
+seal and purge. Without it, only the database row lock does, and a write that
+loses its transaction can land after a seal or a purge.
+
+`MANIFEST_LOCK_BOUND_MS` (default 10000) is the longest time a write holds the
+investigation lock. It is also the longest time seal and purge wait for the
+coordinator. Past it, seal and purge answer `503` `busy_retry`.
+
 ### Stalled job recovery
 
 Apply migration 0017 and update the Worker and optional job executors. Then

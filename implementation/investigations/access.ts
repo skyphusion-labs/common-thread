@@ -93,6 +93,8 @@ export class InvestigationAccessError extends Error {
 export interface AuthorizeOptions {
   /** Reject sealed/archived investigations for mutating routes. */
   requireWrite?: boolean;
+  /** Admit a `purging` row on a write route. Only DELETE sets it, to finish a purge (#376). */
+  allowPurging?: boolean;
 }
 
 /** Dummy hash so a missing row still runs timingSafeEqual (#282 existence oracle). */
@@ -131,7 +133,11 @@ export async function authorizeInvestigation(
     throw new InvestigationAccessError('invalid_token', 'Invalid investigation access token.');
   }
 
-  if (options.requireWrite && !isInvestigationWritable(row.status)) {
+  if (
+    options.requireWrite &&
+    !isInvestigationWritable(row.status) &&
+    !(options.allowPurging && row.status === 'purging')
+  ) {
     throw new InvestigationAccessError(
       'read_only',
       `Investigation is ${row.status} and cannot be modified. Unseal is not supported; create a new investigation to continue work.`

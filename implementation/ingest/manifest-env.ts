@@ -2,6 +2,7 @@ import { ManifestStore } from '../archive/manifest';
 import { openArchiveStore, type R2BucketLike } from '../archive/store';
 import type { DatabaseClient } from '../db';
 import { lockIngestWrite } from './jobs';
+import { MANIFEST_LOCK_BOUND_MS, ManifestBusyError } from '../archive/manifest-coordinator-client';
 
 export interface ArchiveManifestBinding {
   ARCHIVE: R2Bucket;
@@ -9,6 +10,8 @@ export interface ArchiveManifestBinding {
   expectedAccessTokenHash?: string;
   runningIngestJobId?: string;
   MANIFEST_COORDINATOR?: DurableObjectNamespace;
+  /** Longest time, in ms, that a write holds the investigation row lock. Default 10000. */
+  lockBoundMs?: number;
   MANIFEST_REMOTE_APPEND?: {
     appendUrl: string;
     secret: string;
@@ -16,15 +19,37 @@ export interface ArchiveManifestBinding {
   };
 }
 
+/**
+ * Run `write` under the investigation row lock, and give the lock up after
+ * `boundMs` (#376). A seal or a purge waits on this lock, so the bound is the
+ * longest it waits for a writer. When the bound ends the transaction rolls
+ * back. The write may still finish in the background. Manifest writes are safe
+ * then, because the coordinator checks its own record (§3.1.1). Artifact
+ * writes can leave an unreferenced encrypted object.
+ */
 function guardInvestigationWrite(
   db: DatabaseClient,
   investigationId: string,
   expectedAccessTokenHash?: string,
-  runningIngestJobId?: string
+  runningIngestJobId?: string,
+  boundMs: number = MANIFEST_LOCK_BOUND_MS
 ) {
-  return <T>(write: () => Promise<T>): Promise<T> => db.withTransaction(async (transaction) => {
-    await lockIngestWrite(transaction, investigationId, expectedAccessTokenHash, runningIngestJobId);
-    return write();
+  return <T>(write: (generation: string) => Promise<T>): Promise<T> => db.withTransaction(async (transaction) => {
+    const { generation } = await lockIngestWrite(
+      transaction, investigationId, expectedAccessTokenHash, runningIngestJobId
+    );
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const bound = new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(
+        () => reject(new ManifestBusyError(`write held the investigation lock for ${boundMs} ms`)),
+        boundMs
+      );
+    });
+    try {
+      return await Promise.race([write(generation), bound]);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
   });
 }
 
@@ -35,13 +60,15 @@ export function ingestArchiveStoreFor(
   encKey: CryptoKey | null | undefined,
   db: DatabaseClient | undefined,
   expectedAccessTokenHash?: string,
-  runningIngestJobId?: string
+  runningIngestJobId?: string,
+  lockBoundMs?: number
 ) {
+  const guard = db && encKey
+    ? guardInvestigationWrite(db, investigationId, expectedAccessTokenHash, runningIngestJobId, lockBoundMs)
+    : undefined;
   return openArchiveStore(
     bucket, investigationId, encKey,
-    db && encKey
-      ? guardInvestigationWrite(db, investigationId, expectedAccessTokenHash, runningIngestJobId)
-      : undefined
+    guard ? (write) => guard(() => write()) : undefined
   );
 }
 
@@ -56,13 +83,16 @@ export function manifestStoreFor(
     investigationId,
     encKey: encKey ?? null,
     coordinator: env.MANIFEST_COORDINATOR,
+    lockBoundMs: env.lockBoundMs,
     remoteAppend: env.MANIFEST_REMOTE_APPEND,
     // The remote callback takes the guard. Holding it before the callback would
     // block the receiver on a lock owned by its caller.
     // Keep guarded appends sequential within each ingest invocation so waiting
     // database connections leave room for the lock holder's archive request.
     guardAppend: db && !env.MANIFEST_REMOTE_APPEND
-      ? guardInvestigationWrite(db, investigationId, env.expectedAccessTokenHash, env.runningIngestJobId)
+      ? guardInvestigationWrite(
+        db, investigationId, env.expectedAccessTokenHash, env.runningIngestJobId, env.lockBoundMs
+      )
       : undefined,
   });
 }
