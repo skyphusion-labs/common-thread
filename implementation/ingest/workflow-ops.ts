@@ -13,8 +13,10 @@
  *   - SQL: seeds are keyed by identity; the job and its hashes are overwritten;
  *     an extractor run is keyed by (job, step, extractor) and a replay skips a
  *     completed run or supersedes the rows of an unfinished one (migration 0024).
- *   - Manifest: each append carries the key `<job>:<step>:<n>`; the coordinator
- *     applies a key once. A line is never deduped by its bytes, because every
+ *   - Manifest: each append carries the key `<job>:<step>:<hash of the entry
+ *     identity>`; the coordinator applies a key once and keeps the artifact hash, so a
+ *     replay reuses the first attempt's artifact (a position would drift when a
+ *     best-effort image fetch answers differently). A line is never deduped by its bytes, because every
  *     encryption uses a fresh nonce.
  *   - R2: artifacts are content-addressed, so a replayed put writes the same key.
  *

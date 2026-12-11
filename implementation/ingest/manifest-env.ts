@@ -20,14 +20,30 @@ export interface ArchiveManifestBinding {
   appendKeys?: AppendKeySource;
 }
 
-/** Deterministic keys: `<job>:<step>:<n>`. The order of appends in a step is fixed. */
+/** Deterministic keys: `<job>:<step>:<sha256 of the entry identity>`. */
 export interface AppendKeySource {
-  next(): string;
+  keyFor(identity: string): Promise<string>;
+  /** `<job>:<step>:`. */
+  prefix: string;
 }
 
+/**
+ * Keys name the entry, not its position (#379, ernst REVIEW-CT1211J-482 F1): an
+ * attempt of a step may make a different list of appends than the one before it
+ * (a best-effort image fetch that failed once and then worked), so the Nth append
+ * is not the same entry on every attempt. The identity is the tool, the source and
+ * the image type; the key is job, step and a SHA-256 of that identity. Never of
+ * the line, which has a fresh nonce when encrypted.
+ */
 export function appendKeySource(jobId: string, stepName: string): AppendKeySource {
-  let n = 0;
-  return { next: () => `${jobId}:${stepName}:${n++}` };
+  return {
+    prefix: `${jobId}:${stepName}:`,
+    keyFor: async (identity) => {
+      const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(identity));
+      const hex = [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
+      return `${jobId}:${stepName}:${hex}`;
+    },
+  };
 }
 
 /**
@@ -95,7 +111,8 @@ export function manifestStoreFor(
     encKey: encKey ?? null,
     coordinator: env.MANIFEST_COORDINATOR,
     lockBoundMs: env.lockBoundMs,
-    appendKey: env.appendKeys ? () => env.appendKeys!.next() : undefined,
+    appendKey: env.appendKeys ? (identity) => env.appendKeys!.keyFor(identity) : undefined,
+    appendKeyPrefix: env.appendKeys?.prefix,
     // Keep guarded appends sequential within each ingest invocation so waiting
     // database connections leave room for the lock holder's archive request.
     guardAppend: db

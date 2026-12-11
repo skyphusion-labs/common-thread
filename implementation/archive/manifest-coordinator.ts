@@ -61,6 +61,8 @@ interface InflightAppend {
   key: string;
   /** Manifest size, in bytes, before the PUT started. */
   baseSize: number;
+  /** Artifact hash the append carries, kept with the key once applied. */
+  hash: string;
 }
 
 /** Minimal env subset the coordinator needs (structural subset of the Worker Env). */
@@ -77,6 +79,10 @@ interface RequestBody {
   line?: string;
   /** Idempotency key of an append (#379). */
   key?: string;
+  /** Artifact hash of a keyed append. */
+  hash?: string;
+  /** For `applied`: list the hashes of every key that starts with this prefix. */
+  prefix?: string;
   /** Longest time, in ms, that seal or purge waits for an in-flight operation. */
   waitMs?: number;
 }
@@ -119,7 +125,7 @@ export class ManifestCoordinator {
     }
 
     const op: ManifestOp = body?.op ?? 'append';
-    if (!body || typeof body.investigationId !== 'string' || !['append', 'seal', 'purge'].includes(op)) {
+    if (!body || typeof body.investigationId !== 'string' || !['append', 'seal', 'purge', 'applied'].includes(op)) {
       return new Response('Missing investigationId', { status: 400 });
     }
     if (op === 'append' && typeof body.line !== 'string') {
@@ -134,11 +140,21 @@ export class ManifestCoordinator {
     ) {
       return new Response('Invalid key', { status: 400 });
     }
+    if (body.hash !== undefined && (typeof body.hash !== 'string' || body.hash.length > 128)) {
+      return new Response('Invalid hash', { status: 400 });
+    }
+    if (body.prefix !== undefined && (typeof body.prefix !== 'string' || body.prefix.length > MAX_IDEMPOTENCY_KEY_LENGTH)) {
+      return new Response('Invalid prefix', { status: 400 });
+    }
     const generation = body.generation || LEGACY_GENERATION;
 
     try {
       if (op === 'append') {
-        return await this.enqueue(() => this.append(body.investigationId, generation, body.line as string, body.key));
+        return await this.enqueue(() => this.append(body.investigationId, generation, body.line as string, body.key, body.hash));
+      }
+      if (op === 'applied') {
+        if (body.key === undefined && body.prefix === undefined) return new Response('Missing key', { status: 400 });
+        return await this.enqueue(() => this.lookup(body.investigationId, generation, body.key, body.prefix));
       }
       const waitMs = boundedWait(body.waitMs);
       const result = await this.enqueueBounded(waitMs, () =>
@@ -206,7 +222,8 @@ export class ManifestCoordinator {
     investigationId: string,
     generation: string,
     line: string,
-    key?: string
+    key?: string,
+    hash?: string
   ): Promise<Response> {
     let record = await this.load();
     if (record?.retired.includes(generation)) return refusal('manifest_purged');
@@ -237,11 +254,34 @@ export class ManifestCoordinator {
       return new Response(null, { status: 204 });
     }
     const baseSize = await manifestSize(this.env.ARCHIVE, path);
-    await this.state.storage.put(INFLIGHT_KEY, { generation, key, baseSize } satisfies InflightAppend);
+    await this.state.storage.put(INFLIGHT_KEY, { generation, key, baseSize, hash: hash ?? '' } satisfies InflightAppend);
     await appendManifestLine(this.env.ARCHIVE, path, line);
-    await this.state.storage.put(appliedKey(generation, key), true);
+    await this.state.storage.put(appliedKey(generation, key), hash ?? '');
     await this.state.storage.delete(INFLIGHT_KEY);
     return new Response(null, { status: 204 });
+  }
+
+  /**
+   * The artifact hash a key was applied with, or 404. Settles an append that
+   * may have landed first, so a put that stored its bytes and then failed is
+   * seen here. A manifest that is closed, or of another generation, answers
+   * 404: the caller then writes, and the append refuses it.
+   */
+  private async lookup(investigationId: string, generation: string, key?: string, prefix?: string): Promise<Response> {
+    const record = await this.load();
+    if (!record || record.generation !== generation || record.status !== 'open') {
+      return new Response('none', { status: 404 });
+    }
+    await this.settleInflight(investigationManifestPath(investigationId));
+    if (key === undefined) {
+      // Every hash a step recorded, so a job can name the entries of the log, not the ones one attempt made.
+      const listed = (await this.state.storage.list?.({ prefix: appliedKey(generation, prefix ?? '') })) ?? new Map();
+      const hashes = [...listed.values()].filter((v): v is string => typeof v === 'string' && v !== '');
+      return new Response(JSON.stringify(hashes), { status: 200 });
+    }
+    const value = await this.state.storage.get<string | boolean>(appliedKey(generation, key));
+    if (value === undefined) return new Response('none', { status: 404 });
+    return new Response(typeof value === 'string' ? value : '', { status: 200 });
   }
 
   /**
@@ -253,7 +293,7 @@ export class ManifestCoordinator {
     const inflight = await this.state.storage.get<InflightAppend>(INFLIGHT_KEY);
     if (!inflight) return;
     if ((await manifestSize(this.env.ARCHIVE, path)) > inflight.baseSize) {
-      await this.state.storage.put(appliedKey(inflight.generation, inflight.key), true);
+      await this.state.storage.put(appliedKey(inflight.generation, inflight.key), inflight.hash);
     }
     await this.state.storage.delete(INFLIGHT_KEY);
   }

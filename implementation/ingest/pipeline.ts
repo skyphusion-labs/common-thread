@@ -273,14 +273,19 @@ export async function archiveTwitterIngest(
     }
   );
 
-  const manifestHashes = [
-    ...timelineArchive.manifestHashes,
-    ...profileArchive.manifestHashes,
-    ...imageCorpusArchive.manifestHashes,
-    ...exifCorpusArchive.manifestHashes,
-    ...colorPaletteArchive.manifestHashes,
-    ...networkArchive.manifestHashes,
-  ];
+  // A keyed step names the entries the log holds for it, across every attempt;
+  // an attempt that saw different network answers may have made fewer or other appends.
+  const applied = await manifest.appliedHashes();
+  const manifestHashes = applied
+    ? applied.filter((hash) => hash !== ctx.rawHash)
+    : [
+        ...timelineArchive.manifestHashes,
+        ...profileArchive.manifestHashes,
+        ...imageCorpusArchive.manifestHashes,
+        ...exifCorpusArchive.manifestHashes,
+        ...colorPaletteArchive.manifestHashes,
+        ...networkArchive.manifestHashes,
+      ];
   const artifactsCreated =
     timelineArchive.artifactsCreated +
     profileArchive.artifactsCreated +

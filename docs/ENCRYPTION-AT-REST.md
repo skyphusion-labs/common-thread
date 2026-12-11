@@ -205,11 +205,24 @@ for an encrypted investigation); each step reads it by the hash stored in
 
 Idempotency (a retried or replayed step writes nothing twice):
 
-- **Manifest:** every append carries a key `<job>:<step>:<n>`. The
-  `ManifestCoordinator` Durable Object applies a key once. The dedupe is on the
-  key, never on the line bytes, because every encrypted line has a fresh nonce.
-  An append that was in flight when it failed is settled by comparing the
-  manifest size with the size recorded before it. Keys are cleared on seal and
+- **Manifest:** every append carries a key `<job>:<step>:<SHA-256 of the entry
+  identity>`, where the identity is the tool, the source and the image type: the
+  key names the entry, not its position. A step may make a different list of
+  appends on a later attempt (an image fetch that failed once and then worked),
+  so a position would point at another entry. The `ManifestCoordinator` Durable
+  Object applies a key once and keeps the artifact hash with it. The dedupe is on
+  the key, never on the line bytes, because every encrypted line has a fresh
+  nonce. Before it puts an artifact, a replay asks the coordinator whether its
+  entry was applied, and if so reuses that artifact: no second object, and the
+  hash the job records (`ingest_jobs.manifest_hashes`) is read back from the
+  coordinator, so it names the lines the log holds. When two attempts see
+  different network answers the first line of an entry stays (its bytes may be
+  older than the retry's); an entry only a later attempt could build is added.
+  Equality with a clean run holds for the lines that exist, not for what a
+  better attempt would have fetched. An object that an attempt put and whose
+  append then failed stays in R2 unreferenced. An append that was in flight when
+  it failed is settled by comparing the manifest size with the size recorded
+  before it. Keys are cleared on seal and
   on purge, so a key is no licence after either, and a later use of the id
   starts clean. Without a coordinator binding the job refuses.
 - **MySQL:** seeds are keyed by identity. An extractor run is keyed by

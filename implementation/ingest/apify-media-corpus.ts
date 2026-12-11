@@ -7,6 +7,7 @@
  * are downloaded.
  */
 
+import { putOnce } from './put-once';
 import { mergeHistograms } from '../extractors/visual/color-palette';
 import { ingestArchiveStoreFor, manifestStoreFor, type ArchiveManifestBinding } from './manifest-env';
 import { fetchUrlImageFeatures } from '../collection/image-decode';
@@ -301,11 +302,6 @@ export async function archivePostedImageCorpora(
   for (const { account, hashes, imageType } of options.corpora) {
     const body = { hashes };
     const bytes = new TextEncoder().encode(JSON.stringify(body));
-    const { hash } = await archive.put(bytes, {
-      mimeType: POSTED_IMAGE_CORPUS_MIME,
-      extension: 'json',
-    });
-
     const resolvedType = imageType ?? 'posted';
     const tool =
       resolvedType === 'profile'
@@ -313,6 +309,14 @@ export async function archivePostedImageCorpora(
         : resolvedType === 'banner'
           ? APIFY_TWITTER_BANNER_IMAGE_CORPUS_TOOL
           : APIFY_TWITTER_POSTED_IMAGE_CORPUS_TOOL;
+    const entrySource = `https://x.com/${account}/${
+      resolvedType === 'profile' ? 'photo' : resolvedType === 'banner' ? 'header' : 'media'
+    }`;
+    const hash = await putOnce(
+      archive, manifest,
+      { tool, source: entrySource, imageType: resolvedType },
+      bytes, { mimeType: POSTED_IMAGE_CORPUS_MIME, extension: 'json' }
+    );
 
     await manifest.append({
       hash,

@@ -2,6 +2,7 @@
  * Color-palette corpus building for Apify Twitter ingest (§4.5.6).
  */
 
+import { putOnce } from './put-once';
 import { ingestArchiveStoreFor, manifestStoreFor, type ArchiveManifestBinding } from './manifest-env';
 
 export const APIFY_TWITTER_COLOR_PALETTE_CORPUS_TOOL = 'apify-twitter-color-palette-corpus';
@@ -46,10 +47,11 @@ export async function archiveColorPaletteCorpora(
       histogram: corpus.histogram,
     };
     const bytes = new TextEncoder().encode(JSON.stringify(body));
-    const { hash } = await archive.put(bytes, {
-      mimeType: COLOR_PALETTE_CORPUS_MIME,
-      extension: 'json',
-    });
+    const hash = await putOnce(
+      archive, manifest,
+      { tool: APIFY_TWITTER_COLOR_PALETTE_CORPUS_TOOL, source: `https://x.com/${corpus.account}/media`, imageType },
+      bytes, { mimeType: COLOR_PALETTE_CORPUS_MIME, extension: 'json' }
+    );
 
     await manifest.append({
       hash,

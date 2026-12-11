@@ -24,7 +24,7 @@
 
 import { sha256 } from './hash';
 import { investigationManifestPath } from './paths';
-import { callManifestCoordinator, LEGACY_GENERATION, MANIFEST_LOCK_BOUND_MS } from './manifest-coordinator-client';
+import { callManifestCoordinator, listManifestKeyHashes, lookupManifestKey, LEGACY_GENERATION, MANIFEST_LOCK_BOUND_MS } from './manifest-coordinator-client';
 import { manifestLineAad } from './encryption';
 import { encryptCell, decryptCell, isEncryptedCell } from '../crypto/investigation-key';
 import type { R2BucketLike } from './store';
@@ -74,7 +74,7 @@ export interface ManifestStoreOptions {
    * The guard passes the archive generation of the row it locked, and the
    * coordinator refuses an append from any other generation (§3.1.2).
    */
-  guardAppend?: (write: (generation: string) => Promise<void>) => Promise<void>;
+  guardAppend?: <T>(write: (generation: string) => Promise<T>) => Promise<T>;
 
   /** Longest time, in ms, that one coordinator call may take. Default 10000. */
   lockBoundMs?: number;
@@ -85,7 +85,9 @@ export interface ManifestStoreOptions {
    * inline read-modify-write cannot dedupe, so a store with a key source and no
    * coordinator refuses to append.
    */
-  appendKey?: () => string;
+  appendKey?: (identity: string) => string | Promise<string>;
+  /** The `<job>:<step>:` prefix of every key of this step. Needed by appliedHashes. */
+  appendKeyPrefix?: string;
 
   /**
    * When set, each new line is encrypted before it is stored. List decrypts
@@ -93,6 +95,15 @@ export interface ManifestStoreOptions {
    * manifestHash and the signature cover, are the ciphertext lines.
    */
   encKey?: CryptoKey | null;
+}
+
+/**
+ * What an append is ABOUT: the tool, the source and the image type, not the
+ * artifact bytes. Two attempts that collect the same thing from the network may
+ * see different bytes; they are still one entry (#379).
+ */
+export function manifestEntryIdentity(tool: string | undefined, source: string, imageType?: string): string {
+  return `${tool ?? ''}\n${source}\n${imageType ?? ''}`;
 }
 
 export class ManifestStore {
@@ -139,7 +150,46 @@ export class ManifestStore {
       line = cell + '\n';
     }
 
-    await this.writeLine(line, this.options.appendKey?.());
+    const key = this.options.appendKey
+      ? await this.options.appendKey(
+          manifestEntryIdentity(entry.collectionMethod?.tool, entry.source, entry.platformMetadata?.imageType as string | undefined)
+        )
+      : undefined;
+    await this.writeLine(line, key, entry.hash);
+  }
+
+  /**
+   * The artifact hash that an earlier attempt recorded for this entry identity
+   * in this job, or null (#379). A replay reuses it instead of putting a second
+   * object, so the log holds one line per entry and the job holds the hash of
+   * that line. Null without a key source or a coordinator: nothing can answer.
+   */
+  /**
+   * The hashes of every entry this step has put in the log, across all its
+   * attempts (#379). A job records these, not the entries one attempt made, so
+   * what the job names is what the log holds. Null when nothing is keyed.
+   */
+  async appliedHashes(): Promise<string[] | null> {
+    const { appendKeyPrefix, coordinator, guardAppend } = this.options;
+    if (appendKeyPrefix === undefined || !coordinator || !this.investigationId) return null;
+    const ask = (generation?: string) => listManifestKeyHashes(
+      coordinator,
+      { investigationId: this.investigationId as string, generation: generation ?? LEGACY_GENERATION, prefix: appendKeyPrefix },
+      this.options.lockBoundMs ?? MANIFEST_LOCK_BOUND_MS
+    );
+    return guardAppend ? guardAppend((generation) => ask(generation)) : ask();
+  }
+
+  async priorHash(identity: string): Promise<string | null> {
+    const { appendKey, coordinator, guardAppend } = this.options;
+    if (!appendKey || !coordinator || !this.investigationId) return null;
+    const key = await appendKey(identity);
+    const ask = (generation?: string) => lookupManifestKey(
+      coordinator,
+      { investigationId: this.investigationId as string, generation: generation ?? LEGACY_GENERATION, key },
+      this.options.lockBoundMs ?? MANIFEST_LOCK_BOUND_MS
+    );
+    return guardAppend ? guardAppend((generation) => ask(generation)) : ask();
   }
 
   /**
@@ -147,7 +197,7 @@ export class ManifestStore {
    * The line may be a plaintext entry or an enc:1: cell. This does not
    * encrypt again.
    */
-  async writeLine(line: string, key?: string): Promise<void> {
+  async writeLine(line: string, key?: string, hash?: string): Promise<void> {
     if (!line.endsWith('\n') || line.slice(0, -1).includes('\n')) {
       throw new InvalidManifestLineError();
     }
@@ -157,13 +207,13 @@ export class ManifestStore {
     }
 
     if (this.options.guardAppend) {
-      await this.options.guardAppend((generation) => this.persistLine(line, generation, key));
+      await this.options.guardAppend((generation) => this.persistLine(line, generation, key, hash));
       return;
     }
-    await this.persistLine(line, undefined, key);
+    await this.persistLine(line, undefined, key, hash);
   }
 
-  private async persistLine(line: string, generation?: string, key?: string): Promise<void> {
+  private async persistLine(line: string, generation?: string, key?: string, hash?: string): Promise<void> {
     // Serialized path (issue #70): route the append through the per-investigation
     // Durable Object so concurrent writers cannot lose each other entries. Only
     // available when scoped by investigationId (the DO is keyed by it).
@@ -175,7 +225,7 @@ export class ManifestStore {
           investigationId: this.investigationId,
           generation: generation ?? LEGACY_GENERATION,
           line,
-          ...(key === undefined ? {} : { key }),
+          ...(key === undefined ? {} : { key, ...(hash === undefined ? {} : { hash }) }),
         },
         this.options.lockBoundMs ?? MANIFEST_LOCK_BOUND_MS
       );

@@ -22,11 +22,12 @@ import {
   openWorkflowKeyHandoff,
   WorkflowHandoffInactiveError,
 } from '../../implementation/crypto/workflow-handoff';
-import { investigationManifestPath } from '../../implementation/archive/paths';
+import { encryptedArtifactPrefix, investigationManifestPath } from '../../implementation/archive/paths';
 import { hashAccessToken } from '../../implementation/investigations/access';
 import { sealInvestigation } from '../../implementation/investigations/seal';
 import { ingestApifyTwitter } from '../../implementation/ingest/apify-ingest';
 import { manifestStoreFor } from '../../implementation/ingest/manifest-env';
+import { openArchiveStore } from '../../implementation/archive/store';
 import { createIngestOps, type IngestOpsEnv } from '../../implementation/ingest/workflow-ops';
 import {
   GENERIC_INGEST_STEP_ERROR,
@@ -40,6 +41,10 @@ import type { StepConfigLike, WorkflowStepLike } from '../../implementation/attr
 import { createInvestigation } from '../helpers/db';
 import { fakeCoordinatorNamespace } from '../helpers/fake-coordinator';
 import { env, testDb } from '../helpers/test-env';
+
+// A job is many MySQL round trips per step, and the coverage job (istanbul) runs several times slower
+// than a plain run: the 5 s default timed out there (ernst F2, REVIEW-CT1211J-482).
+vi.setConfig({ testTimeout: 30_000 });
 
 const SECRET = 'workflow-handoff-secret-for-tests-0001';
 
@@ -105,7 +110,7 @@ interface Scenario {
 }
 
 /** Store the export and queue the job exactly as the handler does; capture the instance params. */
-async function scenario(opts: { encrypted?: boolean; sealedKey?: boolean; bucket?: R2Bucket; coordinator?: boolean } = {}): Promise<Scenario> {
+async function scenario(opts: { encrypted?: boolean; sealedKey?: boolean; bucket?: R2Bucket; coordinator?: boolean; tweets?: unknown[] } = {}): Promise<Scenario> {
   const investigationId = `wfi-${crypto.randomUUID()}`;
   const inv = await createInvestigation(testDb(), { id: investigationId, encrypted: opts.encrypted });
   const bucket = opts.bucket ?? env.ARCHIVE;
@@ -115,7 +120,7 @@ async function scenario(opts: { encrypted?: boolean; sealedKey?: boolean; bucket
     INGEST_WORKFLOW: { create: async (o: { id: string; params: IngestWorkflowParams }) => { created.push(o); } } as unknown as Workflow,
     WORKFLOW_HANDOFF_SECRET: SECRET,
   };
-  const result = await ingestApifyTwitter(startEnv, investigationId, TWEETS, {
+  const result = await ingestApifyTwitter(startEnv, investigationId, opts.tweets ?? TWEETS, {
     encKey: inv.encKey,
     accessToken: opts.encrypted ? inv.accessToken : undefined,
   });
@@ -298,26 +303,38 @@ describe('MUST 7: a replayed step writes nothing twice (SQL, manifest, R2)', () 
     },
   ];
 
-  it.each([false, true])('equals a clean run for every fault (encrypted=%s)', async (encrypted) => {
-    const clean = await cleanRun({ encrypted });
-    for (const fault of FAULTS) {
+  // One test per fault and mode, each with its own bound. The coverage job runs under istanbul
+  // (several times slower) and one test that ran a clean job plus five fault jobs hit the 5 s default
+  // (ernst F2, REVIEW-CT1211J-482). The clean baseline of a mode is computed once and shared.
+  const baselines = new Map<boolean, ReturnType<typeof cleanRun>>();
+  const baseline = (encrypted: boolean) => {
+    if (!baselines.has(encrypted)) baselines.set(encrypted, cleanRun({ encrypted }));
+    return baselines.get(encrypted)!;
+  };
+
+  it.each(FAULTS.flatMap((fault) => [false, true].map((encrypted) => ({ fault, encrypted }))))(
+    'equals a clean run: $fault.name (encrypted=$encrypted)',
+    async ({ fault, encrypted }) => {
+      const clean = await baseline(encrypted);
       const s = await scenario({ encrypted });
       const { ops, step } = await fault.wrap(s);
       await runIngestWorkflow(deps(ops), s.params, step);
-      expect(step.attempts.get(fault.retried), fault.name).toBeGreaterThan(1); // the fault fired and the step was retried
+      expect(step.attempts.get(fault.retried)).toBeGreaterThan(1); // the fault fired and the step was retried
       const snap = await snapshot(s);
-      expect(snap.manifest, fault.name).toEqual(clean.snap.manifest);
-      expect(snap.manifestLines, fault.name).toBe(clean.snap.manifestLines);
-      expect(snap.objects, fault.name).toBe(clean.snap.objects);
-      expect(snap.seeds, fault.name).toBe(clean.snap.seeds);
-      expect(snap.accountFeatures, fault.name).toBe(clean.snap.accountFeatures);
-      expect(snap.pairFeatures, fault.name).toBe(clean.snap.pairFeatures);
-      expect(snap.eventFeatures, fault.name).toBe(clean.snap.eventFeatures);
-      expect(snap.runs, fault.name).toBe(clean.snap.runs);
-      expect(snap.duplicateStepKeys, fault.name).toBe(0);
-      expect(await job(s), fault.name).toMatchObject({ status: 'completed' });
-    }
-  });
+      expect(snap.manifest).toEqual(clean.snap.manifest);
+      expect(snap.manifestLines).toBe(clean.snap.manifestLines);
+      expect(snap.objects).toBe(clean.snap.objects);
+      expect(snap.seeds).toBe(clean.snap.seeds);
+      expect(snap.accountFeatures).toBe(clean.snap.accountFeatures);
+      expect(snap.pairFeatures).toBe(clean.snap.pairFeatures);
+      expect(snap.eventFeatures).toBe(clean.snap.eventFeatures);
+      expect(snap.runs).toBe(clean.snap.runs);
+      expect(snap.duplicateStepKeys).toBe(0);
+      expect(await job(s)).toMatchObject({ status: 'completed' });
+    },
+    // 30 s: a job is about 10 round trips of MySQL per step, ~0.3 s here, several times that under istanbul.
+    30_000
+  );
 
   it('a plaintext manifest has the same entry hashes as a clean run after a lost manifest answer', async () => {
     const clean = await cleanRun();
@@ -484,5 +501,174 @@ describe('MUST 1, 2, 11: params, step output, errors and logs hold no payload an
     expect(j).toMatchObject({ status: 'failed' });
     expect(j?.error_message ?? '').not.toContain('secret-feature-value');
     expect(await saltRows(s)).toBe(0);
+  });
+});
+
+/** Two accounts post an image each; the third posts none. The fetches are best-effort (ernst F1). */
+const MEDIA_TWEETS = TWEETS.map((t, i) => (i < 2
+  ? { ...t, media: [{ media_url_https: `https://pbs.twimg.com/media/${t.author.userName}.png` }] }
+  : t));
+
+type FetchAnswer = 'ok' | '503';
+
+/**
+ * Stub the image host. `plan(attempt, account)` says what each attempt of the
+ * archive step sees, so one attempt can lose an image that the next one gets.
+ */
+function stubImages(plan: (attempt: number, account: string) => FetchAnswer) {
+  const state = { attempt: 0 };
+  vi.stubGlobal('fetch', async (input: unknown) => {
+    const account = String(input).match(/media\/([a-z]+_synth)\.png/)?.[1] ?? 'unknown';
+    if (plan(state.attempt, account) === '503') return new Response('unavailable', { status: 503 });
+    return new Response(Uint8Array.of(137, 80, 78, 71, ...Array.from(account, (c) => c.charCodeAt(0))));
+  });
+  return state;
+}
+
+/** An ops whose archive attempt counter moves the image plan on. */
+function countingOps(real: IngestOps, state: { attempt: number }): IngestOps {
+  return { ...real, archive: async (...a) => { state.attempt++; return real.archive(...a); } };
+}
+
+async function custody(s: Scenario) {
+  const entries = await manifestStoreFor({ ARCHIVE: env.ARCHIVE }, s.investigationId, s.encKey).list();
+  const identities = entries.map((e) => `${e.collectionMethod.tool}|${e.source}|${(e as { platformMetadata?: { imageType?: string } }).platformMetadata?.imageType ?? ''}`);
+  const row = await testDb().prepare('SELECT manifest_hashes, raw_file_hashes FROM ingest_jobs WHERE job_id = ?').bind(s.jobId)
+    .first<{ manifest_hashes: string | null; raw_file_hashes: string | null }>();
+  // The job names the raw export in raw_file_hashes and every other entry in manifest_hashes.
+  const recorded = [
+    ...(JSON.parse(row?.manifest_hashes ?? '[]') as string[]),
+    ...(JSON.parse(row?.raw_file_hashes ?? '[]') as string[]),
+  ];
+  const store = openArchiveStore(env.ARCHIVE, s.investigationId, s.encKey);
+  const missingObjects: string[] = [];
+  for (const e of entries) if (!(await store.get(e.hash, 'json'))) missingObjects.push(e.hash);
+  return { entries, identities, recorded, missingObjects };
+}
+
+describe('F1: a replay whose image fetches answer differently still equals one line per entry', () => {
+  const FAULTS: Array<{ name: string; make: (real: IngestOps, s: Scenario) => { ops: IngestOps; opsEnv?: IngestOpsEnv } }> = [
+    {
+      name: 'fault at the end of the step (recording the job hashes)',
+      make: (_real, s) => ({ ops: createIngestOps(crashOnce(testDb(), /UPDATE ingest_jobs SET manifest_hashes/), s.opsEnv) }),
+    },
+    {
+      name: 'fault in the middle of the append list',
+      make: (_real, s) => {
+        const bucket = flakyManifestBucket(8, 'before');
+        const opsEnv = { ...s.opsEnv, ARCHIVE: bucket, MANIFEST_COORDINATOR: fakeCoordinatorNamespace(bucket) };
+        return { ops: createIngestOps(testDb(), opsEnv), opsEnv };
+      },
+    },
+  ];
+  const PLANS: Array<{ name: string; plan: (attempt: number, account: string) => FetchAnswer; exifAccounts: string[] }> = [
+    { name: 'fail then good', plan: (n, a) => (n === 1 && a === 'alpha_synth' ? '503' : 'ok'), exifAccounts: ['alpha_synth', 'bravo_synth'] },
+    { name: 'good then fail', plan: (n, a) => (n >= 2 && a === 'alpha_synth' ? '503' : 'ok'), exifAccounts: ['alpha_synth', 'bravo_synth'] },
+  ];
+
+  it.each(PLANS.flatMap((p) => FAULTS.flatMap((f) => [false, true].map((encrypted) => ({ p, f, encrypted })))))(
+    '$p.name, $f.name (encrypted=$encrypted)',
+    async ({ p, f, encrypted }) => {
+      const s = await scenario({ encrypted, tweets: MEDIA_TWEETS });
+      const state = stubImages(p.plan);
+      try {
+        const { ops } = f.make(createIngestOps(testDb(), s.opsEnv), s);
+        const step = new ReplayStep();
+        await runIngestWorkflow(deps(countingOps(ops, state)), s.params, step);
+        expect(step.attempts.get('archive 0:twitter')).toBeGreaterThan(1);
+        const c = await custody(s);
+        // one line per entry
+        expect(new Set(c.identities).size).toBe(c.identities.length);
+        // the job names exactly the artifacts the log names, and each has its object
+        expect([...c.recorded].sort()).toEqual(c.entries.map((e) => e.hash).sort());
+        expect(c.missingObjects).toEqual([]);
+        // No second object for an entry: the replay reused the first attempt's artifact. An encrypted
+        // investigation keeps its artifacts under its own prefix, so they can be counted (plaintext artifacts
+        // share one content-addressed namespace). A fault in the middle can strand the one object that its
+        // attempt put before the append, so only the end fault is exact.
+        if (encrypted && f.name.startsWith('fault at the end')) {
+          const stored = (await env.ARCHIVE.list({ prefix: encryptedArtifactPrefix(s.investigationId) })).objects.length;
+          expect(stored).toBe(c.entries.length);
+        }
+        // Every account that got an image in an attempt that reached the EXIF block has its line.
+        // A fault in the middle stops attempt 1 before that block, so then only the last attempt counts.
+        const exifAccounts = f.name.includes('middle') && p.name === 'good then fail' ? ['bravo_synth'] : p.exifAccounts;
+        for (const account of exifAccounts) {
+          expect(c.identities.filter((i) => i.startsWith('apify-twitter-exif-corpus|') && i.includes(`/${account}/`))).toHaveLength(1);
+        }
+        expect(await job(s)).toMatchObject({ status: 'completed' });
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    },
+    60_000
+  );
+
+  it('with every fetch good and a fault, the log equals a clean run (control)', async () => {
+    const clean = await scenario({ tweets: MEDIA_TWEETS });
+    stubImages(() => 'ok');
+    try {
+      await runIngestWorkflow(deps(createIngestOps(testDb(), clean.opsEnv)), clean.params, new ReplayStep());
+      const a = await custody(clean);
+      const s = await scenario({ tweets: MEDIA_TWEETS });
+      const ops = createIngestOps(crashOnce(testDb(), /UPDATE ingest_jobs SET manifest_hashes/), s.opsEnv);
+      await runIngestWorkflow(deps(ops), s.params, new ReplayStep());
+      const b = await custody(s);
+      expect(b.identities.sort()).toEqual(a.identities.sort());
+      expect(b.entries.map((e) => e.hash).sort()).toEqual(a.entries.map((e) => e.hash).sort());
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  }, 60_000);
+});
+
+describe('F3: the ingest step guards each have a test that goes red without them', () => {
+  it('params that mix two investigations are refused: the job of A under the id of B', async () => {
+    const a = await scenario();
+    const b = await scenario();
+    const ops = createIngestOps(testDb(), a.opsEnv);
+    await ops.claim(a.params);
+    const before = await job(a);
+    const mixed = { jobId: a.params.jobId, investigationId: b.investigationId };
+    await expect(ops.plan(mixed)).rejects.toMatchObject({ code: 'job_not_running' });
+    await expect(ops.archive(mixed, { startedAt: new Date().toISOString() }, { index: 0, platform: 'twitter', stepName: 'archive 0:twitter' }))
+      .rejects.toMatchObject({ code: 'job_not_running' });
+    expect((await snapshot(b)).manifestLines).toBe(0);
+    expect(await job(a)).toEqual(before); // not even a heartbeat from the foreign id
+  });
+
+  it('finish refuses a job that stopped running after the check and before it completed the job', async () => {
+    const s = await scenario();
+    const real = testDb();
+    let armed = false;
+    const db: DatabaseClient = {
+      prepare: (sql) => real.prepare(sql),
+      withTransaction: async (run) => {
+        const out = await real.withTransaction(run);
+        if (armed) {
+          armed = false; // the sweep fails the job right after finish checked it
+          await real.prepare("UPDATE ingest_jobs SET status = 'failed' WHERE job_id = ?").bind(s.jobId).run();
+        }
+        return out;
+      },
+    };
+    const ops = createIngestOps(db, s.opsEnv);
+    await ops.claim(s.params);
+    armed = true;
+    await expect(ops.finish(s.params, 1)).rejects.toMatchObject({ code: 'job_not_running' });
+    expect(await job(s)).toMatchObject({ status: 'failed' }); // never flipped to completed
+  });
+
+  it('a seal after the last extract step: finish is refused once, and the job does not complete', async () => {
+    const s = await scenario();
+    const step = new ReplayStep(async (name) => {
+      if (name === 'extract 0:twitter') {
+        await sealInvestigation(testDb(), s.investigationId, await hashAccessToken(s.accessToken), new Date().toISOString());
+      }
+    });
+    await expect(runIngestWorkflow(deps(createIngestOps(testDb(), s.opsEnv)), s.params, step))
+      .rejects.toThrow('Investigation is read-only. Ingest stopped.');
+    expect(step.attempts.get('finish')).toBe(1);
+    expect(await job(s)).toMatchObject({ status: 'failed' });
   });
 });

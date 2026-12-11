@@ -2,6 +2,7 @@
  * EXIF corpus building and archiving for Apify Twitter ingest (§4.7.1).
  */
 
+import { putOnce } from './put-once';
 import { ingestArchiveStoreFor, manifestStoreFor, type ArchiveManifestBinding } from './manifest-env';
 import type { ParsedExif } from '../extractors/visual/exif-parser';
 
@@ -47,10 +48,11 @@ export async function archiveExifCorpora(
 
     const body = { images };
     const bytes = new TextEncoder().encode(JSON.stringify(body));
-    const { hash } = await archive.put(bytes, {
-      mimeType: EXIF_CORPUS_MIME,
-      extension: 'json',
-    });
+    const hash = await putOnce(
+      archive, manifest,
+      { tool: APIFY_TWITTER_EXIF_CORPUS_TOOL, source: `https://x.com/${account}/media` },
+      bytes, { mimeType: EXIF_CORPUS_MIME, extension: 'json' }
+    );
 
     await manifest.append({
       hash,

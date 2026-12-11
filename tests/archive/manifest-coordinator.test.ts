@@ -498,4 +498,34 @@ describe("ManifestCoordinator idempotency keys (#379)", () => {
     await call(c, { op: "purge", investigationId: id, generation: "g2" });
     expect(keys()).toEqual([]);
   });
+
+  it("answers which hash a key was applied with, lists a prefix, and settles a put whose answer was lost", async () => {
+    const id = "key-lookup";
+    const bucket = new SizedBucket();
+    const realPut = bucket.put.bind(bucket);
+    let failOnce = false;
+    bucket.put = async (k: string, v: Uint8Array | ArrayBuffer | string) => {
+      await realPut(k, v);
+      if (failOnce) { failOnce = false; throw new Error("answer lost"); }
+      return {};
+    };
+    const c = coordinatorFor(bucket);
+    const ask = async (body: Record<string, unknown>) =>
+      call(c, { op: "applied", investigationId: id, generation: "g1", ...body });
+    expect((await ask({ key: "j:s:a" })).status).toBe(404); // nothing yet, and no record
+    await call(c, { op: "append", investigationId: id, generation: "g1", line: line(id, 1), key: "j:s:a", hash: "h1" });
+    const hit = await ask({ key: "j:s:a" });
+    expect([hit.status, await hit.text()]).toEqual([200, "h1"]);
+    expect((await ask({ key: "j:s:other" })).status).toBe(404);
+    failOnce = true;
+    expect((await call(c, { op: "append", investigationId: id, generation: "g1", line: line(id, 2), key: "j:s:b", hash: "h2" })).status).toBe(500);
+    const settled = await ask({ key: "j:s:b" }); // the bytes landed: the lookup settles the in-flight record
+    expect([settled.status, await settled.text()]).toEqual([200, "h2"]);
+    await call(c, { op: "append", investigationId: id, generation: "g1", line: line(id, 3), key: "j:other:c", hash: "h3" });
+    const listed = await ask({ prefix: "j:s:" });
+    expect((JSON.parse(await listed.text()) as string[]).sort()).toEqual(["h1", "h2"]);
+    expect((await ask({ generation: "g9", key: "j:s:a" })).status).toBe(404); // another generation sees nothing
+    await call(c, { op: "seal", investigationId: id, generation: "g1" });
+    expect((await ask({ key: "j:s:a" })).status).toBe(404); // closed: the caller writes and the append refuses it
+  });
 });
