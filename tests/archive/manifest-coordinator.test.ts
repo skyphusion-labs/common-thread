@@ -312,6 +312,27 @@ describe("ManifestCoordinator seal, purge and generations (#376)", () => {
     expect(bucket.data.has(investigationManifestPath(id))).toBe(false);
   });
 
+  it("purge from a retired or foreign generation is refused and changes nothing (B1)", async () => {
+    const id = "purge-late";
+    const bucket = new DelayBucket();
+    const coordinator = coordinatorFor(bucket);
+    await call(coordinator, { op: "append", investigationId: id, generation: "g1", line: line(id, 1) });
+    await call(coordinator, { op: "purge", investigationId: id, generation: "g1" });
+    await call(coordinator, { op: "append", investigationId: id, generation: "g2", line: line(id, 10) });
+
+    // g1 is retired: a late purge must not delete the new use or close it.
+    const late = await call(coordinator, { op: "purge", investigationId: id, generation: "g1" });
+    expect(late.status).toBe(409);
+    expect(bucket.countLines(id)).toBe(1);
+    expect((await call(coordinator, { op: "append", investigationId: id, generation: "g2", line: line(id, 11) })).status).toBe(204);
+    expect(bucket.countLines(id)).toBe(2);
+
+    // A generation the coordinator never saw, against an open record: mismatch.
+    const foreign = await call(coordinator, { op: "purge", investigationId: id, generation: "g9" });
+    expect(foreign.status).toBe(409);
+    expect(bucket.countLines(id)).toBe(2);
+  });
+
   it("a late append from an earlier use leaves a new use with zero lines", async () => {
     const id = "reused-id-empty";
     const bucket = new DelayBucket();

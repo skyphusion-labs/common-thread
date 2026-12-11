@@ -488,3 +488,108 @@ describe('MUST 9: writes that had no seal check now refuse a sealed investigatio
     expect(Number(rows?.c)).toBe(0);
   });
 });
+
+describe('B1: a DELETE that was overtaken cannot touch a later use of the id (#376)', () => {
+  /** Hold the caller after its first transaction, like a request that stalled between steps. */
+  function parkedAfterFirstTransaction(real: DatabaseClient): { client: DatabaseClient; parked: Promise<void>; resume: () => void } {
+    let calls = 0;
+    let resume!: () => void;
+    let parkedResolve!: () => void;
+    const gate = new Promise<void>((r) => { resume = r; });
+    const parked = new Promise<void>((r) => { parkedResolve = r; });
+    const client: DatabaseClient = {
+      prepare: (sql) => real.prepare(sql),
+      withTransaction: async (run) => {
+        calls += 1;
+        const out = await real.withTransaction(run);
+        if (calls === 1) {
+          parkedResolve();
+          await gate;
+        }
+        return out;
+      },
+    };
+    return { client, parked, resume };
+  }
+
+  it('B parked after step 1, A completes, the id is created again: the new use keeps its row, manifest and artifact', async () => {
+    const h = await harness('b1-race');
+    const oldHash = await hashAccessToken(h.token);
+    expect(await h.appendInline(lineFor(h.id, 1))).toBe('ok');
+    const oldArtifact = `${encryptedArtifactPrefix(h.id)}old`;
+    await env.ARCHIVE.put(oldArtifact, new TextEncoder().encode('synthetic old'));
+
+    const park = parkedAfterFirstTransaction(resolveDatabase(env.DB));
+    const deletesByB: string[] = [];
+    const bucketB = new Proxy(env.ARCHIVE, {
+      get(target, prop) {
+        const value = Reflect.get(target, prop);
+        if (prop === 'delete') {
+          return async (key: string) => { deletesByB.push(key); return (value as (k: string) => Promise<void>).call(target, key); };
+        }
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    }) as R2Bucket;
+
+    const b = purgeInvestigation(park.client, bucketB, h.id, oldHash, { coordinator: h.namespace, lockBoundMs: BOUND_MS })
+      .then(() => 'done', (err: { code?: string }) => err.code ?? 'error');
+    await park.parked;
+    expect((await rowOf(h.id))!.status).toBe('purging');
+
+    // A runs to the end. The row is gone.
+    await purgeInvestigation(env.DB, env.ARCHIVE, h.id, oldHash, { coordinator: h.namespace, lockBoundMs: BOUND_MS });
+    expect(await rowOf(h.id)).toBeNull();
+
+    // The id is created again and writes through the same coordinator.
+    const fresh = await createInvestigation(testDb(), { id: h.id });
+    const freshGeneration = (await rowOf(h.id))!.archive_generation;
+    expect(freshGeneration).not.toBe(h.generation);
+    await callManifestCoordinator(
+      h.namespace,
+      { op: 'append', investigationId: h.id, generation: freshGeneration, line: lineFor(h.id, 2) },
+      BOUND_MS
+    );
+    const newArtifact = `${encryptedArtifactPrefix(h.id)}new`;
+    await env.ARCHIVE.put(newArtifact, new TextEncoder().encode('synthetic new'));
+
+    // B resumes with the old token and the old generation.
+    park.resume();
+    expect(await b).toBe('invalid_token');
+    expect(deletesByB).toEqual([]);
+
+    // The new use is intact and keeps working.
+    expect((await rowOf(h.id))!.status).toBe('active');
+    expect(await manifestText(h.id)).toBe(lineFor(h.id, 2));
+    expect(await env.ARCHIVE.head(newArtifact)).not.toBeNull();
+    await callManifestCoordinator(
+      h.namespace,
+      { op: 'append', investigationId: h.id, generation: freshGeneration, line: lineFor(h.id, 3) },
+      BOUND_MS
+    );
+    expect(await manifestText(h.id)).toBe(lineFor(h.id, 2) + lineFor(h.id, 3));
+    const sealed = await sealInvestigation(env.DB, h.id, await hashAccessToken(fresh.accessToken), new Date().toISOString(), { coordinator: h.namespace, lockBoundMs: BOUND_MS });
+    expect(sealed.sealed).toBe(true);
+  });
+});
+
+describe('seal re-checks the token under the row lock, like purge (#376)', () => {
+  it('a seal authorized for an earlier use of the id is refused and the new row stays active', async () => {
+    const h = await harness('seal-token');
+    const oldHash = await hashAccessToken(h.token);
+    await purgeInvestigation(env.DB, env.ARCHIVE, h.id, oldHash, { coordinator: h.namespace, lockBoundMs: BOUND_MS });
+    const fresh = await createInvestigation(testDb(), { id: h.id });
+
+    await expect(sealInvestigation(env.DB, h.id, oldHash, new Date().toISOString(), { coordinator: h.namespace, lockBoundMs: BOUND_MS }))
+      .rejects.toMatchObject({ code: 'invalid_token' });
+    expect((await rowOf(h.id))!.status).toBe('active');
+    // The new use's manifest was not closed either.
+    const generation = (await rowOf(h.id))!.archive_generation;
+    await callManifestCoordinator(
+      h.namespace,
+      { op: 'append', investigationId: h.id, generation, line: lineFor(h.id, 1) },
+      BOUND_MS
+    );
+    const ok = await sealInvestigation(env.DB, h.id, await hashAccessToken(fresh.accessToken), new Date().toISOString(), { coordinator: h.namespace, lockBoundMs: BOUND_MS });
+    expect(ok.sealed).toBe(true);
+  });
+});

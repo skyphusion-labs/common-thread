@@ -56,7 +56,7 @@ describe('DELETE /investigations/:id', () => {
     expect(await env.ARCHIVE.head(investigationManifestPath(id))).toBeNull();
   });
 
-  it('refuses a seal while archive cleanup runs, without holding the row lock (#376)', async () => {
+  it('refuses a seal while archive cleanup runs, without waiting for it (#376)', async () => {
     const id = uid('del-seal-race');
     const { accessToken } = await createInvestigation(testDb(), { id });
     const manifestKey = investigationManifestPath(id);
@@ -84,9 +84,11 @@ describe('DELETE /investigations/:id', () => {
     );
     await Promise.race([archiveStarted.promise, purge]);
 
+    let blindSeal: Promise<boolean> = Promise.resolve(true);
     try {
-      // The purge marked the row `purging` and released the lock. A seal answers
-      // at once and is refused; it does not wait for R2 and does not win.
+      // The purge marked the row `purging`. A seal answers at once and is
+      // refused; it does not wait for R2 and does not win. A blind status
+      // write waits for the purge lock, then finds no row to change.
       const seal = await Promise.race([
         sealInvestigation(env.DB, id, await hashAccessToken(accessToken), new Date().toISOString()).then(
           () => 'sealed',
@@ -95,11 +97,12 @@ describe('DELETE /investigations/:id', () => {
         new Promise<string>((resolve) => setTimeout(() => resolve('blocked'), 1000)),
       ]);
       expect(seal).toBe('read_only');
-      expect(await sealInvestigationIfActive(env.DB, id, new Date().toISOString())).toBe(false);
+      blindSeal = sealInvestigationIfActive(env.DB, id, new Date().toISOString());
     } finally {
       resumeArchive.resolve();
       await Promise.allSettled([purge]);
     }
+    expect(await blindSeal).toBe(false);
 
     expect((await purge).status).toBe(200);
     expect(await env.ARCHIVE.head(manifestKey)).toBeNull();
