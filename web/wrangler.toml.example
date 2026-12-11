@@ -64,6 +64,8 @@ name = "common-thread-web-prod"
 workers_dev = false
 
 [env.production.vars]
+# In production the Worker fails closed: only HOSTED_MAINTENANCE = "0" opens Create (#398).
+ENVIRONMENT = "production"
 PUBLIC_URL = "https://common-thread.skyphusion.org"
 # PUBLIC_BYOK_ONLY gates attribution to bring-your-own-key on the PUBLIC instance:
 # the UI disables Run attribution and shows a clear error until the visitor sets
@@ -72,7 +74,7 @@ PUBLIC_URL = "https://common-thread.skyphusion.org"
 # backend may supply AI_GATEWAY_URL + CF_AIG_TOKEN/ANTHROPIC_API_KEY as secrets.
 PUBLIC_BYOK_ONLY = "1"   # "1" or "true"; same truthiness as backend (#201)
 # Pause the public Create control until the hosted launch is approved.
-# Match the production backend flag. Leave unset for self-host and operator.
+# Match the production backend flag. Leave unset for self-host.
 HOSTED_MAINTENANCE = "1"
 # DEFAULT_BACKEND_URL only if BACKEND service binding is unavailable
 
@@ -99,6 +101,9 @@ service = "common-thread-prod"
 name = "common-thread-ops-web"
 
 [env.operator.vars]
+ENVIRONMENT = "production"
+# Production fails closed (#398): the operator instance must open Create explicitly.
+HOSTED_MAINTENANCE = "0"
 PUBLIC_URL = "https://common-thread-ops.skyphusion.org"
 # PUBLIC_BYOK_ONLY intentionally UNSET (BYOK gate dormant; keyless server path).
 

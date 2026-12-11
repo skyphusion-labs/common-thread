@@ -41,6 +41,50 @@ describe('worker error hygiene (#67)', () => {
     expect(await res.json()).toMatchObject({ code: 'hosted_maintenance' });
   });
 
+  it.each([undefined, '', 'off', '2', 'false', 'no'])(
+    'fails closed in production when HOSTED_MAINTENANCE is %j (#398)',
+    async (flag) => {
+      const res = await worker.fetch(
+        new Request('http://localhost/investigations', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id: 'closed-check', name: 'Synthetic check' }),
+        }),
+        baseEnv({ ENVIRONMENT: 'production', HOSTED_MAINTENANCE: flag })
+      );
+      expect(res.status).toBe(503);
+      expect(await res.json()).toMatchObject({ code: 'hosted_maintenance' });
+    }
+  );
+
+  it('opens creation in production only on an explicit 0 (#398)', async () => {
+    // No id: a request that passes the gate stops at validation (400), before any DB use.
+    const res = await worker.fetch(
+      new Request('http://localhost/investigations', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: 'no id' }),
+      }),
+      baseEnv({ ENVIRONMENT: 'production', HOSTED_MAINTENANCE: '0' })
+    );
+    expect(res.status).toBe(400);
+  });
+
+  it.each([undefined, '', '0', 'off'])(
+    'leaves self-host creation open outside production when HOSTED_MAINTENANCE is %j (#398)',
+    async (flag) => {
+      const res = await worker.fetch(
+        new Request('http://localhost/investigations', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name: 'no id' }),
+        }),
+        baseEnv({ ENVIRONMENT: 'development', HOSTED_MAINTENANCE: flag })
+      );
+      expect(res.status).toBe(400);
+    }
+  );
+
   it('rejects an oversized declared JSON body before reading it', async () => {
     const request = new Request('http://localhost/investigations', {
       method: 'POST',

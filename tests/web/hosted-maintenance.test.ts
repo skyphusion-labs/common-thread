@@ -113,6 +113,28 @@ describe('hosted maintenance', () => {
     expect(js).toContain('var PUBLIC_BYOK_ONLY = true');
   });
 
+  it.each([undefined, '', 'off', '2', 'false'])(
+    'closes Create in production when the flag is %j (#398)',
+    async (flag) => {
+      const env = { ENVIRONMENT: 'production', HOSTED_MAINTENANCE: flag };
+      const html = await readAsset('/', env);
+      const js = await readAsset('/app.js', env);
+      expect(html).toContain('data-action="createInvestigation" disabled class=');
+      expect(js).toContain('var HOSTED_MAINTENANCE = true');
+    }
+  );
+
+  it('opens Create in production only on an explicit 0 (#398)', async () => {
+    const env = { ENVIRONMENT: 'production', HOSTED_MAINTENANCE: '0' };
+    expect(await readAsset('/', env)).toContain('data-action="createInvestigation"  class=');
+    expect(await readAsset('/app.js', env)).toContain('var HOSTED_MAINTENANCE = false');
+  });
+
+  it('keeps self-host Create open outside production (#398)', async () => {
+    const env = { ENVIRONMENT: 'development', HOSTED_MAINTENANCE: 'off' };
+    expect(await readAsset('/app.js', env)).toContain('var HOSTED_MAINTENANCE = false');
+  });
+
   it('does not call the API for health or create while suspended', async () => {
     const app = runApp(await readAsset('/app.js', { HOSTED_MAINTENANCE: 'true' }));
     await app.checkHealth();
