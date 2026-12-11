@@ -497,6 +497,13 @@ the top level reports `No bindings found`, so the production Worker would run
 with the flag UNSET. A flag set under `[env.staging.vars]`,
 `[env.operator.vars]` or top-level `[vars]` therefore FAILS the gate.
 
+The gate also fails closed on two TOML shapes it does not model. Any triple
+quote (`\"\"\"` or `'''`) anywhere in the file refuses the whole file, because a
+multi-line string body can hide a fake header or key line from the line reader
+while wrangler leaves the var unbound. An array-of-tables header
+`[[env.production.vars]]` never counts as the target, because wrangler binds it
+as an array entry, not as the vars table.
+
 The script never prints the resolved value. These TOML files come from Actions
 secrets and this repo is public, so only the verdict reaches the log.
 

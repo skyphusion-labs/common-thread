@@ -305,3 +305,57 @@ describe('require-wrangler-flag.sh exact mode (ENVIRONMENT guard, #475)', () => 
     expect(runGate(path)).toBe(PASS);
   });
 });
+
+/** Raw-file runner for shapes the scope builder cannot express (#475 review). */
+function writeRaw(name: string, body: string): string {
+  const path = join(work, `${name}.toml`);
+  writeFileSync(path, body);
+  return path;
+}
+
+const ML_SHAPES: Array<[string, string]> = [
+  [
+    'a double-quoted multi-line string carrying a fake key line',
+    '[env.production.vars]\nNOTE = """\nKEY = "VAL"\n"""\n',
+  ],
+  [
+    'a single-quoted multi-line string carrying a fake key line',
+    "[env.production.vars]\nNOTE = '''\nKEY = \"VAL\"\n'''\n",
+  ],
+  [
+    'a multi-line string under top-level vars carrying a fake header',
+    '[vars]\nNOTE = """\n[env.production.vars]\nKEY = "VAL"\n"""\n',
+  ],
+];
+
+describe('multi-line strings and array-of-tables fail closed in BOTH modes (#475 review)', () => {
+  it.each(ML_SHAPES)('exact mode fails with %s', (_l, tmpl) => {
+    const body = tmpl.replace(/KEY/g, 'ENVIRONMENT').replace(/VAL/g, 'production');
+    expect(runExact(writeRaw(`ml-exact-${_l.replace(/\W+/g, '-')}`, body)).status).not.toBe(PASS);
+  });
+
+  it.each(ML_SHAPES)('truthy mode fails with %s', (_l, tmpl) => {
+    const body = tmpl.replace(/KEY/g, 'HOSTED_MAINTENANCE').replace(/VAL/g, '1');
+    expect(runGate(writeRaw(`ml-truthy-${_l.replace(/\W+/g, '-')}`, body))).not.toBe(PASS);
+  });
+
+  it('refuses a file with a triple quote even when the real key is also set correctly', () => {
+    const body = '[env.production.vars]\nENVIRONMENT = "production"\nNOTE = """\nx\n"""\n';
+    expect(runExact(writeRaw('ml-with-good-key', body)).status).not.toBe(PASS);
+  });
+
+  it('exact mode fails on an array-of-tables header', () => {
+    const body = '[[env.production.vars]]\nENVIRONMENT = "production"\n';
+    expect(runExact(writeRaw('aot-exact', body)).status).not.toBe(PASS);
+  });
+
+  it('truthy mode fails on an array-of-tables header', () => {
+    const body = '[[env.production.vars]]\nHOSTED_MAINTENANCE = "1"\n';
+    expect(runGate(writeRaw('aot-truthy', body))).not.toBe(PASS);
+  });
+
+  it('a [[env.production.routes]] array header elsewhere still passes', () => {
+    // writeConfig already appends one; the good config must stay green.
+    expect(runExact(writeConfig('aot-routes-ok', { production: 'ENVIRONMENT = "production"' })).status).toBe(PASS);
+  });
+});

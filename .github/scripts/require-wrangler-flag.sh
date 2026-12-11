@@ -57,7 +57,11 @@
 # the value does not.
 #
 # Unsupported on purpose, and every one of them fails CLOSED: the inline-table
-# form (vars = { KEY = "1" }), and an escaped quote inside the value.
+# form (vars = { KEY = "1" }), an escaped quote inside the value, ANY multi-line
+# string (a triple quote anywhere in the file refuses the whole file, because
+# the string body could hide a fake header or KEY line from this reader), and an
+# array-of-tables header [[env.<env>.vars]] (wrangler binds that as an array
+# entry, never as the vars table, so it can never be the target).
 
 set -euo pipefail
 
@@ -124,10 +128,17 @@ verdict=$(awk -v target="$scope" -v want="$key" -v mode="$mode" '
     line = trim(strip_comment($0))
     if (line == "") next
 
+    # A multi-line string can hide a fake header or a fake KEY line from this
+    # line-by-line reader while wrangler (a real TOML parser) leaves the var
+    # unbound. Refuse the whole file rather than model TOML string state.
+    if (index(line, dq3) > 0 || index(line, sq3) > 0) unsupported = 1
+
     # Table header: [name] or [[name]]. Tracks scope for the lines that follow.
     if (substr(line, 1, 1) == "[") {
+      # An array-of-tables header is NEVER the target: wrangler binds
+      # [[env.production.vars]] as an array entry (env.0), not as the vars table.
       if (substr(line, 1, 2) == "[[" && substr(line, length(line) - 1) == "]]")
-        table = trim(substr(line, 3, length(line) - 4))
+        table = "[[array-of-tables]]"
       else if (substr(line, length(line)) == "]")
         table = trim(substr(line, 2, length(line) - 2))
       next
@@ -147,7 +158,10 @@ verdict=$(awk -v target="$scope" -v want="$key" -v mode="$mode" '
     exactval = unquote(rawval)
   }
 
+  BEGIN { dq3 = sprintf("%c%c%c", 34, 34, 34); sq3 = sprintf("%c%c%c", 39, 39, 39) }
+
   END {
+    if (unsupported) { print "UNSUPPORTED"; exit }
     if (seen > 1) { print "DUPLICATE"; exit }
     if (seen == 0) { print "MISSING"; exit }
     if (mode == "exact") {
@@ -177,6 +191,10 @@ if [ "$mode" = exact ]; then
       echo "::error::${secret_name} sets ${key} more than once under [${scope}]. Remove the stale line; the gate will not guess which one wins."
       exit 1
       ;;
+    UNSUPPORTED)
+      echo "::error::${secret_name} contains a multi-line string (triple quote); the gate refuses the whole file. Rewrite it with single-line strings."
+      exit 1
+      ;;
     *)
       echo "::error::${key} check could not resolve a verdict for [${scope}] in ${toml_path}"
       exit 1
@@ -199,6 +217,10 @@ case "$verdict" in
     ;;
   DUPLICATE)
     echo "::error::${secret_name} sets ${key} more than once under [${scope}]. Remove the stale line; the gate will not guess which one wins."
+    exit 1
+    ;;
+  UNSUPPORTED)
+    echo "::error::${secret_name} contains a multi-line string (triple quote); the gate refuses the whole file. Rewrite it with single-line strings."
     exit 1
     ;;
   *)
