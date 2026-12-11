@@ -32,7 +32,7 @@ CREATE TABLE investigations (
   archive_generation  CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NULL,
   UNIQUE KEY uniq_investigation_archive_generation (archive_generation),
   CONSTRAINT chk_investigations_status
-    CHECK (status IN ('active', 'archived', 'sealed'))
+    CHECK (status IN ('active', 'archived', 'sealed', 'purging'))
 ) ENGINE=InnoDB;
 
 -- ---------------------------------------------------------------------------
@@ -361,5 +361,5 @@ CREATE TABLE schema_metadata (
 ) ENGINE=InnoDB;
 
 INSERT INTO schema_metadata (`key`, value, updated_at) VALUES
-  ('schema_version', '0020', '1970-01-01T00:00:00.000Z'),
+  ('schema_version', '0021', '1970-01-01T00:00:00.000Z'),
   ('schema_initialized_at', '1970-01-01T00:00:00.000Z', '1970-01-01T00:00:00.000Z');

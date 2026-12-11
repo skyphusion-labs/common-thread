@@ -25,6 +25,7 @@
 import { sha256 } from './hash';
 import { appendManifestPreparedLine } from './manifest-remote';
 import { investigationManifestPath } from './paths';
+import { callManifestCoordinator, LEGACY_GENERATION, MANIFEST_LOCK_BOUND_MS } from './manifest-coordinator-client';
 import { manifestLineAad } from './encryption';
 import { encryptCell, decryptCell, isEncryptedCell } from '../crypto/investigation-key';
 import type { R2BucketLike } from './store';
@@ -69,8 +70,15 @@ export interface ManifestStoreOptions {
    */
   coordinator?: DurableObjectNamespace;
 
-  /** Hold the investigation write lock until a local append finishes (§3.1.1). */
-  guardAppend?: (write: () => Promise<void>) => Promise<void>;
+  /**
+   * Hold the investigation write lock until a local append finishes (§3.1.1).
+   * The guard passes the archive generation of the row it locked, and the
+   * coordinator refuses an append from any other generation (§3.1.2).
+   */
+  guardAppend?: (write: (generation: string) => Promise<void>) => Promise<void>;
+
+  /** Longest time, in ms, that one coordinator call may take. Default 10000. */
+  lockBoundMs?: number;
 
   /**
    * Remote append endpoint for out-of-Worker writers (VPC ingest container,
@@ -158,29 +166,27 @@ export class ManifestStore {
     }
 
     if (this.options.guardAppend) {
-      await this.options.guardAppend(() => this.persistLine(line));
+      await this.options.guardAppend((generation) => this.persistLine(line, generation));
       return;
     }
     await this.persistLine(line);
   }
 
-  private async persistLine(line: string): Promise<void> {
+  private async persistLine(line: string, generation?: string): Promise<void> {
     // Serialized path (issue #70): route the append through the per-investigation
     // Durable Object so concurrent writers cannot lose each other entries. Only
     // available when scoped by investigationId (the DO is keyed by it).
     if (this.options.coordinator && this.investigationId) {
-      const id = this.options.coordinator.idFromName(this.investigationId);
-      const stub = this.options.coordinator.get(id);
-      const response = await stub.fetch('https://manifest-coordinator/append', {
-        method: 'POST',
-        body: JSON.stringify({ investigationId: this.investigationId, line }),
-      });
-      if (!response.ok) {
-        const detail = await response.text().catch(() => '');
-        throw new Error(
-          `Manifest append via coordinator failed: ${response.status} ${detail}`.trim()
-        );
-      }
+      await callManifestCoordinator(
+        this.options.coordinator,
+        {
+          op: 'append',
+          investigationId: this.investigationId,
+          generation: generation ?? LEGACY_GENERATION,
+          line,
+        },
+        this.options.lockBoundMs ?? MANIFEST_LOCK_BOUND_MS
+      );
       return;
     }
 

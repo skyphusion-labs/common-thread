@@ -52,7 +52,7 @@ import {
   TWITTER_EVENT_EXTRACTORS,
   TWITTER_ENGAGEMENT_PAIR_EXTRACTORS,
 } from './twitter-extractors';
-import { completeIngestJob } from './jobs';
+import { completeIngestJob, recordIngestManifestHashes } from './jobs';
 import { readTextCell } from '../crypto/feature-cells';
 
 export interface IngestPipelineEnv {
@@ -242,10 +242,7 @@ export async function runTwitterIngestPipeline(
     runningIngestJobId: archiveEnv.runningIngestJobId,
   });
 
-  await env.db
-    .prepare(`UPDATE ingest_jobs SET manifest_hashes = ? WHERE job_id = ?`)
-    .bind(JSON.stringify(manifestHashes), ctx.jobId)
-    .run();
+  await recordIngestManifestHashes(env.db, ctx.jobId, ctx.investigationId, manifestHashes);
 
   const accountExtractors = hasNetworkData(ctx.payload)
     ? TWITTER_ACCOUNT_EXTRACTORS

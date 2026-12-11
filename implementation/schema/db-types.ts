@@ -13,7 +13,7 @@ export interface InvestigationRow {
   id: string;
   name: string;
   description: string | null;
-  status: 'active' | 'archived' | 'sealed';
+  status: 'active' | 'archived' | 'sealed' | 'purging';
   created_at: string;
   updated_at: string;
   metadata_json: string | null;
@@ -202,7 +202,7 @@ export interface NewInvestigation {
   id: string;
   name: string;
   description?: string;
-  status?: 'active' | 'archived' | 'sealed';
+  status?: 'active' | 'archived' | 'sealed' | 'purging';
   metadata?: Record<string, unknown>;
 }
 

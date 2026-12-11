@@ -209,6 +209,27 @@ older containers before switching the Worker.
 
 See `containers/ingest-worker/README.md` and `containers/pdf-worker/README.md`.
 
+### Manifest order for seal and purge
+
+Apply migration 0021 before you deploy the Worker. Purge sets the new
+`purging` status. Without the migration, the database refuses that status and
+purge fails.
+
+A purge holds the investigation row lock from the `purging` mark until it ends,
+across the R2 deletes. Seal refuses a `purging` row at once and does not wait.
+A request that needs the row lock waits for the purge, then finds no row (or a
+later use of the id with another token) and is refused. A second DELETE waits
+the same way and then touches neither R2 nor the coordinator. The wait is as
+long as the purge, so a very large archive holds the row longer.
+
+Bind `MANIFEST_COORDINATOR` on the Worker. It orders manifest appends against
+seal and purge. Without it, only the database row lock does, and a write that
+loses its transaction can land after a seal or a purge.
+
+`MANIFEST_LOCK_BOUND_MS` (default 10000) is the longest time a write holds the
+investigation lock. It is also the longest time seal and purge wait for the
+coordinator. Past it, seal and purge answer `503` `busy_retry`.
+
 ### Stalled job recovery
 
 Apply migration 0017 and update the Worker and optional job executors. Then

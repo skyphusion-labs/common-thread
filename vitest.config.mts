@@ -95,6 +95,8 @@ const nodeSuites = [
   // Seal enforced at write time against a stale-active cache read (§3.1).
   'tests/investigation/seal-enforcement.test.ts',
   'tests/investigation/delete-investigation.test.ts',
+  // Order of manifest append, seal and purge across MySQL, R2 and the coordinator (#376).
+  'tests/investigation/manifest-ordering.test.ts',
   'tests/reasoner/ai-gateway.test.ts',
   'tests/reasoner/reasoner.test.ts',
   'tests/reasoner/runner.test.ts',

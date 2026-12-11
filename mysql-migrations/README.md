@@ -3,7 +3,7 @@
 Migrations **0001 through 0006** are folded into the base schema at
 [`mysql-schema.sql`](../mysql-schema.sql). Fresh installs via
 `npm run db:migrate` or the docker-entrypoint init hook already include
-everything through schema version **0020**.
+everything through schema version **0021**.
 
 `npm run db:migrate` applies the squashed schema, then runs any pending
 incremental scripts (same pattern as vivijure's `wrangler d1 migrations apply`:
@@ -28,6 +28,7 @@ databases that were created before those columns landed:
 | `0018_extractor_run_ingest_jobs.sql` | Link extractor runs to ingest jobs (§3.4) |
 | `0019_investigation_archive_generation.sql` | Store the archive generation for each new investigation (§3.1.1, §3.1.2) |
 | `0020_retired_archive_generations.sql` | Keep retired archive generations available for cleanup (§3.1) |
+| `0021_investigation_purging_status.sql` | Add the `purging` status so an interrupted purge cannot be sealed or written (§3.1) |
 
 Pause seed writes before applying migration 0015 so new duplicate rows
 cannot arrive between cleanup and index creation. Apply it before deploying

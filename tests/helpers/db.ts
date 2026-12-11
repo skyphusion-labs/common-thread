@@ -25,7 +25,7 @@ export interface CreateInvestigationOpts {
   id: string;
   name?: string;
   description?: string;
-  status?: 'active' | 'archived' | 'sealed';
+  status?: 'active' | 'archived' | 'sealed' | 'purging';
   metadata?: Record<string, unknown>;
   /** Plaintext capability token; generated when omitted. */
   accessToken?: string;
@@ -35,6 +35,8 @@ export interface CreateInvestigationOpts {
    * derived key. Default false = legacy plaintext investigation.
    */
   encrypted?: boolean;
+  /** Archive generation (migration 0019); a random one is stamped when omitted. */
+  archiveGeneration?: string;
 }
 
 export interface CreateInvestigationResult {
@@ -65,8 +67,8 @@ export async function createInvestigation(
     .prepare(
       `INSERT INTO investigations (
          id, name, description, status, created_at, updated_at, metadata_json,
-         access_token_hash, crypto_version, key_check
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+         access_token_hash, crypto_version, key_check, archive_generation
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     )
     .bind(
       opts.id,
@@ -78,7 +80,8 @@ export async function createInvestigation(
       opts.metadata ? JSON.stringify(opts.metadata) : null,
       accessTokenHash,
       cryptoVersion,
-      keyCheck
+      keyCheck,
+      opts.archiveGeneration ?? crypto.randomUUID()
     )
     .run();
   return { id: opts.id, accessToken, encKey };

@@ -6,6 +6,7 @@ import { purgeInvestigation } from '../../implementation/investigations/purge';
 import { createInvestigation, addSeedAccount } from '../helpers/db';
 import { env, testDb } from '../helpers/test-env';
 import { sealInvestigationIfActive } from '../../implementation/investigations/write-guard';
+import { sealInvestigation } from '../../implementation/investigations/seal';
 
 function uid(prefix: string): string {
   return `${prefix}-${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
@@ -55,7 +56,7 @@ describe('DELETE /investigations/:id', () => {
     expect(await env.ARCHIVE.head(investigationManifestPath(id))).toBeNull();
   });
 
-  it('blocks a concurrent seal until archive cleanup and purge commit', async () => {
+  it('refuses a seal while archive cleanup runs, without waiting for it (#376)', async () => {
     const id = uid('del-seal-race');
     const { accessToken } = await createInvestigation(testDb(), { id });
     const manifestKey = investigationManifestPath(id);
@@ -82,25 +83,32 @@ describe('DELETE /investigations/:id', () => {
       { ...env, ARCHIVE: archive }
     );
     await Promise.race([archiveStarted.promise, purge]);
-    const seal = sealInvestigationIfActive(env.DB, id, new Date().toISOString());
 
+    let blindSeal: Promise<boolean> = Promise.resolve(true);
     try {
-      const settled = await Promise.race([
-        seal.then(() => true),
-        new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 100)),
+      // The purge marked the row `purging`. A seal answers at once and is
+      // refused; it does not wait for R2 and does not win. A blind status
+      // write waits for the purge lock, then finds no row to change.
+      const seal = await Promise.race([
+        sealInvestigation(env.DB, id, await hashAccessToken(accessToken), new Date().toISOString()).then(
+          () => 'sealed',
+          (err: { code?: string }) => err.code ?? 'error'
+        ),
+        new Promise<string>((resolve) => setTimeout(() => resolve('blocked'), 1000)),
       ]);
-      expect(settled).toBe(false);
+      expect(seal).toBe('read_only');
+      blindSeal = sealInvestigationIfActive(env.DB, id, new Date().toISOString());
     } finally {
       resumeArchive.resolve();
-      await Promise.allSettled([purge, seal]);
+      await Promise.allSettled([purge]);
     }
+    expect(await blindSeal).toBe(false);
 
     expect((await purge).status).toBe(200);
-    expect(await seal).toBe(false);
     expect(await env.ARCHIVE.head(manifestKey)).toBeNull();
   });
 
-  it('keeps the MySQL graph available for retry when archive cleanup fails', async () => {
+  it('keeps the MySQL graph, frozen as purging, for a retry when archive cleanup fails', async () => {
     const id = uid('del-archive-error');
     const db = testDb();
     const { accessToken } = await createInvestigation(db, { id });
@@ -130,6 +138,8 @@ describe('DELETE /investigations/:id', () => {
       .bind(id)
       .first();
     expect(seed).not.toBeNull();
+    expect(await db.prepare('SELECT status FROM investigations WHERE id = ?').bind(id).first<string>('status'))
+      .toBe('purging');
     expect(await readRetiredGeneration()).toBeNull();
     expect(await env.ARCHIVE.head(manifestKey)).not.toBeNull();
 

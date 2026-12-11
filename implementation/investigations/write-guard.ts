@@ -28,6 +28,7 @@
 
 import { execute, readCommittedRow, resolveDatabase, type DatabaseClient, type DbResult } from '../db';
 import { InvestigationAccessError } from './access';
+import { LEGACY_GENERATION } from '../archive/manifest-coordinator-client';
 
 /**
  * Throw InvestigationAccessError unless the investigation is committed-active.
@@ -45,28 +46,58 @@ export async function assertInvestigationActiveForWrite(
   requireActiveInvestigation(row, investigationId);
 }
 
+/** Archive generation of a locked investigation row (§3.1.1, §3.1.2). */
+export interface LockedInvestigation {
+  /** The row generation, or LEGACY_GENERATION for a row created before migration 0019. */
+  generation: string;
+}
+
 /** Check and lock the investigation on the caller's write transaction (§3.1). */
 export async function lockActiveInvestigation(
   transaction: Pick<DatabaseClient, 'prepare'>,
   investigationId: string,
   expectedAccessTokenHash?: string
-): Promise<void> {
+): Promise<LockedInvestigation> {
+  return lockInvestigationRow(transaction, investigationId, expectedAccessTokenHash, ['active']);
+}
+
+/**
+ * Lock an investigation that purge may act on: active, or `purging` after an
+ * earlier purge stopped part way (#376). Every other write path uses
+ * lockActiveInvestigation, so a `purging` row refuses it.
+ */
+export async function lockPurgeableInvestigation(
+  transaction: Pick<DatabaseClient, 'prepare'>,
+  investigationId: string,
+  expectedAccessTokenHash?: string
+): Promise<LockedInvestigation> {
+  return lockInvestigationRow(transaction, investigationId, expectedAccessTokenHash, ['active', 'purging']);
+}
+
+async function lockInvestigationRow(
+  transaction: Pick<DatabaseClient, 'prepare'>,
+  investigationId: string,
+  expectedAccessTokenHash: string | undefined,
+  allowed: readonly string[]
+): Promise<LockedInvestigation> {
   const statement = expectedAccessTokenHash === undefined
-    ? transaction.prepare('SELECT status FROM investigations WHERE id = ? FOR UPDATE')
+    ? transaction.prepare('SELECT status, archive_generation FROM investigations WHERE id = ? FOR UPDATE')
       .bind(investigationId)
     : transaction.prepare(
-      'SELECT status FROM investigations WHERE id = ? AND CAST(access_token_hash AS BINARY) = ? FOR UPDATE'
+      'SELECT status, archive_generation FROM investigations WHERE id = ? AND CAST(access_token_hash AS BINARY) = ? FOR UPDATE'
     ).bind(investigationId, expectedAccessTokenHash);
-  const row = await statement.first<{ status: string }>();
+  const row = await statement.first<{ status: string; archive_generation: string | null }>();
   if (!row && expectedAccessTokenHash !== undefined) {
     throw new InvestigationAccessError('invalid_token', 'Invalid investigation access token.');
   }
-  requireActiveInvestigation(row, investigationId);
+  requireInvestigationStatus(row, investigationId, allowed);
+  return { generation: row?.archive_generation || LEGACY_GENERATION };
 }
 
-function requireActiveInvestigation(
+function requireInvestigationStatus(
   row: { status: string } | null,
-  investigationId: string
+  investigationId: string,
+  allowed: readonly string[]
 ): void {
   if (!row) {
     throw new InvestigationAccessError(
@@ -74,12 +105,19 @@ function requireActiveInvestigation(
       `Investigation not found: ${investigationId}`
     );
   }
-  if (row.status !== 'active') {
+  if (!allowed.includes(row.status)) {
     throw new InvestigationAccessError(
       'read_only',
       `Investigation is ${row.status} and cannot be modified. Unseal is not supported; create a new investigation to continue work.`
     );
   }
+}
+
+function requireActiveInvestigation(
+  row: { status: string } | null,
+  investigationId: string
+): void {
+  requireInvestigationStatus(row, investigationId, ['active']);
 }
 
 /**

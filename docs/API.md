@@ -243,11 +243,24 @@ Mark an investigation read-only. Requires capability token. Idempotent when
 already sealed.
 
 If the investigation is sealed while attribution is running, the run
-stops at its next write. Pairs already saved remain readable. A manifest append
-that holds the investigation write lock finishes before the seal commits.
-The guard requires the database transaction to stay open through the archive
-write. If the transaction ends early, the archive write can finish after the
-seal commits.
+stops at its next write. Pairs already saved remain readable.
+
+Order (paper §3.1, §3.1.1). Seal runs in one database transaction that holds the
+investigation row lock. It closes the manifest first, then sets the status.
+When the `MANIFEST_COORDINATOR` binding is present, the coordinator waits for a
+manifest append that is already in flight. It then refuses every later append
+for this archive generation. No manifest write lands after seal answers `200`.
+If the status write fails after the manifest closed, the investigation stays
+`active` and its manifest stays closed. Call seal again to finish. A repeat
+call on a `sealed` row also closes the manifest again, so it is safe to retry.
+
+Limit: without the `MANIFEST_COORDINATOR` binding, only the row lock orders a
+seal against a manifest append. A writer that loses its database transaction
+can then finish its archive write after the seal.
+
+**Response `503`** `busy_retry`: another write holds the investigation lock,
+or an append is still in flight, for longer than `MANIFEST_LOCK_BOUND_MS`
+(default 10000 ms). Nothing changed. Retry after the `Retry-After` interval.
 
 **Response `200`**
 
@@ -269,14 +282,25 @@ Refused when `status` is `sealed` or `archived` (immutable evidence records).
 
 **Policy:**
 
-- Removes all MySQL rows for the investigation in one transaction. The
-  transaction blocks sealing and manifest appends while the archive is being
-  deleted.
-- If a manifest append loses its database transaction while the archive write
-  is in progress, that write can finish after the purge.
-- If archive cleanup fails, the database deletion rolls back. Some archive
-  objects may already be gone. Retry DELETE with the same token to finish
-  the purge.
+- Purge runs in three steps (paper §3.1). First, one short transaction sets the
+  status to `purging`. Second, the manifest, the manifest signature and the
+  encrypted artifacts are deleted from R2. Third, one short transaction deletes
+  the MySQL rows and the investigation. The row lock is not held while R2
+  runs.
+- A `purging` investigation refuses seal, ingest, attribution and every other
+  write. Reads still work.
+- If a step fails, the investigation stays `purging`. Some archive objects may
+  already be gone. Repeat DELETE with the same token. The steps are
+  idempotent and finish the purge. The failed call answers `500`
+  `purge_incomplete`.
+- With the `MANIFEST_COORDINATOR` binding, the manifest is deleted through the
+  coordinator. After that, an append that was already in flight cannot create
+  the manifest again, and an append from an earlier use of the same id cannot
+  write to a later use (paper §3.1.1, §3.1.2).
+- Without the binding, a manifest append that loses its database transaction
+  can finish after the purge. The row lock is the only order.
+- An encrypted artifact write that loses its database transaction can also
+  finish after the purge. It leaves one unreferenced encrypted object.
 - Deletes per-investigation R2 manifest and signature sidecars under
   `investigations/{id}/`.
 - **Deletes** encrypted artifacts under `investigations/{id}/artifacts/`.
@@ -296,7 +320,9 @@ Refused when `status` is `sealed` or `archived` (immutable evidence records).
 ```
 
 **Response `403`**: investigation not active.  
-**Response `404`**: investigation not found after purge attempt.
+**Response `404`**: investigation not found after purge attempt.  
+**Response `500`** `purge_incomplete`: repeat DELETE.  
+**Response `503`** `busy_retry`: see seal.
 
 ### `GET /investigations/:id/summary`
 

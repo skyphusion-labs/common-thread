@@ -1,5 +1,21 @@
 # Archive recovery after an interrupted write
 
+## Status
+
+The manifest part of this proposal is implemented in a narrower form (#376).
+The `MANIFEST_COORDINATOR` Durable Object owns every manifest append, seal and
+purge for one investigation. It keeps one small record per public id: the
+archive generation (migration 0019), a status (`open`, `sealed`, `purged`) and
+the last 32 purged generations. The record holds no investigation data. The
+coordinator refuses an append after a seal, after a purge, and from any
+generation other than the current one. Seal closes the manifest before it sets
+the SQL status, and purge sets a SQL `purging` status (migration 0021) before it
+deletes R2 objects. Both are repeatable after a partial failure.
+
+This status does not implement the staged candidate and published pointer
+design below. It does not cover artifact objects or a deployment with no
+coordinator binding. Those parts stay proposals.
+
 This proposal addresses the remaining work in #376. Manifest appends and new
 encrypted artifact writes take the investigation row lock before writing to
 R2. Seal and purge take the same lock. R2 and MySQL still commit independently.

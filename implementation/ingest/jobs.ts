@@ -1,6 +1,6 @@
 import type { DatabaseClient } from '../db';
 import { InvestigationAccessError } from '../investigations/access';
-import { lockActiveInvestigation } from '../investigations/write-guard';
+import { lockActiveInvestigation, type LockedInvestigation } from '../investigations/write-guard';
 import { sanitizeJobErrorMessage } from '../workers/job-error';
 import { JOB_UTC_TIMESTAMP_SQL } from '../workers/job-recovery';
 
@@ -10,11 +10,12 @@ export async function lockIngestWrite(
   investigationId: string,
   expectedAccessTokenHash?: string,
   runningIngestJobId?: string
-): Promise<void> {
-  await lockActiveInvestigation(tx, investigationId, expectedAccessTokenHash);
+): Promise<LockedInvestigation> {
+  const locked = await lockActiveInvestigation(tx, investigationId, expectedAccessTokenHash);
   if (runningIngestJobId !== undefined) {
     await lockRunningIngestJob(tx, investigationId, runningIngestJobId);
   }
+  return locked;
 }
 
 /** Check the original job under the investigation lock (paper §3.1). */
@@ -27,6 +28,30 @@ async function lockRunningIngestJob(
     "SELECT job_id FROM ingest_jobs WHERE job_id = ? AND investigation_id = ? AND status = 'running' FOR UPDATE"
   ).bind(jobId, investigationId).first();
   if (!job) throw new InvestigationAccessError('not_found', 'Running ingest job not found.');
+}
+
+/**
+ * Record the manifest hashes of an ingest job. The statement gates on the origin
+ * status of the investigation (§3.1), so a seal that committed during ingest
+ * cannot be followed by a change to the job row (#376).
+ */
+export async function recordIngestManifestHashes(
+  db: DatabaseClient,
+  jobId: string,
+  investigationId: string,
+  manifestHashes: string[]
+): Promise<void> {
+  const result = await db
+    .prepare(
+      `UPDATE ingest_jobs SET manifest_hashes = ?
+       WHERE job_id = ? AND investigation_id = ?
+         AND EXISTS (SELECT 1 FROM investigations WHERE id = ? AND status = 'active')`
+    )
+    .bind(JSON.stringify(manifestHashes), jobId, investigationId, investigationId)
+    .run();
+  if (result.meta.changes !== 1) {
+    throw new InvestigationAccessError('read_only', 'Investigation is not active or the ingest job is gone.');
+  }
 }
 
 export async function claimIngestJob(
