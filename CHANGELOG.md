@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v0.8.0
+
 - Run ingest as a Cloudflare Workflow (`IngestWorkflow`) instead of the ingest
   container (#379, part 2 of 2). Add an idempotency key to manifest appends, so a
   retried step cannot write a duplicate manifest line; key extractor runs by
@@ -10,13 +12,63 @@
   `INGEST_SECRET`, `INGEST_WORKER_URL`, `PUBLIC_API_BASE_URL` and the ingest image
   workflow. Apply migration 0024 before deploying the Worker, and bind
   `INGEST_WORKFLOW` with `MANIFEST_COORDINATOR`.
-
 - Run server-key attribution as a Cloudflare Workflow (`AttributionWorkflow`)
   instead of the attribution container (#379, part 1 of 2). BYOK stays inline.
   Remove the attribution container, its VPC dispatch and `ATTRIBUTION_SECRET`.
   Add a unique key on (job, pair, manifest hash) so a replayed pair writes
   nothing (migration 0023). The recovery Cron Trigger is now required with the
   Workflow binding. Apply migrations 0022 and 0023 before deploying the Worker.
+- Seal running Workflow jobs with a sealed key handoff. The handoff stays in
+  Workflow instance state for the job's lifetime and is dead after the job ends,
+  at seal and at purge (#379 key handoff, #478, migration 0022). Set
+  `WORKFLOW_HANDOFF_SECRET` (32 or more characters) before any encrypted job
+  runs.
+- Order manifest append, seal and purge across MySQL, R2 and the manifest
+  coordinator. Add a `purging` investigation status so purge is no longer
+  check-then-act, and make running jobs re-check the seal (#376, #474, migration
+  0021).
+- Batch feature and provenance writes and use one MySQL connection per
+  extractor call, not one per statement (#378, #477).
+- Select the bounded zune image decoder for Workers and Node and record the
+  decision (#440, #472).
+- Recover stale ingest and attribution jobs with heartbeats, and reconcile
+  extractor runs after an ingest failure (#431, #436, migrations 0017 and
+  0018).
+- Assign an archive generation to each new investigation, and keep retired
+  generations when an investigation is purged (#445, #449, migrations 0019 and
+  0020).
+- Bind job and investigation writes to the authorization that started them.
+  Check the running ingest job before writing artifacts, seeds and features,
+  guard encrypted artifact writes, and recheck the capability under the purge
+  lock (#437, #453, #454, #456, #459, #461, #463).
+- Bound image dimensions before decoding, and apply the timeout to the full
+  image download (#435, #452).
+- Inspect completed Apify runs (#434). Typecheck the container entry points in
+  CI (#433).
+- Make the hosted runtime fail closed when `HOSTED_MAINTENANCE` is unset or
+  unknown in production. Test that Cloudflare secrets stay in deploy step env.
+  Record the production token scope and the `production-maintenance` reviewer
+  gate (#398, #471, #476).
+
+Apply migrations 0017 to 0024 to existing MySQL databases before you deploy
+the Worker. Set `MYSQL_URL` and run `node scripts/apply-mysql-migrations.mjs`.
+The previous Worker ignores the new tables and columns.
+
+Deploy order for the Workflow jobs:
+
+1. Apply migrations 0017 to 0024.
+2. Set `WORKFLOW_HANDOFF_SECRET` (32 or more characters) before any encrypted
+   job runs.
+3. Deploy the Worker with `INGEST_WORKFLOW`, `ATTRIBUTION_WORKFLOW` and
+   `MANIFEST_COORDINATOR` bound. Keep the recovery Cron Trigger. Workflow jobs
+   need it.
+4. Then remove `VPC_INGEST`, `VPC_ATTRIBUTION`, `INGEST_WORKER_URL`,
+   `ATTRIBUTION_WORKER_URL` and `PUBLIC_API_BASE_URL` from the configuration,
+   and `INGEST_SECRET` and `ATTRIBUTION_SECRET` from `wrangler secret`.
+   `VPC_PDF` stays.
+
+The ingest and attribution containers are gone. This release publishes no
+ingest or attribution image. See `docs/DEPLOYMENT.md`.
 
 ## v0.7.0
 
