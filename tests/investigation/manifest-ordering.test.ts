@@ -398,7 +398,7 @@ describe('MUST 7: seal is re-drivable (#376)', () => {
           : tx.prepare(sql),
       })),
     };
-    await expect(sealInvestigation(failing, h.id, new Date().toISOString(), { coordinator: h.namespace }))
+    await expect(sealInvestigation(failing, h.id, await hashAccessToken(h.token), new Date().toISOString(), { coordinator: h.namespace }))
       .rejects.toThrow('status write failed');
     // Manifest closed, row still active.
     expect((await rowOf(h.id))!.status).toBe('active');

@@ -19,9 +19,15 @@ export interface ArchivePurgeResult {
   deletedKeys: string[];
 }
 
+export interface ArchivePurgeOptions {
+  /** The manifest coordinator deletes the manifest and signatures; leave them. */
+  skipManifest?: boolean;
+}
+
 export async function purgeInvestigationArchive(
   bucket: R2BucketLike,
-  investigationId: string
+  investigationId: string,
+  options: ArchivePurgeOptions = {}
 ): Promise<ArchivePurgeResult> {
   if (!bucket.delete) {
     throw new Error('purgeInvestigationArchive: bucket has no delete');
@@ -40,10 +46,9 @@ export async function purgeInvestigationArchive(
       cursor = page.truncated ? page.cursor : undefined;
     } while (cursor);
   }
-  const keys = [
-    investigationManifestPath(investigationId),
-    investigationSignaturesPath(investigationId),
-  ];
+  const keys = options.skipManifest
+    ? []
+    : [investigationManifestPath(investigationId), investigationSignaturesPath(investigationId)];
   for (const key of keys) {
     await remove(key);
     deletedKeys.push(key);

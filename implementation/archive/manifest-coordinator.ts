@@ -214,6 +214,12 @@ export class ManifestCoordinator {
   /** Close the manifest for good, then delete its objects. Repeating it is safe. */
   private async purge(investigationId: string, generation: string): Promise<Response> {
     const record = await this.load();
+    // Same rule as append: a generation that was retired, or that is not the one
+    // this coordinator holds, belongs to another use of the id. Touch nothing.
+    if (record?.retired.includes(generation)) return refusal('manifest_purged');
+    if (record && record.generation !== generation && record.status !== 'purged') {
+      return refusal('manifest_generation_mismatch');
+    }
     const next = !record
       ? { generation, status: 'purged' as const, retired: [] }
       : record.generation === generation

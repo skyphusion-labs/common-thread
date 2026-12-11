@@ -88,7 +88,7 @@ describe('DELETE /investigations/:id', () => {
       // The purge marked the row `purging` and released the lock. A seal answers
       // at once and is refused; it does not wait for R2 and does not win.
       const seal = await Promise.race([
-        sealInvestigation(env.DB, id, new Date().toISOString()).then(
+        sealInvestigation(env.DB, id, await hashAccessToken(accessToken), new Date().toISOString()).then(
           () => 'sealed',
           (err: { code?: string }) => err.code ?? 'error'
         ),

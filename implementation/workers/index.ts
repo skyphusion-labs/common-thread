@@ -823,7 +823,7 @@ async function handleSeal(ctx: RouteContext): Promise<Response> {
   // that stopped after the manifest closed (#376; §3.1 chain of custody; §3.1.1).
   let outcome;
   try {
-    outcome = await sealInvestigation(env.DB, investigationId, now, {
+    outcome = await sealInvestigation(env.DB, investigationId, auth.access_token_hash, now, {
       coordinator: env.MANIFEST_COORDINATOR,
       lockBoundMs: lockBoundMs(env),
     });

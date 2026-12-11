@@ -3,7 +3,9 @@
  *
  * Order, inside one SQL transaction that holds the investigation row lock:
  *
- *   1. Lock the row and read its status and archive generation.
+ *   1. Lock the row with the access token the request was authorized with, and
+ *      read its status and archive generation. A request that was authorized
+ *      for an earlier use of the id finds no row and is refused (like purge).
  *   2. Ask the manifest coordinator to seal. It waits for an append that is
  *      already in flight, then refuses every later append for this generation.
  *   3. Set `status = 'sealed'` and commit.
@@ -39,16 +41,28 @@ export interface SealOutcome {
 export async function sealInvestigation(
   db: Hyperdrive | DatabaseClient,
   investigationId: string,
+  expectedAccessTokenHash: string,
   now: string,
   options: SealOptions = {}
 ): Promise<SealOutcome> {
   const client = 'prepare' in db ? db : resolveDatabase(db);
   return client.withTransaction(async (transaction) => {
+    // A purge holds the row lock until it ends. Read the status without a lock
+    // first, so a seal on a `purging` row is refused at once and does not wait.
+    const peek = await transaction.prepare('SELECT status FROM investigations WHERE id = ?')
+      .bind(investigationId).first<{ status: string }>();
+    if (peek?.status === 'purging') {
+      throw new InvestigationAccessError(
+        'read_only',
+        'Investigation is purging and cannot be sealed. Call DELETE again to finish the purge.'
+      );
+    }
     const row = await transaction.prepare(
-      'SELECT status, updated_at, archive_generation FROM investigations WHERE id = ? FOR UPDATE'
-    ).bind(investigationId).first<{ status: string; updated_at: string; archive_generation: string | null }>();
+      'SELECT status, updated_at, archive_generation FROM investigations WHERE id = ? AND CAST(access_token_hash AS BINARY) = ? FOR UPDATE'
+    ).bind(investigationId, expectedAccessTokenHash)
+      .first<{ status: string; updated_at: string; archive_generation: string | null }>();
     if (!row) {
-      throw new InvestigationAccessError('not_found', `Investigation not found: ${investigationId}`);
+      throw new InvestigationAccessError('invalid_token', 'Invalid investigation access token.');
     }
     if (row.status === 'purging') {
       throw new InvestigationAccessError(

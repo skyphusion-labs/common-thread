@@ -6,21 +6,28 @@
  * storage. Archive cleanup removes per-investigation objects.
  *
  * Order (#376). R2 deletes are not transactional, so purge cannot roll them
- * back with SQL. It uses three steps and a durable marker between them:
+ * back with SQL. It uses two transactions and a durable marker between them:
  *
  *   1. Short SQL transaction: lock the row, check the capability, set status
  *      `purging`, commit. From here seal, ingest and every other write refuse
- *      the row (they require `active`). The lock is not held across R2.
- *   2. Close and delete the manifest through the coordinator (when bound), then
- *      delete the archive objects. A late append cannot recreate the manifest
- *      (§3.1.1).
- *   3. Short SQL transaction: delete the MySQL graph, retire the archive
- *      generation, delete the row, commit.
+ *      the row (they require `active`).
+ *   2. One SQL transaction that holds the row lock until it ends: lock the row
+ *      again with the same token and the generation step 1 marked, then close
+ *      and delete the manifest through the coordinator (when bound), delete the
+ *      archive objects, delete the MySQL graph, retire the archive generation
+ *      and delete the row.
  *
- * If step 2 or 3 fails, the row stays `purging`. Nothing can seal or write to
- * it. The owner calls DELETE again with the same token; steps 2 and 3 are
- * idempotent and finish the purge. A failed COMMIT in step 3 has the same
- * result.
+ * Step 2 holds the lock across R2, but only on a `purging` row. Seal refuses a
+ * `purging` row with a plain read and does not wait. A write that needs the
+ * row lock waits for the purge to end, then finds no row (or a new use with
+ * another token) and is refused. A second DELETE with the old token waits at
+ * the same lock; when it gets it, the row is gone or belongs to a later use, so
+ * it touches neither R2 nor the coordinator. The coordinator also refuses a
+ * generation that is retired or is not the one it holds.
+ *
+ * If step 2 fails, the transaction rolls back and the row stays `purging`.
+ * Nothing can seal or write to it. The owner calls DELETE again with the same
+ * token; step 2 is idempotent and finishes the purge.
  */
 
 import { resolveDatabase, type DatabaseClient } from '../db';
@@ -67,19 +74,27 @@ export async function purgeInvestigation(
     return locked;
   });
 
-  // Step 2. Idempotent, so a repeated purge call can finish it.
-  if (options.coordinator) {
-    await callManifestCoordinator(
-      options.coordinator,
-      { op: 'purge', investigationId, generation },
-      options.lockBoundMs
-    );
-  }
-  const archive = await purgeInvestigationArchive(bucket, investigationId);
+  // Step 2. Idempotent, so a repeated purge call can finish it. The lock is
+  // taken again with the token, and the generation must be the one step 1 marked.
+  // A DELETE that was overtaken (the row is gone, or the id was created again)
+  // fails here, before it touches the coordinator or R2.
+  const archive = await client.withTransaction(async (transaction) => {
+    const locked = await lockPurgeableInvestigation(transaction, investigationId, expectedAccessTokenHash);
+    if (locked.generation !== generation) {
+      throw new InvestigationAccessError('invalid_token', 'Invalid investigation access token.');
+    }
 
-  // Step 3.
-  await client.withTransaction(async (transaction) => {
-    await lockPurgeableInvestigation(transaction, investigationId, expectedAccessTokenHash);
+    if (options.coordinator) {
+      await callManifestCoordinator(
+        options.coordinator,
+        { op: 'purge', investigationId, generation },
+        options.lockBoundMs
+      );
+    }
+    // The coordinator deletes the manifest and its signatures when bound.
+    const removed = await purgeInvestigationArchive(bucket, investigationId, {
+      skipManifest: Boolean(options.coordinator),
+    });
 
     for (const table of CHILD_TABLES) {
       await transaction.prepare(`DELETE FROM ${table} WHERE investigation_id = ?`)
@@ -101,6 +116,7 @@ export async function purgeInvestigation(
     if (result.meta.changes !== 1) {
       throw new InvestigationAccessError('not_found', `Investigation not found: ${investigationId}`);
     }
+    return removed;
   });
 
   return {
