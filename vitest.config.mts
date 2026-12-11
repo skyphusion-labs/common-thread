@@ -127,6 +127,8 @@ const nodeSuites = [
   // node:child_process, which the workers pool cannot do.
   'tests/deploy/require-wrangler-flag.test.ts',
   'tests/deploy/is-release-tag.test.ts',
+  // Cloudflare credential placement in deploy.yml (#398): reads the workflow with node:fs.
+  'tests/deploy/workflow-secret-placement.test.ts',
   // Pure stylometric unit suites (no Workers runtime / wrangler bindings).
   'tests/extractors/jsd-distributions.test.ts',
   'tests/extractors/code-switching.test.ts',

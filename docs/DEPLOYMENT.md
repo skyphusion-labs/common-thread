@@ -328,8 +328,16 @@ In maintenance mode the UI disables Create and the API returns
 `503 hosted_maintenance` on direct creation requests. To pause again, set
 `COMMON_THREAD_HOSTED_MODE` to `maintenance` and dispatch the deploy workflow
 at the current release tag. Direct deployments must set the same
-`HOSTED_MAINTENANCE` value on both Workers. Leave it unset for self-hosted and
-operator deployments.
+`HOSTED_MAINTENANCE` value on both Workers.
+
+The hosted runtime fails closed. When `ENVIRONMENT` is `production`, only an
+explicit `HOSTED_MAINTENANCE` of `0` opens creation. An unset, empty or unknown
+value (`off`, `2`, `false`) keeps creation closed. The operator instance also
+runs with `ENVIRONMENT=production`, so its deploy sets `HOSTED_MAINTENANCE` to
+`0` explicitly. Set `ENVIRONMENT=production` on the web Worker too, or its page
+keeps the old rule and shows Create as open. Self-hosted deployments (any
+other `ENVIRONMENT`) are unchanged: leave `HOSTED_MAINTENANCE` unset and
+creation stays open.
 
 ### Escrow flag gate
 
