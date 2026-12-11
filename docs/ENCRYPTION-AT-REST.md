@@ -174,10 +174,13 @@ makes the blob die with the job:
   and then sees `sealed`, at `REPEATABLE READ` and at `READ COMMITTED`. The gate
   does not depend on the server isolation level.
 
-- Liveness: an open also refuses a running job whose heartbeat is missing or
-  older than 15 minutes. The recovery sweep deletes the salt of any job that is
-  not queued, of a running job with no heartbeat, and of any row older than 72
-  hours, whatever the job says.
+- Liveness: an open refuses a salt row older than 72 hours and a running job
+  whose heartbeat is missing or older than 15 minutes. Each step also checks
+  the heartbeat in its running-job UPDATE, before it writes the new one, so a
+  job that stopped reporting is not brought back by a retry or a restart. The
+  recovery sweep deletes the salt of any job that is not queued, of a running
+  job with no heartbeat, and of any row older than 72 hours, whatever the job
+  says.
 
 What this does not do: while a job runs, a holder of the blob, the Worker
 secrets and read access to MySQL can open the key. The seal and purge deletes do

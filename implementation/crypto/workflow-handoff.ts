@@ -198,6 +198,7 @@ export async function openWorkflowKeyHandoffInTransaction(
   if (!Object.hasOwn(JOB_TABLE, scope.kind)) throw new Error('Unknown workflow kind.');
   const table = JOB_TABLE[scope.kind];
   const freshAfter = new Date(Date.now() - HANDOFF_STALE_HEARTBEAT_MS).toISOString();
+  const youngerThan = new Date(Date.now() - HANDOFF_MAX_AGE_MS).toISOString();
   const row = await tx.prepare(
     `SELECT h.job_salt AS job_salt
        FROM workflow_key_handoffs h
@@ -205,9 +206,10 @@ export async function openWorkflowKeyHandoffInTransaction(
        JOIN investigations i ON i.id = h.investigation_id
       WHERE h.job_id = ? AND h.investigation_id = ? AND h.workflow_kind = ?
         AND i.status = 'active'
+        AND h.created_at >= ?
         AND (j.status = 'queued'
              OR (j.status = 'running' AND j.heartbeat_at IS NOT NULL AND j.heartbeat_at >= ?))`
-  ).bind(scope.jobId, scope.investigationId, scope.kind, freshAfter).first<{ job_salt: string }>();
+  ).bind(scope.jobId, scope.investigationId, scope.kind, youngerThan, freshAfter).first<{ job_salt: string }>();
   if (!row) throw new WorkflowHandoffInactiveError();
 
   const packed = fromBase64Url(sealed.slice(WORKFLOW_HANDOFF_PREFIX.length));

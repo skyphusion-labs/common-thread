@@ -519,3 +519,84 @@ describe('(b) a terminated instance and (c) a null heartbeat: the salt dies thro
     expect(await saltRows(s)).toBe(0);
   });
 });
+
+describe('F1: the production path refuses a job that stopped reporting (through createAttributionOps)', () => {
+  const gatewayCalls = () => fetchSpy.mock.calls.filter((c) => String(c[0]).includes('gateway.test')).length;
+
+  async function afterBatchZero() {
+    const s = await scenario({ accounts: 4, encrypted: true });
+    const ops = createAttributionOps(testDb(), opsEnv);
+    await ops.claim(s.params);
+    const plan = await ops.plan(s.params);
+    await ops.runBatch(s.params, 0, plan);
+    return { s, ops, plan };
+  }
+
+  it('a stale heartbeat, then runBatch: job_not_running, zero new rows, zero model calls', async () => {
+    const { s, ops, plan } = await afterBatchZero();
+    const rowsBefore = await runRows(s);
+    const callsBefore = gatewayCalls();
+    await testDb().prepare("UPDATE attribution_jobs SET heartbeat_at = '2000-01-01T00:00:00.000Z' WHERE job_id = ?").bind(s.jobId).run();
+    await expect(ops.runBatch(s.params, 1, plan)).rejects.toMatchObject({ code: 'job_not_running' });
+    expect(await runRows(s)).toEqual(rowsBefore);
+    expect(gatewayCalls()).toBe(callsBefore);
+    expect((await job(s))?.heartbeat_at).toBe('2000-01-01T00:00:00.000Z'); // the refusal did not revive it
+  });
+
+  it('a NULL heartbeat, then runBatch: job_not_running, zero new rows, zero model calls', async () => {
+    const { s, ops, plan } = await afterBatchZero();
+    const rowsBefore = await runRows(s);
+    const callsBefore = gatewayCalls();
+    await testDb().prepare('UPDATE attribution_jobs SET heartbeat_at = NULL WHERE job_id = ?').bind(s.jobId).run();
+    await expect(ops.runBatch(s.params, 1, plan)).rejects.toMatchObject({ code: 'job_not_running' });
+    expect(await runRows(s)).toEqual(rowsBefore);
+    expect(gatewayCalls()).toBe(callsBefore);
+    expect((await job(s))?.heartbeat_at).toBeNull();
+  });
+
+  it('a stale heartbeat, then a full restart of the instance: refused at claim, nothing written', async () => {
+    const { s } = await afterBatchZero();
+    const rowsBefore = await runRows(s);
+    const callsBefore = gatewayCalls();
+    await testDb().prepare("UPDATE attribution_jobs SET heartbeat_at = '2000-01-01T00:00:00.000Z' WHERE job_id = ?").bind(s.jobId).run();
+    const restarted = new ReplayStep();
+    await expect(runAttributionWorkflow(deps(createAttributionOps(testDb(), opsEnv)), s.params, restarted))
+      .rejects.toThrow('The job is not running. Attribution stopped.');
+    expect(restarted.attempts.get('claim')).toBe(1); // a refusal is not retried
+    expect(await runRows(s)).toEqual(rowsBefore);
+    expect(gatewayCalls()).toBe(callsBefore);
+  });
+
+  it('a salt older than 72 hours is refused at open, with a fresh heartbeat', async () => {
+    const { s, ops, plan } = await afterBatchZero();
+    const rowsBefore = await runRows(s);
+    const callsBefore = gatewayCalls();
+    await testDb().prepare("UPDATE workflow_key_handoffs SET created_at = '2000-01-01T00:00:00.000Z' WHERE job_id = ?").bind(s.jobId).run();
+    await expect(ops.runBatch(s.params, 1, plan)).rejects.toMatchObject({ code: 'handoff_inactive' });
+    expect(await runRows(s)).toEqual(rowsBefore);
+    expect(gatewayCalls()).toBe(callsBefore);
+  });
+});
+
+describe('F2: the running-job check sits in the write transaction (MUST 5)', () => {
+  it('a job that ends while a pair is with the model: that pair is not written, earlier pairs stay, the step ends job_not_running', async () => {
+    const s = await scenario({ accounts: 3 });
+    const ops = createAttributionOps(testDb(), opsEnv);
+    await ops.claim(s.params);
+    const plan = await ops.plan(s.params);
+    const orig = originalFetch;
+    let calls = 0;
+    fetchSpy.mockImplementation(async (...args: Parameters<typeof fetch>) => {
+      calls++;
+      if (calls === 2) {
+        // The second pair is with the model now. The job ends (a failed job, as the sweep would leave it).
+        await testDb().prepare("UPDATE attribution_jobs SET status = 'failed' WHERE job_id = ?").bind(s.jobId).run();
+      }
+      return orig(...args);
+    });
+    await expect(ops.runBatch(s.params, 0, plan)).rejects.toMatchObject({ code: 'job_not_running' });
+    expect(calls).toBe(2); // no model call after the job ended
+    expect(await runRows(s)).toHaveLength(1);
+    expect(await job(s)).toMatchObject({ status: 'failed' });
+  });
+});

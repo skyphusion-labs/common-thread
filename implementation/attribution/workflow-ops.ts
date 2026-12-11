@@ -27,7 +27,7 @@ import {
   type ReasonerRunnerEnv,
 } from '../reasoner/runner';
 import { parseAllowedGatewayHosts, resolveAttributionCredentials } from '../reasoner/credentials';
-import { withJobHeartbeat, JOB_UTC_TIMESTAMP_SQL } from '../workers/job-recovery';
+import { withJobHeartbeat, JOB_UTC_TIMESTAMP_SQL, RUNNING_CUTOFF_SQL } from '../workers/job-recovery';
 import { completeAttributionJob, failAttributionJob } from './jobs';
 import {
   AttributionRefusal,
@@ -92,11 +92,18 @@ async function refusing<T>(body: () => Promise<T>): Promise<T> {
 export function createAttributionOps(db: DatabaseClient, rawEnv: AttributionOpsEnv): AttributionOps {
   const env = { ...rawEnv, ARCHIVE: resolveArchiveBucket(rawEnv as never) as R2Bucket };
 
-  /** Heartbeat and running check in one statement. Takes the job row lock. */
+  /**
+   * Running check and heartbeat in one statement. Takes the job row lock. The
+   * statement refuses a job whose heartbeat is NULL or older than the stale
+   * limit (the same cutoff the recovery sweep uses), so a job that stopped
+   * reporting is never brought back by a retry or a restart. The check reads
+   * the heartbeat before this statement writes it.
+   */
   async function touchRunningJob(tx: TransactionHandle, params: AttributionWorkflowParams): Promise<void> {
     const result = await tx.prepare(
       `UPDATE attribution_jobs SET heartbeat_at = ${JOB_UTC_TIMESTAMP_SQL}
-        WHERE job_id = ? AND investigation_id = ? AND status = 'running' AND container_name = ?`
+        WHERE job_id = ? AND investigation_id = ? AND status = 'running' AND container_name = ?
+          AND heartbeat_at IS NOT NULL AND heartbeat_at >= ${RUNNING_CUTOFF_SQL}`
     ).bind(params.jobId, params.investigationId, WORKFLOW_EXECUTOR).run();
     if (result.meta.changes !== 1) throw new AttributionRefusal('job_not_running');
   }
