@@ -278,6 +278,8 @@ name = "common-thread-ops-backend"
 
 [env.operator.vars]
 ENVIRONMENT = "production"
+# Production fails closed (#398): the operator instance must open creation explicitly.
+HOSTED_MAINTENANCE = "0"
 TRIAGE_MODEL = "claude-haiku-4-5"
 REASONING_MODEL = "claude-opus-4-8"
 # The operator instance REUSES the shared prod ingest/PDF containers so real

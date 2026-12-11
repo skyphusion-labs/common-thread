@@ -470,6 +470,15 @@ runtime provides an image decoder, it decodes only static PNG and JPEG images
 within the four-million-pixel limit. Other formats, including WebP, GIF, and
 animated PNG, keep their SHA-256 byte hash.
 
+The selected decoder is the bounded zune build in `bench/image-decoder`. It is
+not part of default ingest yet. It ran on Node 26.14 and on local workerd
+(Wrangler 4.169) with matching decoded bytes. Its limits are 8 MiB of encoded
+input, 4,000,000 pixels, 8,192 pixels on a side, and 48 MiB of WebAssembly
+memory per image. It checks them before it allocates pixels. It accepts only
+8-bit PNG and JPEG that it emits as RGBA. A decline keeps the SHA-256 and
+counts as `decode_failed`. See
+[IMAGE-DECODER-EVALUATION.md](IMAGE-DECODER-EVALUATION.md).
+
 The `posted_image_corpus` run records collection coverage in
 `extractor_runs.configuration_json.image_decode`. The `skipped_by_cap` count
 covers images that still need enrichment after the download limit is reached.
