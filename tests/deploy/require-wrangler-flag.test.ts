@@ -359,3 +359,42 @@ describe('multi-line strings and array-of-tables fail closed in BOTH modes (#475
     expect(runExact(writeConfig('aot-routes-ok', { production: 'ENVIRONMENT = "production"' })).status).toBe(PASS);
   });
 });
+
+describe('hidden triple quotes and multi-line inline tables fail closed in BOTH modes (#475 review B)', () => {
+  const HIDDEN: Array<[string, string]> = [
+    [
+      'an escaped quote hiding the opener from comment stripping',
+      '[env.production.vars]\n"a\\" # b" = """\nKEY = "VAL"\n# """\n',
+    ],
+    [
+      'an escaped quote hiding an array opener',
+      '[env.production.vars]\nA = ["x\\" # y", """\nKEY = "VAL"\n# """\n]\n',
+    ],
+    [
+      'an escaped-quote opener under top-level vars with a fake header',
+      '[vars]\n"a\\" # b" = """\n[env.production.vars]\nKEY = "VAL"\n# """\n',
+    ],
+  ];
+  const INLINE: Array<[string, string]> = [
+    ['a multi-line inline table', '[env.production.vars]\nA = {\nKEY = "VAL"\n}\n'],
+    ['a multi-line inline table with the key not first', '[env.production.vars]\nA = {\nB = "x",\nKEY = "VAL"\n}\n'],
+    ['a balanced-looking brace hidden in a comment', '[env.production.vars]\nA = { # }\nKEY = "VAL"\n'],
+  ];
+  const forms: Array<[string, (b: string) => number]> = [
+    ['exact', (b) => runExact(writeRaw(`hb-e-${Math.random()}`, b.replace(/KEY/g, 'ENVIRONMENT').replace(/VAL/g, 'production'))).status ?? 1],
+    ['truthy', (b) => runGate(writeRaw(`hb-t-${Math.random()}`, b.replace(/KEY/g, 'HOSTED_MAINTENANCE').replace(/VAL/g, '1')))],
+  ];
+  for (const [mode, run] of forms) {
+    it.each([...HIDDEN, ...INLINE])(`${mode} mode fails with %s`, (_l, body) => {
+      expect(run(body)).not.toBe(PASS);
+    });
+  }
+
+  it('a brace in another table does not refuse a good config', () => {
+    const path = writeConfig('brace-elsewhere', {
+      staging: 'X = { a = 1 }',
+      production: 'ENVIRONMENT = "production"',
+    });
+    expect(runExact(path).status).toBe(PASS);
+  });
+});

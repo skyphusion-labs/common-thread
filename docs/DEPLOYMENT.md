@@ -500,7 +500,11 @@ with the flag UNSET. A flag set under `[env.staging.vars]`,
 The gate also fails closed on two TOML shapes it does not model. Any triple
 quote (`\"\"\"` or `'''`) anywhere in the file refuses the whole file, because a
 multi-line string body can hide a fake header or key line from the line reader
-while wrangler leaves the var unbound. An array-of-tables header
+while wrangler leaves the var unbound. Any raw line inside
+`[env.production.vars]` containing `{` or `}` also refuses the file (a
+multi-line inline table can hide a key; braces in a string or comment there are
+a documented false positive). The check is on the raw line, so a triple quote in
+a comment refuses too. An array-of-tables header
 `[[env.production.vars]]` never counts as the target, because wrangler binds it
 as an array entry, not as the vars table.
 

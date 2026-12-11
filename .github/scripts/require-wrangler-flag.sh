@@ -58,7 +58,9 @@
 #
 # Unsupported on purpose, and every one of them fails CLOSED: the inline-table
 # form (vars = { KEY = "1" }), an escaped quote inside the value, ANY multi-line
-# string (a triple quote anywhere in the file refuses the whole file, because
+# string (a triple quote anywhere in the RAW file, comments included, refuses
+# the whole file, and any raw line inside the target table with a brace does
+# too, which also covers a multi-line inline table; because
 # the string body could hide a fake header or KEY line from this reader), and an
 # array-of-tables header [[env.<env>.vars]] (wrangler binds that as an array
 # entry, never as the vars table, so it can never be the target).
@@ -125,13 +127,14 @@ verdict=$(awk -v target="$scope" -v want="$key" -v mode="$mode" '
   }
 
   {
+    # Test the RAW line, before any stripping: strip_comment does not know
+    # backslash escapes, so an escaped quote can desync it and hide the opener.
+    # A multi-line string cannot exist without these three bytes in the file.
+    if (index($0, dq3) > 0 || index($0, sq3) > 0) unsupported = 1
+
     line = trim(strip_comment($0))
     if (line == "") next
 
-    # A multi-line string can hide a fake header or a fake KEY line from this
-    # line-by-line reader while wrangler (a real TOML parser) leaves the var
-    # unbound. Refuse the whole file rather than model TOML string state.
-    if (index(line, dq3) > 0 || index(line, sq3) > 0) unsupported = 1
 
     # Table header: [name] or [[name]]. Tracks scope for the lines that follow.
     if (substr(line, 1, 1) == "[") {
@@ -145,6 +148,12 @@ verdict=$(awk -v target="$scope" -v want="$key" -v mode="$mode" '
     }
 
     if (table != target) next
+
+    # Inside the target table, any RAW line with a brace refuses the file: a
+    # multi-line inline table (A = { ... }) can hide KEY from this reader while
+    # wrangler binds it under A. Documented false positive: braces in a string
+    # or comment in this table also refuse.
+    if (index($0, "{") > 0 || index($0, "}") > 0) unsupported = 1
 
     eq = index(line, "=")
     if (eq == 0) next
