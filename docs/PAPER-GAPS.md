@@ -45,7 +45,7 @@ remaining image decode gap. Issue #147 tracks the deferred face detector.
 |-------|---------|---------|--------|
 | [#139](https://github.com/skyphusion-labs/common-thread/issues/139) | §4.3.4 | Code-switching / register-pattern extractor | **Done** |
 | [#140](https://github.com/skyphusion-labs/common-thread/issues/140) | §4.3.5 | Typo / error-pattern extractor | **Done** |
-| [#141](https://github.com/skyphusion-labs/common-thread/issues/141) | §4.5.1 / §6.2.5 | pHash alongside dHash | **Partial**. Default ingest needs an image decoder (#372). |
+| [#141](https://github.com/skyphusion-labs/common-thread/issues/141) | §4.5.1 / §6.2.5 | pHash alongside dHash | **Partial**. Default ingest needs an image decoder (#372). A bounded decoder is selected (#440) but not wired. |
 | [#142](https://github.com/skyphusion-labs/common-thread/issues/142) | §6.2.3 | Pairwise JSD (sentence / punct / caps) | **Done** |
 | [#143](https://github.com/skyphusion-labs/common-thread/issues/143) | §4.3.2-3 | Background-corpus TF-IDF / novelty n-grams | **Done** |
 | [#144](https://github.com/skyphusion-labs/common-thread/issues/144) | §6.2.6 | Rarity-weighted bio + posted-URL overlap | **Done** |
