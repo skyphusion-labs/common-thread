@@ -159,7 +159,7 @@ jobs:
         with:
           node-version: '22'
           cache: npm
-      - run: npm ci
+      - run: npm ci --ignore-scripts
 
       - name: Deploy backend (common-thread-prod)
         env:
@@ -233,7 +233,7 @@ jobs:
         with:
           node-version: '22'
           cache: npm
-      - run: npm ci
+      - run: npm ci --ignore-scripts
 
       # -----------------------------------------------------------------------
       # Operator instance -- MANUAL/gated only (workflow_dispatch, deploy_operator=true).
