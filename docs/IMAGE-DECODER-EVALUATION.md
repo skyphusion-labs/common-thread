@@ -195,12 +195,18 @@ check stood before them. I did not evaluate other decoders. A pure
 JavaScript decoder runs inside the isolate heap and cannot take a hard
 memory cap from a separate Wasm instance.
 
-Selected decoder: the bounded zune build in `bench/image-decoder`.
-It is not wired into default ingest. Wiring it needs a Rust build step in
-CI and a deploy bundle for the Wasm module. It also needs a guard that lets
-one image feature extraction run at a time in an isolate, and a version
-change for the pHash if the fixed-point algorithm replaces the current one.
-Those changes are separate work.
+Default Twitter ingest uses the bounded zune build in
+`implementation/collection/image-decoder`. CI builds the Wasm with Rust 1.92.
+Wrangler includes the compiled module in the API Worker bundle. Node loads
+the same build from disk. Decode and feature extraction run synchronously
+from the Wasm allocation through the last pixel read, so an isolate handles
+one image at a time in that section.
+
+The fixed-point pHash remains stable across runtimes for the tested gradient
+images. The floating-point algorithm produced different hashes for the same
+gradient on Node and workerd. Decoded image corpora now store the fixed-point
+hash with a `v2:` prefix. Pair extractors compare only values of the same
+version. Older unprefixed hashes keep their original comparisons.
 
 ### Run the probe
 
@@ -210,9 +216,9 @@ Wrangler dependency for the Worker run. The probe uses the compatibility
 date from the backend Worker template.
 
 ```bash
+rustup toolchain install 1.92.0 --profile minimal --target wasm32-unknown-unknown
+npm run build:image-decoder
 cd bench/image-decoder
-rustup target add wasm32-unknown-unknown
-cargo build --locked --release --target wasm32-unknown-unknown
 ../../node_modules/.bin/tsx run.mjs
 ../../node_modules/.bin/wrangler dev --config wrangler.probe.toml --local --ip 127.0.0.1 --port 38227
 ```

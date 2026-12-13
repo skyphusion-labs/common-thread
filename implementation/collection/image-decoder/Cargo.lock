@@ -3,7 +3,7 @@
 version = 4
 
 [[package]]
-name = "ct_image_probe"
+name = "ct_image_decoder"
 version = "0.1.0"
 dependencies = [
  "zune-core",

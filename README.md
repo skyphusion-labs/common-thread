@@ -38,6 +38,8 @@ applying the methodology.
 git clone https://github.com/skyphusion-labs/common-thread
 cd common-thread
 npm install
+rustup toolchain install 1.92.0 --profile minimal --target wasm32-unknown-unknown
+npm run build:image-decoder
 
 # Backend config (fill in Hyperdrive + R2 IDs)
 cp wrangler.toml.example wrangler.toml

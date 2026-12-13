@@ -11,7 +11,7 @@ if (server) {
   assert.ok(['127.0.0.1', 'localhost'].includes(url.hostname));
 }
 const module = await WebAssembly.compile(await readFile(
-  new URL('target/wasm32-unknown-unknown/release/ct_image_probe.wasm', import.meta.url),
+  new URL('../../implementation/collection/image-decoder/target/wasm32-unknown-unknown/release/ct_image_decoder.wasm', import.meta.url),
 ));
 
 async function readProbe(body, path = '/') {

@@ -41,7 +41,11 @@ Point it at your own deployment.
 
 ## How to work
 
+Install Rust 1.92 with the Wasm target and build the decoder before you test
+or deploy the backend. See [docs/SETUP.md](docs/SETUP.md).
+
 ```bash
+npm run build:image-decoder
 npm test
 npm run typecheck
 npm run dev
