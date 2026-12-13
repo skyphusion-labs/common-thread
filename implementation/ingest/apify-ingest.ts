@@ -1,11 +1,11 @@
 // implementation/ingest/apify-ingest.ts
 
-import { readCommittedRow, resolveDatabase, type DatabaseClient } from '../db';
+import { readCommittedRow, resolveDatabase, type DatabaseClient, type TransactionHandle } from '../db';
 import { errorCodes } from '../error-codes';
 import { JOB_UTC_TIMESTAMP_SQL, withJobHeartbeat } from '../workers/job-recovery';
 import { GENERIC_JOB_ERROR } from '../workers/job-error';
 import { ingestWorkflowEnabled, startIngestWorkflow } from './enqueue';
-import { ingestArchiveStoreFor } from './manifest-env';
+import { guardInvestigationWrite, ingestArchiveStoreFor } from './manifest-env';
 import { lockActiveInvestigation } from '../investigations/write-guard';
 import {
   parseApifyTwitterItems,
@@ -28,6 +28,14 @@ export {
 } from './twitter-extractors';
 
 import type { ApifyIngestResult } from './apify-ingest-types';
+import { sha256 } from '../archive/hash';
+import { ApifyRunImportError, loadApifyImportScope, type ApifyImportProvenance } from './apify-run-import';
+
+interface CompletedApifyRun {
+  provenance: ApifyImportProvenance;
+  scope: string;
+  selection: { runId: string; start: number; end: number; previewDigest?: string };
+}
 
 interface IngestOptions {
   encKey?: CryptoKey | null;
@@ -35,9 +43,10 @@ interface IngestOptions {
   accessToken?: string;
   /** The capability accepted by the upload request. Keep it in request memory. */
   expectedAccessTokenHash?: string;
+  completedApifyRun?: CompletedApifyRun;
 }
 
-async function registerIngestJob(db: DatabaseClient, job: {
+interface IngestJobRegistration {
   investigationId: string;
   jobId: string;
   provider: DetectedPlatform | 'mixed';
@@ -47,20 +56,35 @@ async function registerIngestJob(db: DatabaseClient, job: {
   /** True when a Workflow instance runs the job: the row starts queued. */
   queued: boolean;
   expectedAccessTokenHash?: string;
-}): Promise<void> {
+}
+
+async function insertIngestJob(tx: TransactionHandle, job: IngestJobRegistration): Promise<void> {
+  await tx.prepare(
+    `INSERT INTO ingest_jobs
+     (job_id, investigation_id, provider, status, item_count, manifest_hashes, raw_file_hashes, created_at, started_at, heartbeat_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, IF(?, NULL, ${JOB_UTC_TIMESTAMP_SQL}))`
+  ).bind(
+    job.jobId, job.investigationId, job.provider, job.queued ? 'queued' : 'running',
+    job.itemCount, JSON.stringify([]), JSON.stringify([job.rawHash]), job.now,
+    job.queued ? null : job.now, job.queued,
+  ).run();
+}
+
+async function registerIngestJob(db: DatabaseClient, job: IngestJobRegistration): Promise<void> {
   await db.withTransaction(async tx => {
     // Paper §3.1. Bind the upload to the original investigation before writing.
     await lockActiveInvestigation(tx, job.investigationId, job.expectedAccessTokenHash);
-    await tx.prepare(
-      `INSERT INTO ingest_jobs
-       (job_id, investigation_id, provider, status, item_count, manifest_hashes, raw_file_hashes, created_at, started_at, heartbeat_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, IF(?, NULL, ${JOB_UTC_TIMESTAMP_SQL}))`
-    ).bind(
-      job.jobId, job.investigationId, job.provider, job.queued ? 'queued' : 'running',
-      job.itemCount, JSON.stringify([]), JSON.stringify([job.rawHash]), job.now,
-      job.queued ? null : job.now, job.queued,
-    ).run();
+    await insertIngestJob(tx, job);
   });
+}
+
+export async function completedApifyJobId(investigationId: string, generation: string, runId: string) {
+  return 'apify_run_' + await sha256(new TextEncoder().encode(JSON.stringify([investigationId, generation, runId])));
+}
+
+export async function readCompletedApifyJob(tx: TransactionHandle, investigationId: string, jobId: string) {
+  return tx.prepare('SELECT raw_file_hashes, status FROM ingest_jobs WHERE investigation_id = ? AND job_id = ?')
+    .bind(investigationId, jobId).first<{ raw_file_hashes: string; status: string }>();
 }
 
 /**
@@ -120,7 +144,7 @@ export async function ingestApifyTwitter(
   const parsedTweets = parseApifyTwitterItems(payload);
   const handles = extractAllHandlesFromApifyTwitter(payload);
   const now = new Date().toISOString();
-  const jobId = `job_${crypto.randomUUID()}`;
+  const completedRun = options?.completedApifyRun;
 
   // crypto_version is the durable encryption flag. Read COMMITTED (not the
   // Hyperdrive query cache): the container talks to MySQL primary and will
@@ -144,16 +168,48 @@ export async function ingestApifyTwitter(
     throw new EncryptedIngestKeyRequiredError(investigationId);
   }
   const db = resolveDatabase(env.DB);
-  const archive = ingestArchiveStoreFor(env.ARCHIVE, investigationId, encKey, db, expectedAccessTokenHash);
-  const rawBytes = new TextEncoder().encode(JSON.stringify(payload, null, 2));
-  const { hash: rawHash } = await archive.put(rawBytes, {
-    mimeType: 'application/json',
-    extension: 'json',
-  });
+  const storedPayload = completedRun
+    ? { items: parsedTweets.map((item) => item.tweet), apify_run: completedRun.provenance }
+    : payload;
+  const rawBytes = new TextEncoder().encode(JSON.stringify(storedPayload, null, 2));
+  const job = {
+    investigationId, provider: 'twitter' as const, itemCount: parsedTweets.length,
+    now, queued: useWorkflow, expectedAccessTokenHash,
+  };
+  const { jobId, rawHash, replayed } = completedRun
+    ? await guardInvestigationWrite(db, investigationId, expectedAccessTokenHash)(async (generation, tx) => {
+        const jobId = await completedApifyJobId(investigationId, generation, completedRun.provenance.run_id);
+        const existing = await readCompletedApifyJob(tx, investigationId, jobId);
+        if (existing) {
+          const [rawHash] = JSON.parse(existing.raw_file_hashes) as string[];
+          return { jobId, rawHash, replayed: true };
+        }
+        const scope = await loadApifyImportScope(tx, investigationId, encKey, completedRun.selection);
+        if (scope.identity !== completedRun.scope) {
+          throw new ApifyRunImportError('stale_apify_preview', 409, 'The investigation scope changed. Review the import again.');
+        }
+        // Use the lock already held here to serialize archive registration with
+        // duplicate imports and the seal (§3.1). A second archive guard would
+        // try to take the same lock on another connection.
+        const archive = ingestArchiveStoreFor(env.ARCHIVE, investigationId, encKey, undefined);
+        const { hash: rawHash } = await archive.put(rawBytes, { mimeType: 'application/json', extension: 'json' });
+        await insertIngestJob(tx, { ...job, jobId, rawHash });
+        return { jobId, rawHash, replayed: false };
+      })
+    : await (async () => {
+        const jobId = `job_${crypto.randomUUID()}`;
+        const archive = ingestArchiveStoreFor(env.ARCHIVE, investigationId, encKey, db, expectedAccessTokenHash);
+        const { hash: rawHash } = await archive.put(rawBytes, { mimeType: 'application/json', extension: 'json' });
+        await registerIngestJob(db, { ...job, jobId, rawHash });
+        return { jobId, rawHash, replayed: false };
+      })();
 
-  await registerIngestJob(db, {
-    jobId, investigationId, provider: 'twitter', itemCount: parsedTweets.length, rawHash, now, queued: useWorkflow, expectedAccessTokenHash,
-  });
+  if (replayed) {
+    return {
+      investigationId, jobId, rawPayloadHash: rawHash, replayed,
+      tweetsProcessed: 0, uniqueAccounts: 0, artifactsCreated: 0, seedsRegistered: 0, extractorsRan: false,
+    };
+  }
 
   if (useWorkflow) {
     await startIngestWorkflow(env, db, {
@@ -178,6 +234,7 @@ export async function ingestApifyTwitter(
       investigationId,
       payload,
       rawHash,
+      apifyRun: completedRun?.provenance,
       jobId,
       parsedTweets,
       requireRunningJob: true,

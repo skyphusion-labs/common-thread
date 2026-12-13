@@ -458,6 +458,37 @@ Auto-detects Twitter, Instagram, Reddit, Bluesky, Mastodon, TikTok, YouTube, and
 Archives raw JSON and runs the matching extractor pipeline (as a Workflow instance
 when `INGEST_WORKFLOW` is bound; inline otherwise).
 
+### `POST /investigations/:id/ingest/apify-run`
+
+Requires an active investigation, its capability token, and an Apify
+credential in the `X-Apify-Api-Token` header. Use a scoped credential that can
+read the run and dataset. The credential stays in request memory. This route
+reads an existing run from API Dojo's X scraper.
+
+Send a run ID and UTC dates to preview an import:
+
+```json
+{"runId":"ExampleRunId","start":"2026-12-01","end":"2026-12-08"}
+```
+
+The start is inclusive. The end is exclusive. The preview intersects these
+dates with the investigation's time bounds and accepts posts from active X
+seeds. It reads up to 500 dataset rows, or the operator's ingest item limit if
+lower, plus one row to check for truncation. Dataset reads have an 8 MiB total
+byte limit and share a 20-second timeout with the run metadata request.
+The response includes the Actor build, coverage counts and `previewDigest`.
+A preview makes no evidence writes.
+
+To confirm, add `previewDigest` to the same request. If the reviewed
+projection or scope changed, the API returns `409 stale_apify_preview`.
+The archive keeps the scoped post IDs, source URLs, timestamps, text and
+author handles. The manifest records the Apify run, build, dataset, window,
+preview hash and counts. Imported timelines are partial collections.
+
+Confirmation returns an ingest `jobId`. Repeating the request for the same
+run in the same investigation returns the existing job, including failed
+jobs. Check it with [ingest job status](#get-investigationsidingest-jobsjob_id).
+
 ### `POST /investigations/:id/ingest/apify-twitter`
 
 Requires capability token. Requires `status: active`.

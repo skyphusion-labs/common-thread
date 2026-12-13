@@ -80,6 +80,7 @@ const nodeSuites = [
   // §5.4.4 optional archive dual-write (#154)
   'tests/archive/dual-write.test.ts',
   'tests/ingest/apify-artifacts-ingest.test.ts',
+  'tests/ingest/apify-run-import.test.ts',
   'tests/ingest/apify-timeline-ingest.test.ts',
   'tests/ingest/instagram-reddit-ingest.test.ts',
   'tests/ingest/platform-detect.test.ts',

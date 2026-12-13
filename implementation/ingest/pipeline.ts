@@ -53,6 +53,7 @@ import {
   TWITTER_ENGAGEMENT_PAIR_EXTRACTORS,
 } from './twitter-extractors';
 import { completeIngestJob, recordIngestManifestHashes } from './jobs';
+import type { ApifyImportProvenance } from './apify-run-import';
 import { readTextCell } from '../crypto/feature-cells';
 
 export interface IngestPipelineEnv {
@@ -66,6 +67,7 @@ export interface RunTwitterIngestPipelineContext {
   investigationId: string;
   payload: unknown;
   rawHash: string;
+  apifyRun?: ApifyImportProvenance;
   jobId: string;
   parsedTweets?: ParsedTweet[];
   handles?: string[];
@@ -185,10 +187,12 @@ export async function archiveTwitterIngest(
 
   await manifest.append({
     hash: ctx.rawHash,
-    source: 'apify-twitter',
+    source: ctx.apifyRun ? 'apify-completed-run' : 'apify-twitter',
     collectedAt: now,
     investigationId: ctx.investigationId,
-    collectionMethod: { tool: 'apify', version: '1' },
+    collectionMethod: ctx.apifyRun
+      ? { tool: 'apify-run-import', version: '1', config: { ...ctx.apifyRun, retrieved_at: now } }
+      : { tool: 'apify', version: '1' },
     mimeType: 'application/json',
     status: 'present',
   } as never);
@@ -294,7 +298,8 @@ export async function archiveTwitterIngest(
     colorPaletteArchive.artifactsCreated +
     networkArchive.artifactsCreated;
 
-  const seedsRegistered = await registerIngestSeeds(env.db, handles, {
+  // Run imports are limited to existing seeds. A delayed job cannot restore a removed seed.
+  const seedsRegistered = ctx.apifyRun ? 0 : await registerIngestSeeds(env.db, handles, {
     investigationId: ctx.investigationId,
     platform: 'twitter',
     basisStatement: 'Uploaded via Apify Twitter ingest',

@@ -51,3 +51,29 @@ describe('web proxy request body size', () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 });
+
+describe('web proxy Apify credential handling', () => {
+  const headers = { 'X-Apify-Api-Token': 'test-apify-credential' };
+  const fetch = vi.fn(async (_request: Request) => new Response(null, { status: 204 }));
+
+  it('passes the credential on the import route and rejects downstream redirects', async () => {
+    const res = await worker.fetch(new Request(proxy + '-run', { method: 'POST', headers }), { BACKEND: { fetch } });
+    expect(res.status).toBe(204);
+    const forwarded = fetch.mock.lastCall![0];
+    expect(forwarded.headers.get('X-Apify-Api-Token')).toBe(headers['X-Apify-Api-Token']);
+    expect(forwarded.redirect).toBe('error');
+  });
+
+  it('drops the credential for ordinary upload requests', async () => {
+    const res = await worker.fetch(new Request(proxy, { method: 'POST', headers }), { BACKEND: { fetch } });
+    expect(res.status).toBe(204);
+    expect(fetch.mock.lastCall![0].headers.has('X-Apify-Api-Token')).toBe(false);
+  });
+
+  it('refuses a remote HTTP backend for the import route', async () => {
+    const res = await worker.fetch(new Request(proxy + '-run', { method: 'POST', headers }), {
+      DEFAULT_BACKEND_URL: 'http://backend.example.com',
+    });
+    expect(res.status).toBe(403);
+  });
+});

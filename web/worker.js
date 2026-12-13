@@ -146,6 +146,11 @@ function updateWritableUi() {
   var attributeBtn = document.getElementById('attribute-btn');
   if (ingestBtn) ingestBtn.disabled = !writable || state.selectedFiles.length === 0;
   if (attributeBtn) attributeBtn.disabled = !writable || (PUBLIC_BYOK_ONLY && !hasByokCredentials());
+  var apifyCheck = document.getElementById('apify-check');
+  var apifyImport = document.getElementById('apify-import');
+  if (apifyCheck) apifyCheck.disabled = !writable || !requireInvestigationSilent() || apifyImportBusy;
+  if (apifyImport) apifyImport.disabled = !writable || apifyImportBusy
+    || !apifyPreview || apifyPreview.investigationId !== state.investigationId;
   var sealBtn = document.getElementById('seal-btn');
   if (sealBtn) sealBtn.classList.toggle('hidden', !writable);
   var sealedBanner = document.getElementById('sealed-banner');
@@ -544,6 +549,72 @@ async function startIngest() {
   } finally {
     btn.disabled = false;
     btn.textContent = 'Upload & ingest';
+    updateWritableUi();
+  }
+}
+
+var apifyPreview = null;
+var apifyImportBusy = false;
+
+function previewApifyRun() { return reviewApifyRun(false); }
+function importApifyRun() { return reviewApifyRun(true); }
+
+async function reviewApifyRun(confirmImport) {
+  if (apifyImportBusy || !requireWritableInvestigation()) return;
+  var investigationId = state.investigationId;
+  var accessToken = state.accessToken;
+  var tokenField = document.getElementById('apify-token');
+  var token = tokenField.value.trim();
+  var status = document.getElementById('apify-import-status');
+  var input = {
+    runId: document.getElementById('apify-run-id').value.trim(),
+    start: document.getElementById('apify-start').value,
+    end: document.getElementById('apify-end').value,
+  };
+  if (!token || !input.runId || !input.start || !input.end) {
+    status.textContent = 'Enter a run ID, both UTC dates, and an Apify token.';
+    return;
+  }
+  var reviewKey = JSON.stringify(input);
+  if (confirmImport) {
+    if (!apifyPreview || apifyPreview.investigationId !== investigationId
+        || apifyPreview.reviewKey !== reviewKey) {
+      status.textContent = 'Review this run and date range before importing.';
+      return;
+    }
+    input.previewDigest = apifyPreview.digest;
+  }
+  apifyPreview = null;
+  apifyImportBusy = true;
+  updateWritableUi();
+  status.textContent = confirmImport ? 'Importing…' : 'Reading the Apify run…';
+  try {
+    var data = await api('POST', '/investigations/' + encodeURIComponent(investigationId) + '/ingest/apify-run', {
+      json: input, headers: { 'X-Apify-Api-Token': token },
+    });
+    if (state.investigationId !== investigationId || state.accessToken !== accessToken) return;
+    if (data.jobId) {
+      tokenField.value = '';
+      status.textContent = data.replayed ? 'This run already has an ingest job.' : 'Run submitted for ingest.';
+      state.ingestJobId = data.jobId;
+      document.getElementById('ingest-status').classList.remove('hidden');
+      pollIngestJob();
+      return;
+    }
+    var coverage = data.provenance;
+    status.textContent = coverage.accepted + ' matching posts from ' + coverage.scanned
+      + ' rows checked. ' + coverage.excluded + ' excluded. '
+      + 'Effective UTC window: ' + coverage.time_bounds.start + ' to ' + coverage.time_bounds.end + '. '
+      + 'Partial collection.' + (coverage.truncated ? ' Dataset row limit reached.' : '');
+    if (coverage.accepted > 0) {
+      apifyPreview = { investigationId: investigationId, reviewKey: reviewKey, digest: data.previewDigest };
+    }
+  } catch (e) {
+    if (state.investigationId === investigationId && state.accessToken === accessToken) {
+      status.textContent = e.message;
+    }
+  } finally {
+    apifyImportBusy = false;
     updateWritableUi();
   }
 }
@@ -1087,6 +1158,30 @@ const HTML = `<!DOCTYPE html>
         <div id="upload-file-list" class="text-xs text-slate-600 mb-4"></div>
         <button data-action="startIngest" id="ingest-btn" class="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-sm disabled:opacity-50" disabled>Upload &amp; ingest</button>
 
+        <div class="mt-6 bg-white rounded-2xl border p-5">
+          <h3 class="font-semibold mb-2">Import a completed Apify run</h3>
+          <p class="text-sm text-slate-600 mb-4">Import public posts from API Dojo's X scraper for your active X seeds. Use a scoped Apify token that can read the run and its dataset. The token stays in this tab until you import or close it.</p>
+          <div class="grid gap-3 lg:grid-cols-2">
+            <label for="apify-run-id" class="text-sm">Run ID
+              <input id="apify-run-id" class="block w-full border rounded-lg p-2" autocomplete="off" maxlength="128">
+            </label>
+            <label for="apify-token" class="text-sm">Apify API token
+              <input id="apify-token" type="password" class="block w-full border rounded-lg p-2" autocomplete="off" maxlength="512">
+            </label>
+            <label for="apify-start" class="text-sm">Start date (UTC)
+              <input id="apify-start" type="date" class="block w-full border rounded-lg p-2">
+            </label>
+            <label for="apify-end" class="text-sm">End date (UTC, excluded)
+              <input id="apify-end" type="date" class="block w-full border rounded-lg p-2">
+            </label>
+          </div>
+          <div class="mt-4 flex gap-2">
+            <button data-action="previewApifyRun" id="apify-check" class="px-4 py-2 border rounded-xl text-sm disabled:opacity-50" disabled>Preview run</button>
+            <button data-action="importApifyRun" id="apify-import" class="px-4 py-2 bg-emerald-600 text-white rounded-xl text-sm disabled:opacity-50" disabled>Import into investigation</button>
+          </div>
+          <p id="apify-import-status" role="status" class="mt-3 text-sm text-slate-600"></p>
+        </div>
+
         <div id="ingest-status" class="hidden mt-6 bg-white rounded-2xl border p-5">
           <h3 class="font-semibold mb-2">Ingest job</h3>
           <pre id="ingest-status-body" class="text-xs bg-slate-900 text-emerald-300 p-4 rounded-xl overflow-auto max-h-48"></pre>
@@ -1406,14 +1501,24 @@ export default {
       // Credential headers are forwarded only to a trusted target (see
       // resolveBackend); an untrusted override is rejected above before any fetch.
       const headers = buildProxyHeaders(request, decision.trusted);
+      const apifyRoute = request.method === 'POST' && /^\/investigations\/[^/]+\/ingest\/apify-run$/.test(backendPath);
+      const apifyToken = apifyRoute && request.headers.get('X-Apify-Api-Token');
+      if (apifyToken) {
+        if (!decision.trusted || (!decision.viaBinding && targetUrl.protocol !== 'https:'
+            && !isLoopbackOrigin(targetUrl.origin))) {
+          return proxyJson(403, { error: 'Apify import requires a trusted HTTPS backend.' });
+        }
+        headers.set('X-Apify-Api-Token', apifyToken);
+      }
       const init = {
         method: request.method,
         headers,
+        ...(apifyRoute ? { redirect: 'error' } : {}),
       };
 
       try {
         if (request.method !== 'GET' && request.method !== 'HEAD') {
-          const body = await readRequestBytes(request);
+          const body = await readRequestBytes(request, apifyRoute ? 2048 : undefined);
           if (body instanceof Response) return body;
           init.body = body;
         }
