@@ -409,6 +409,7 @@ describe('cut-short headers and parent array-of-tables fail closed in BOTH modes
     ['an escaped-quote hash array header [[x."\\"#"]]', '[env.production.vars]\nOTHER = "1"\n[[x."\\"#"]]\nKEY = "VAL"\n'],
     ['a header with trailing junk and no closing bracket', '[env.production.vars]\nOTHER = "1"\n[x] junk\nKEY = "VAL"\n'],
     ['a header whose bracket is eaten by a comment, no backslash', '[env.production.vars]\nOTHER = "1"\n[x # y]\nKEY = "VAL"\n'],
+    ['a valid flag followed by a cut-short header', '[env.production.vars]\nKEY = "VAL"\n[x # y]\n'],
     ['a backslash in a closed header', '[env.production.vars]\nKEY = "VAL"\n[x."a\\u0041"]\nB = "1"\n'],
     ['a parent array-of-tables (MUST 6)', '[[env.production]]\n[env.production.vars]\nKEY = "VAL"\n'],
     ['a spaced parent array-of-tables', '[[ env . production ]]\n[env.production.vars]\nKEY = "VAL"\n'],
