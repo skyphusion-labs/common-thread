@@ -6,6 +6,7 @@
 // /app.js so a strict Content-Security-Policy needs no 'unsafe-inline'.
 
 import { readRequestBytes } from '../implementation/workers/request-body';
+import { apifySessionToken, handleApifyOAuth } from './apify-oauth.js';
 
 const CSS = `*,:after,:before{--tw-border-spacing-x:0;--tw-border-spacing-y:0;--tw-translate-x:0;--tw-translate-y:0;--tw-rotate:0;--tw-skew-x:0;--tw-skew-y:0;--tw-scale-x:1;--tw-scale-y:1;--tw-pan-x: ;--tw-pan-y: ;--tw-pinch-zoom: ;--tw-scroll-snap-strictness:proximity;--tw-gradient-from-position: ;--tw-gradient-via-position: ;--tw-gradient-to-position: ;--tw-ordinal: ;--tw-slashed-zero: ;--tw-numeric-figure: ;--tw-numeric-spacing: ;--tw-numeric-fraction: ;--tw-ring-inset: ;--tw-ring-offset-width:0px;--tw-ring-offset-color:#fff;--tw-ring-color:rgba(59,130,246,.5);--tw-ring-offset-shadow:0 0 #0000;--tw-ring-shadow:0 0 #0000;--tw-shadow:0 0 #0000;--tw-shadow-colored:0 0 #0000;--tw-blur: ;--tw-brightness: ;--tw-contrast: ;--tw-grayscale: ;--tw-hue-rotate: ;--tw-invert: ;--tw-saturate: ;--tw-sepia: ;--tw-drop-shadow: ;--tw-backdrop-blur: ;--tw-backdrop-brightness: ;--tw-backdrop-contrast: ;--tw-backdrop-grayscale: ;--tw-backdrop-hue-rotate: ;--tw-backdrop-invert: ;--tw-backdrop-opacity: ;--tw-backdrop-saturate: ;--tw-backdrop-sepia: ;--tw-contain-size: ;--tw-contain-layout: ;--tw-contain-paint: ;--tw-contain-style: }::backdrop{--tw-border-spacing-x:0;--tw-border-spacing-y:0;--tw-translate-x:0;--tw-translate-y:0;--tw-rotate:0;--tw-skew-x:0;--tw-skew-y:0;--tw-scale-x:1;--tw-scale-y:1;--tw-pan-x: ;--tw-pan-y: ;--tw-pinch-zoom: ;--tw-scroll-snap-strictness:proximity;--tw-gradient-from-position: ;--tw-gradient-via-position: ;--tw-gradient-to-position: ;--tw-ordinal: ;--tw-slashed-zero: ;--tw-numeric-figure: ;--tw-numeric-spacing: ;--tw-numeric-fraction: ;--tw-ring-inset: ;--tw-ring-offset-width:0px;--tw-ring-offset-color:#fff;--tw-ring-color:rgba(59,130,246,.5);--tw-ring-offset-shadow:0 0 #0000;--tw-ring-shadow:0 0 #0000;--tw-shadow:0 0 #0000;--tw-shadow-colored:0 0 #0000;--tw-blur: ;--tw-brightness: ;--tw-contrast: ;--tw-grayscale: ;--tw-hue-rotate: ;--tw-invert: ;--tw-saturate: ;--tw-sepia: ;--tw-drop-shadow: ;--tw-backdrop-blur: ;--tw-backdrop-brightness: ;--tw-backdrop-contrast: ;--tw-backdrop-grayscale: ;--tw-backdrop-hue-rotate: ;--tw-backdrop-invert: ;--tw-backdrop-opacity: ;--tw-backdrop-saturate: ;--tw-backdrop-sepia: ;--tw-contain-size: ;--tw-contain-layout: ;--tw-contain-paint: ;--tw-contain-style: }/*! tailwindcss v3.4.19 | MIT License | https://tailwindcss.com*/*,:after,:before{box-sizing:border-box;border:0 solid #e5e7eb}:after,:before{--tw-content:""}:host,html{line-height:1.5;-webkit-text-size-adjust:100%;-moz-tab-size:4;-o-tab-size:4;tab-size:4;font-family:ui-sans-serif,system-ui,sans-serif,Apple Color Emoji,Segoe UI Emoji,Segoe UI Symbol,Noto Color Emoji;font-feature-settings:normal;font-variation-settings:normal;-webkit-tap-highlight-color:transparent}body{margin:0;line-height:inherit}hr{height:0;color:inherit;border-top-width:1px}abbr:where([title]){-webkit-text-decoration:underline dotted;text-decoration:underline dotted}h1,h2,h3,h4,h5,h6{font-size:inherit;font-weight:inherit}a{color:inherit;text-decoration:inherit}b,strong{font-weight:bolder}code,kbd,pre,samp{font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,Liberation Mono,Courier New,monospace;font-feature-settings:normal;font-variation-settings:normal;font-size:1em}small{font-size:80%}sub,sup{font-size:75%;line-height:0;position:relative;vertical-align:baseline}sub{bottom:-.25em}sup{top:-.5em}table{text-indent:0;border-color:inherit;border-collapse:collapse}button,input,optgroup,select,textarea{font-family:inherit;font-feature-settings:inherit;font-variation-settings:inherit;font-size:100%;font-weight:inherit;line-height:inherit;letter-spacing:inherit;color:inherit;margin:0;padding:0}button,select{text-transform:none}button,input:where([type=button]),input:where([type=reset]),input:where([type=submit]){-webkit-appearance:button;background-color:transparent;background-image:none}:-moz-focusring{outline:auto}:-moz-ui-invalid{box-shadow:none}progress{vertical-align:baseline}::-webkit-inner-spin-button,::-webkit-outer-spin-button{height:auto}[type=search]{-webkit-appearance:textfield;outline-offset:-2px}::-webkit-search-decoration{-webkit-appearance:none}::-webkit-file-upload-button{-webkit-appearance:button;font:inherit}summary{display:list-item}blockquote,dd,dl,figure,h1,h2,h3,h4,h5,h6,hr,p,pre{margin:0}fieldset{margin:0}fieldset,legend{padding:0}menu,ol,ul{list-style:none;margin:0;padding:0}dialog{padding:0}textarea{resize:vertical}input::-moz-placeholder,textarea::-moz-placeholder{opacity:1;color:#9ca3af}input::placeholder,textarea::placeholder{opacity:1;color:#9ca3af}[role=button],button{cursor:pointer}:disabled{cursor:default}audio,canvas,embed,iframe,img,object,svg,video{display:block;vertical-align:middle}img,video{max-width:100%;height:auto}[hidden]:where(:not([hidden=until-found])){display:none}.\\!container{width:100%!important}.container{width:100%}@media (min-width:640px){.\\!container{max-width:640px!important}.container{max-width:640px}}@media (min-width:768px){.\\!container{max-width:768px!important}.container{max-width:768px}}@media (min-width:1024px){.\\!container{max-width:1024px!important}.container{max-width:1024px}}@media (min-width:1280px){.\\!container{max-width:1280px!important}.container{max-width:1280px}}@media (min-width:1536px){.\\!container{max-width:1536px!important}.container{max-width:1536px}}.mx-auto{margin-left:auto;margin-right:auto}.mb-1{margin-bottom:.25rem}.mb-2{margin-bottom:.5rem}.mb-3{margin-bottom:.75rem}.mb-4{margin-bottom:1rem}.mb-6{margin-bottom:1.5rem}.mt-1{margin-top:.25rem}.mt-2{margin-top:.5rem}.mt-4{margin-top:1rem}.mt-6{margin-top:1.5rem}.block{display:block}.inline-block{display:inline-block}.inline{display:inline}.flex{display:flex}.table{display:table}.grid{display:grid}.hidden{display:none}.h-10{height:2.5rem}.h-11{height:2.75rem}.h-28{height:7rem}.h-4{height:1rem}.h-5{height:1.25rem}.h-6{height:1.5rem}.h-8{height:2rem}.max-h-40{max-height:10rem}.max-h-48{max-height:12rem}.max-h-64{max-height:16rem}.max-h-96{max-height:24rem}.max-h-\\[28rem\\]{max-height:28rem}.min-h-\\[calc\\(100vh-4rem\\)\\]{min-height:calc(100vh - 4rem)}.w-10{width:2.5rem}.w-11{width:2.75rem}.w-4{width:1rem}.w-5{width:1.25rem}.w-6{width:1.5rem}.w-64{width:16rem}.w-8{width:2rem}.w-full{width:100%}.min-w-0{min-width:0}.max-w-2xl{max-width:42rem}.max-w-screen-2xl{max-width:1536px}.flex-1{flex:1 1 0%}.shrink-0{flex-shrink:0}.cursor-pointer{cursor:pointer}.list-inside{list-style-position:inside}.list-decimal{list-style-type:decimal}.grid-cols-1{grid-template-columns:repeat(1,minmax(0,1fr))}.grid-cols-2{grid-template-columns:repeat(2,minmax(0,1fr))}.grid-cols-3{grid-template-columns:repeat(3,minmax(0,1fr))}.flex-wrap{flex-wrap:wrap}.items-start{align-items:flex-start}.items-center{align-items:center}.justify-center{justify-content:center}.justify-between{justify-content:space-between}.gap-2{gap:.5rem}.gap-3{gap:.75rem}.gap-4{gap:1rem}.gap-6{gap:1.5rem}.space-x-2>:not([hidden])~:not([hidden]){--tw-space-x-reverse:0;margin-right:calc(.5rem*var(--tw-space-x-reverse));margin-left:calc(.5rem*(1 - var(--tw-space-x-reverse)))}.space-y-1>:not([hidden])~:not([hidden]){--tw-space-y-reverse:0;margin-top:calc(.25rem*(1 - var(--tw-space-y-reverse)));margin-bottom:calc(.25rem*var(--tw-space-y-reverse))}.space-y-2>:not([hidden])~:not([hidden]){--tw-space-y-reverse:0;margin-top:calc(.5rem*(1 - var(--tw-space-y-reverse)));margin-bottom:calc(.5rem*var(--tw-space-y-reverse))}.space-y-3>:not([hidden])~:not([hidden]){--tw-space-y-reverse:0;margin-top:calc(.75rem*(1 - var(--tw-space-y-reverse)));margin-bottom:calc(.75rem*var(--tw-space-y-reverse))}.space-y-4>:not([hidden])~:not([hidden]){--tw-space-y-reverse:0;margin-top:calc(1rem*(1 - var(--tw-space-y-reverse)));margin-bottom:calc(1rem*var(--tw-space-y-reverse))}.space-y-5>:not([hidden])~:not([hidden]){--tw-space-y-reverse:0;margin-top:calc(1.25rem*(1 - var(--tw-space-y-reverse)));margin-bottom:calc(1.25rem*var(--tw-space-y-reverse))}.overflow-auto{overflow:auto}.overflow-hidden{overflow:hidden}.break-all{word-break:break-all}.rounded{border-radius:.25rem}.rounded-2xl{border-radius:1rem}.rounded-lg{border-radius:.5rem}.rounded-xl{border-radius:.75rem}.border{border-width:1px}.border-2{border-width:2px}.border-b{border-bottom-width:1px}.border-r{border-right-width:1px}.border-t{border-top-width:1px}.border-dashed{border-style:dashed}.border-amber-200{--tw-border-opacity:1;border-color:rgb(253 230 138/var(--tw-border-opacity,1))}.border-emerald-200{--tw-border-opacity:1;border-color:rgb(167 243 208/var(--tw-border-opacity,1))}.border-red-200{--tw-border-opacity:1;border-color:rgb(254 202 202/var(--tw-border-opacity,1))}.border-slate-300{--tw-border-opacity:1;border-color:rgb(203 213 225/var(--tw-border-opacity,1))}.border-violet-200{--tw-border-opacity:1;border-color:rgb(221 214 254/var(--tw-border-opacity,1))}.bg-amber-100{--tw-bg-opacity:1;background-color:rgb(254 243 199/var(--tw-bg-opacity,1))}.bg-amber-50{--tw-bg-opacity:1;background-color:rgb(255 251 235/var(--tw-bg-opacity,1))}.bg-emerald-100{--tw-bg-opacity:1;background-color:rgb(209 250 229/var(--tw-bg-opacity,1))}.bg-emerald-50{--tw-bg-opacity:1;background-color:rgb(236 253 245/var(--tw-bg-opacity,1))}.bg-emerald-600{--tw-bg-opacity:1;background-color:rgb(5 150 105/var(--tw-bg-opacity,1))}.bg-red-100{--tw-bg-opacity:1;background-color:rgb(254 226 226/var(--tw-bg-opacity,1))}.bg-red-50{--tw-bg-opacity:1;background-color:rgb(254 242 242/var(--tw-bg-opacity,1))}.bg-slate-100{--tw-bg-opacity:1;background-color:rgb(241 245 249/var(--tw-bg-opacity,1))}.bg-slate-50{--tw-bg-opacity:1;background-color:rgb(248 250 252/var(--tw-bg-opacity,1))}.bg-slate-900{--tw-bg-opacity:1;background-color:rgb(15 23 42/var(--tw-bg-opacity,1))}.bg-violet-100{--tw-bg-opacity:1;background-color:rgb(237 233 254/var(--tw-bg-opacity,1))}.bg-violet-50{--tw-bg-opacity:1;background-color:rgb(245 243 255/var(--tw-bg-opacity,1))}.bg-violet-600{--tw-bg-opacity:1;background-color:rgb(124 58 237/var(--tw-bg-opacity,1))}.bg-white{--tw-bg-opacity:1;background-color:rgb(255 255 255/var(--tw-bg-opacity,1))}.bg-gradient-to-br{background-image:linear-gradient(to bottom right,var(--tw-gradient-stops))}.from-violet-50{--tw-gradient-from:#f5f3ff var(--tw-gradient-from-position);--tw-gradient-to:rgba(245,243,255,0) var(--tw-gradient-to-position);--tw-gradient-stops:var(--tw-gradient-from),var(--tw-gradient-to)}.to-white{--tw-gradient-to:#fff var(--tw-gradient-to-position)}.p-10{padding:2.5rem}.p-3{padding:.75rem}.p-4{padding:1rem}.p-5{padding:1.25rem}.p-6{padding:1.5rem}.px-1{padding-left:.25rem;padding-right:.25rem}.px-2{padding-left:.5rem;padding-right:.5rem}.px-3{padding-left:.75rem;padding-right:.75rem}.px-4{padding-left:1rem;padding-right:1rem}.px-6{padding-left:1.5rem;padding-right:1.5rem}.py-0\\.5{padding-top:.125rem;padding-bottom:.125rem}.py-1{padding-top:.25rem;padding-bottom:.25rem}.py-1\\.5{padding-top:.375rem;padding-bottom:.375rem}.py-2{padding-top:.5rem;padding-bottom:.5rem}.py-3{padding-top:.75rem;padding-bottom:.75rem}.pt-1{padding-top:.25rem}.pt-3{padding-top:.75rem}.text-left{text-align:left}.text-center{text-align:center}.font-mono{font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,Liberation Mono,Courier New,monospace}.text-2xl{font-size:1.5rem;line-height:2rem}.text-\\[10px\\]{font-size:10px}.text-\\[11px\\]{font-size:11px}.text-base{font-size:1rem;line-height:1.5rem}.text-lg{font-size:1.125rem;line-height:1.75rem}.text-sm{font-size:.875rem;line-height:1.25rem}.text-xl{font-size:1.25rem;line-height:1.75rem}.text-xs{font-size:.75rem;line-height:1rem}.font-medium{font-weight:500}.font-semibold{font-weight:600}.uppercase{text-transform:uppercase}.tracking-tight{letter-spacing:-.025em}.tracking-widest{letter-spacing:.1em}.text-amber-700{--tw-text-opacity:1;color:rgb(180 83 9/var(--tw-text-opacity,1))}.text-amber-900{--tw-text-opacity:1;color:rgb(120 53 15/var(--tw-text-opacity,1))}.text-blue-700{--tw-text-opacity:1;color:rgb(29 78 216/var(--tw-text-opacity,1))}.text-emerald-300{--tw-text-opacity:1;color:rgb(110 231 183/var(--tw-text-opacity,1))}.text-emerald-800{--tw-text-opacity:1;color:rgb(6 95 70/var(--tw-text-opacity,1))}.text-emerald-900{--tw-text-opacity:1;color:rgb(6 78 59/var(--tw-text-opacity,1))}.text-red-600{--tw-text-opacity:1;color:rgb(220 38 38/var(--tw-text-opacity,1))}.text-red-800{--tw-text-opacity:1;color:rgb(153 27 27/var(--tw-text-opacity,1))}.text-slate-400{--tw-text-opacity:1;color:rgb(148 163 184/var(--tw-text-opacity,1))}.text-slate-500{--tw-text-opacity:1;color:rgb(100 116 139/var(--tw-text-opacity,1))}.text-slate-600{--tw-text-opacity:1;color:rgb(71 85 105/var(--tw-text-opacity,1))}.text-slate-700{--tw-text-opacity:1;color:rgb(51 65 85/var(--tw-text-opacity,1))}.text-slate-900{--tw-text-opacity:1;color:rgb(15 23 42/var(--tw-text-opacity,1))}.text-violet-800{--tw-text-opacity:1;color:rgb(91 33 182/var(--tw-text-opacity,1))}.text-white{--tw-text-opacity:1;color:rgb(255 255 255/var(--tw-text-opacity,1))}.underline{text-decoration-line:underline}.filter{filter:var(--tw-blur) var(--tw-brightness) var(--tw-contrast) var(--tw-grayscale) var(--tw-hue-rotate) var(--tw-invert) var(--tw-saturate) var(--tw-sepia) var(--tw-drop-shadow)}.transition{transition-property:color,background-color,border-color,text-decoration-color,fill,stroke,opacity,box-shadow,transform,filter,-webkit-backdrop-filter;transition-property:color,background-color,border-color,text-decoration-color,fill,stroke,opacity,box-shadow,transform,filter,backdrop-filter;transition-property:color,background-color,border-color,text-decoration-color,fill,stroke,opacity,box-shadow,transform,filter,backdrop-filter,-webkit-backdrop-filter;transition-timing-function:cubic-bezier(.4,0,.2,1);transition-duration:.15s}.hover\\:bg-black:hover{--tw-bg-opacity:1;background-color:rgb(0 0 0/var(--tw-bg-opacity,1))}.hover\\:bg-emerald-700:hover{--tw-bg-opacity:1;background-color:rgb(4 120 87/var(--tw-bg-opacity,1))}.hover\\:bg-slate-100:hover{--tw-bg-opacity:1;background-color:rgb(241 245 249/var(--tw-bg-opacity,1))}.hover\\:bg-slate-50:hover{--tw-bg-opacity:1;background-color:rgb(248 250 252/var(--tw-bg-opacity,1))}.hover\\:bg-violet-700:hover{--tw-bg-opacity:1;background-color:rgb(109 40 217/var(--tw-bg-opacity,1))}.hover\\:bg-white:hover{--tw-bg-opacity:1;background-color:rgb(255 255 255/var(--tw-bg-opacity,1))}.hover\\:underline:hover{text-decoration-line:underline}.disabled\\:cursor-not-allowed:disabled{cursor:not-allowed}.disabled\\:opacity-50:disabled{opacity:.5}@media (min-width:640px){.sm\\:inline{display:inline}}@media (min-width:768px){.md\\:grid-cols-4{grid-template-columns:repeat(4,minmax(0,1fr))}}@media (min-width:1024px){.lg\\:grid-cols-2{grid-template-columns:repeat(2,minmax(0,1fr))}}
 body { font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
@@ -88,6 +89,7 @@ function saveSettings() {
   localStorage.setItem(STORAGE_KEY, JSON.stringify(toStore));
   showAlert('Settings saved.', 'success');
   updateCredentialHint();
+  refreshApifyConnection();
 }
 
 function hasByokCredentials() {
@@ -270,6 +272,7 @@ async function api(method, path, options) {
     method: method,
     headers: headers,
   };
+  if (options.redirect) init.redirect = options.redirect;
   if (options.json !== undefined) init.body = JSON.stringify(options.json);
   else if (options.body !== undefined) init.body = options.body;
   var res = await fetch(url, init);
@@ -600,6 +603,44 @@ async function addApifySeed() {
   }
 }
 
+var apifyConnection = { configured: false, connected: false };
+
+async function refreshApifyConnection() {
+  var connection = { configured: false, connected: false };
+  try {
+    var response = await fetch('/auth/apify/status', { cache: 'no-store' });
+    if (response.ok) connection = await response.json();
+  } catch {}
+  apifyConnection = connection;
+  var connect = document.getElementById('apify-connect');
+  var disconnect = document.getElementById('apify-disconnect');
+  var note = document.getElementById('apify-connection-note');
+  var tokenFallback = document.getElementById('apify-token-fallback');
+  var available = connection.configured && !state.settings.backendUrl;
+  connect.classList.toggle('hidden', !available || connection.connected);
+  disconnect.classList.toggle('hidden', !connection.connected);
+  note.textContent = !connection.configured ? 'Apify sign-in is unavailable here. Use an API token.'
+    : state.settings.backendUrl ? 'Apify sign-in uses this site’s configured backend. For a backend override, use an API token.'
+    : connection.connected ? 'Apify is connected in this browser.'
+    : 'Apify requests full API access. Common Thread uses the connection to read completed runs.';
+  if (!available || (!connection.connected && document.getElementById('apify-token').value)) {
+    tokenFallback.open = true;
+  }
+}
+
+async function disconnectApify() {
+  var note = document.getElementById('apify-connection-note');
+  try {
+    var response = await fetch('/auth/apify/disconnect', { method: 'POST' });
+    if (!response.ok) throw new Error('Disconnect failed.');
+    apifyPreview = null;
+    await refreshApifyConnection();
+    updateWritableUi();
+  } catch {
+    note.textContent = 'Could not disconnect Apify. Try again.';
+  }
+}
+
 function previewApifyRun() { return reviewApifyRun(false); }
 function importApifyRun() { return reviewApifyRun(true); }
 
@@ -616,11 +657,19 @@ async function reviewApifyRun(confirmImport) {
     start: document.getElementById('apify-start').value,
     end: document.getElementById('apify-end').value,
   };
-  if (!token || !input.runId || !input.start || !input.end) {
-    status.textContent = 'Enter a run ID, both UTC dates, and an Apify token.';
+  if (!input.runId || !input.start || !input.end) {
+    status.textContent = 'Enter a run ID and both UTC dates.';
     return;
   }
-  var reviewKey = JSON.stringify(input);
+  if (!token) {
+    await refreshApifyConnection();
+    if (apifyImportBusy || state.investigationId !== investigationId || state.accessToken !== accessToken) return;
+    if (!apifyConnection.connected || state.settings.backendUrl) {
+      status.textContent = 'Connect Apify or enter an API token.';
+      return;
+    }
+  }
+  var reviewKey = JSON.stringify([input, Boolean(token)]);
   if (confirmImport) {
     if (!apifyPreview || apifyPreview.investigationId !== investigationId
         || apifyPreview.reviewKey !== reviewKey) {
@@ -635,7 +684,8 @@ async function reviewApifyRun(confirmImport) {
   status.textContent = confirmImport ? 'Importing…' : 'Reading the Apify run…';
   try {
     var data = await api('POST', '/investigations/' + encodeURIComponent(investigationId) + '/ingest/apify-run', {
-      json: input, headers: { 'X-Apify-Api-Token': token },
+      json: input, redirect: 'error',
+      headers: token ? { 'X-Apify-Api-Token': token } : { 'X-Apify-Connection': 'oauth' },
     });
     if (state.investigationId !== investigationId || state.accessToken !== accessToken) return;
     if (data.jobId) {
@@ -657,6 +707,7 @@ async function reviewApifyRun(confirmImport) {
   } catch (e) {
     if (state.investigationId === investigationId && state.accessToken === accessToken) {
       status.textContent = e.message;
+      if (!token) refreshApifyConnection();
     }
   } finally {
     apifyImportBusy = false;
@@ -999,6 +1050,8 @@ function init() {
     if (createBtn) createBtn.disabled = true;
   }
 
+  refreshApifyConnection();
+  window.addEventListener('focus', refreshApifyConnection);
   checkHealth();
 }
 
@@ -1206,6 +1259,17 @@ const HTML = `<!DOCTYPE html>
         <div class="mt-6 bg-white rounded-2xl border p-5">
           <h3 class="font-semibold mb-2">Import a completed Apify run</h3>
           <p class="text-sm text-slate-600 mb-4">Select the platform and enter a completed run from a supported Actor. Import uses active seeds and the selected UTC dates. Use the numeric Page ID for Facebook and the channel ID for YouTube comments. Use a scoped Apify token that can read the run and dataset.</p>
+          <div class="mb-4">
+            <a href="/auth/apify/start" target="_blank" rel="noopener noreferrer" id="apify-connect" class="hidden px-4 py-2 border rounded-xl text-sm">Connect Apify</a>
+            <button data-action="disconnectApify" id="apify-disconnect" class="hidden px-4 py-2 border rounded-xl text-sm">Disconnect Apify</button>
+            <p id="apify-connection-note" role="status" class="mt-2 text-sm text-slate-600"></p>
+            <details id="apify-token-fallback" class="mt-2 text-sm">
+              <summary>Use an API token</summary>
+              <label for="apify-token" class="block mt-2">Scoped Apify API token
+                <input id="apify-token" type="password" class="block w-full border rounded-lg p-2" autocomplete="off" maxlength="512">
+              </label>
+            </details>
+          </div>
           <div class="grid gap-3 lg:grid-cols-2">
             <label for="apify-platform" class="text-sm">Platform
               <select id="apify-platform" class="block w-full border rounded-lg p-2">
@@ -1221,9 +1285,6 @@ const HTML = `<!DOCTYPE html>
             </label>
             <label for="apify-run-id" class="text-sm">Run ID
               <input id="apify-run-id" class="block w-full border rounded-lg p-2" autocomplete="off" maxlength="128">
-            </label>
-            <label for="apify-token" class="text-sm">Apify API token
-              <input id="apify-token" type="password" class="block w-full border rounded-lg p-2" autocomplete="off" maxlength="512">
             </label>
             <label for="apify-start" class="text-sm">Start date (UTC)
               <input id="apify-start" type="date" class="block w-full border rounded-lg p-2">
@@ -1525,7 +1586,7 @@ function resolveBackend(env, url) {
 function proxyJson(status, obj) {
   return new Response(JSON.stringify(obj), {
     status,
-    headers: { 'content-type': 'application/json' },
+    headers: { 'content-type': 'application/json', 'cache-control': 'no-store' },
   });
 }
 
@@ -1533,6 +1594,8 @@ function proxyJson(status, obj) {
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
+    const oauthResponse = await handleApifyOAuth(request, env, url);
+    if (oauthResponse) return oauthResponse;
 
     if (request.method === 'GET' && url.pathname === '/') {
       const html = renderHtml(env);
@@ -1572,7 +1635,15 @@ export default {
       // resolveBackend); an untrusted override is rejected above before any fetch.
       const headers = buildProxyHeaders(request, decision.trusted);
       const apifyRoute = request.method === 'POST' && /^\/investigations\/[^/]+\/ingest\/apify-run$/.test(backendPath);
-      const apifyToken = apifyRoute && request.headers.get('X-Apify-Api-Token');
+      let apifyToken = apifyRoute && request.headers.get('X-Apify-Api-Token');
+      if (apifyRoute && !apifyToken && request.headers.get('X-Apify-Connection') === 'oauth') {
+        if (request.headers.get('Origin') !== url.origin || !decision.trusted || url.searchParams.has('backend')
+            || (!decision.viaBinding && targetUrl.protocol !== 'https:')) {
+          return proxyJson(403, { error: 'Apify sign-in requires this site’s trusted backend.' });
+        }
+        apifyToken = await apifySessionToken(request, env);
+        if (!apifyToken) return proxyJson(401, { error: 'Apify sign-in expired. Reconnect or use an API token.' });
+      }
       if (apifyToken) {
         if (!decision.trusted || (!decision.viaBinding && targetUrl.protocol !== 'https:'
             && !isLoopbackOrigin(targetUrl.origin))) {

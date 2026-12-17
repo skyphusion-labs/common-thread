@@ -16,11 +16,14 @@ enabled = true
 
 [observability.logs]
 enabled = true
-invocation_logs = true
+# Keep OAuth callback authorization codes out of invocation URL logs.
+invocation_logs = false
 
 # Fallback when no service binding (local dev or misconfigured binding)
 [vars]
 # DEFAULT_BACKEND_URL = "http://127.0.0.1:8787"
+# APIFY_OAUTH_ORIGIN = "https://common-thread.example.org"
+# Set APIFY_OAUTH_SESSION_SECRET as a Worker secret. See docs/DEPLOYMENT.md.
 #
 # Backend override policy (resolveBackend in worker.js, issue #66):
 # The UI 'Backend URL' field sends ?backend=<url> to the /api/proxy route. With

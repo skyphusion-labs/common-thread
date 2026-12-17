@@ -1427,7 +1427,7 @@ async function handleCompletedApifyRun(ctx: RouteContext): Promise<Response> {
     if (body instanceof Response) return body;
     const selection = parseApifyRunRequest(body);
     const token = request.headers.get('X-Apify-Api-Token') ?? '';
-    if (!/^[!-~]{1,512}$/.test(token)) {
+    if (!/^[!-~]{1,2700}$/.test(token)) {
       return send({ code: 'apify_token_required', error: 'Enter an Apify token with access to the run and dataset.' }, 400);
     }
     const db = resolveDatabase(env.DB);

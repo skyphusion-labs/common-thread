@@ -87,7 +87,10 @@ type Scope = Awaited<ReturnType<typeof loadApifyImportScope>>;
 async function readApify(path: string, token: string, signal: AbortSignal, byteLimit: number) {
   try {
     const response = await fetch(new URL(path, API_ORIGIN), {
-      headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
+      headers: {
+        Authorization: `Bearer ${token}`, Accept: 'application/json',
+        'X-Apify-Integration-Platform': 'Common Thread',
+      },
       redirect: 'error',
       cache: 'no-store',
       signal,

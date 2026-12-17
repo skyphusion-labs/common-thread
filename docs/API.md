@@ -464,6 +464,8 @@ Requires an active investigation, its capability token, and an Apify
 credential in the `X-Apify-Api-Token` header. Use a scoped credential that can
 read the run and dataset. The credential stays in request memory. This route
 imports a successful, completed run from an Actor in the table below.
+The browser can supply this credential through **Connect Apify** on a configured
+Web Worker. Direct API callers use the header.
 
 Send a run ID and UTC dates to preview an import:
 
