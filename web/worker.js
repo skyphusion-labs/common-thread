@@ -146,6 +146,8 @@ function updateWritableUi() {
   var attributeBtn = document.getElementById('attribute-btn');
   if (ingestBtn) ingestBtn.disabled = !writable || state.selectedFiles.length === 0;
   if (attributeBtn) attributeBtn.disabled = !writable || (PUBLIC_BYOK_ONLY && !hasByokCredentials());
+  var apifySeed = document.getElementById('apify-seed-add');
+  if (apifySeed) apifySeed.disabled = !writable || !requireInvestigationSilent() || apifySeedBusy;
   var apifyCheck = document.getElementById('apify-check');
   var apifyImport = document.getElementById('apify-import');
   if (apifyCheck) apifyCheck.disabled = !writable || !requireInvestigationSilent() || apifyImportBusy;
@@ -555,6 +557,48 @@ async function startIngest() {
 
 var apifyPreview = null;
 var apifyImportBusy = false;
+var apifySeedBusy = false;
+
+async function addApifySeed() {
+  if (apifySeedBusy || !requireWritableInvestigation()) return;
+  var investigationId = state.investigationId;
+  var accessToken = state.accessToken;
+  var accountField = document.getElementById('apify-seed-account');
+  var basisField = document.getElementById('apify-seed-basis');
+  var platform = document.getElementById('apify-platform').value;
+  var account = accountField.value.trim().replace(/^@/, '');
+  var basis = basisField.value.trim();
+  var status = document.getElementById('apify-seed-status');
+  if (!account || !basis) {
+    status.textContent = 'Enter an account identifier and your reason for including it.';
+    return;
+  }
+  if (!(platform === 'youtube' && /^UC[\\w-]{22}$/.test(account))) account = account.toLowerCase();
+  if (platform === 'reddit') account = account.replace(/^u\\//, '');
+  if (platform === 'facebook' && !/^\\d+$/.test(account)) {
+    status.textContent = 'Enter the numeric ID of a public Facebook Page.';
+    return;
+  }
+  apifySeedBusy = true;
+  updateWritableUi();
+  try {
+    await api('POST', '/investigations/' + encodeURIComponent(investigationId) + '/seeds', {
+      json: { account: account, platform: platform, basis_statement: basis },
+    });
+    if (state.investigationId !== investigationId || state.accessToken !== accessToken) return;
+    accountField.value = '';
+    basisField.value = '';
+    apifyPreview = null;
+    status.textContent = 'Seed saved.';
+    loadSeeds();
+    loadSummary();
+  } catch (e) {
+    if (state.investigationId === investigationId && state.accessToken === accessToken) status.textContent = e.message;
+  } finally {
+    apifySeedBusy = false;
+    updateWritableUi();
+  }
+}
 
 function previewApifyRun() { return reviewApifyRun(false); }
 function importApifyRun() { return reviewApifyRun(true); }
@@ -567,6 +611,7 @@ async function reviewApifyRun(confirmImport) {
   var token = tokenField.value.trim();
   var status = document.getElementById('apify-import-status');
   var input = {
+    platform: document.getElementById('apify-platform').value,
     runId: document.getElementById('apify-run-id').value.trim(),
     start: document.getElementById('apify-start').value,
     end: document.getElementById('apify-end').value,
@@ -602,7 +647,7 @@ async function reviewApifyRun(confirmImport) {
       return;
     }
     var coverage = data.provenance;
-    status.textContent = coverage.accepted + ' matching posts from ' + coverage.scanned
+    status.textContent = coverage.accepted + ' matching evidence rows from ' + coverage.scanned
       + ' rows checked. ' + coverage.excluded + ' excluded. '
       + 'Effective UTC window: ' + coverage.time_bounds.start + ' to ' + coverage.time_bounds.end + '. '
       + 'Partial collection.' + (coverage.truncated ? ' Dataset row limit reached.' : '');
@@ -1160,8 +1205,20 @@ const HTML = `<!DOCTYPE html>
 
         <div class="mt-6 bg-white rounded-2xl border p-5">
           <h3 class="font-semibold mb-2">Import a completed Apify run</h3>
-          <p class="text-sm text-slate-600 mb-4">Import public posts from API Dojo's X scraper for your active X seeds. Use a scoped Apify token that can read the run and its dataset. The token stays in this tab until you import or close it.</p>
+          <p class="text-sm text-slate-600 mb-4">Select the platform and enter a completed run from a supported Actor. Import uses active seeds and the selected UTC dates. Use the numeric Page ID for Facebook and the channel ID for YouTube comments. Use a scoped Apify token that can read the run and dataset.</p>
           <div class="grid gap-3 lg:grid-cols-2">
+            <label for="apify-platform" class="text-sm">Platform
+              <select id="apify-platform" class="block w-full border rounded-lg p-2">
+                <option value="twitter">X</option>
+                <option value="instagram">Instagram</option>
+                <option value="reddit">Reddit</option>
+                <option value="bluesky">Bluesky</option>
+                <option value="mastodon">Mastodon</option>
+                <option value="tiktok">TikTok</option>
+                <option value="youtube">YouTube</option>
+                <option value="facebook">Facebook public Pages</option>
+              </select>
+            </label>
             <label for="apify-run-id" class="text-sm">Run ID
               <input id="apify-run-id" class="block w-full border rounded-lg p-2" autocomplete="off" maxlength="128">
             </label>
@@ -1175,6 +1232,19 @@ const HTML = `<!DOCTYPE html>
               <input id="apify-end" type="date" class="block w-full border rounded-lg p-2">
             </label>
           </div>
+          <details class="mt-4 text-sm">
+            <summary>Add a seed for this platform</summary>
+            <div class="grid gap-3 mt-2 lg:grid-cols-2">
+              <label for="apify-seed-account">Public account identifier
+                <input id="apify-seed-account" class="block w-full border rounded-lg p-2" maxlength="191">
+              </label>
+              <label for="apify-seed-basis">Basis for inclusion
+                <input id="apify-seed-basis" class="block w-full border rounded-lg p-2" maxlength="1000">
+              </label>
+            </div>
+            <button data-action="addApifySeed" id="apify-seed-add" class="mt-2 px-4 py-2 border rounded-xl text-sm disabled:opacity-50" disabled>Add seed</button>
+            <p id="apify-seed-status" role="status" class="mt-2 text-slate-600"></p>
+          </details>
           <div class="mt-4 flex gap-2">
             <button data-action="previewApifyRun" id="apify-check" class="px-4 py-2 border rounded-xl text-sm disabled:opacity-50" disabled>Preview run</button>
             <button data-action="importApifyRun" id="apify-import" class="px-4 py-2 bg-emerald-600 text-white rounded-xl text-sm disabled:opacity-50" disabled>Import into investigation</button>

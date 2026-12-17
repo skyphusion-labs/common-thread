@@ -86,7 +86,6 @@ import {
   EmptyApifyIngestError,
   ApifyPlatformMismatchError,
   ingestApify,
-  ingestApifyTwitter,
   completedApifyJobId,
   readCompletedApifyJob,
   ingestApifyPlatform,
@@ -1448,10 +1447,10 @@ async function handleCompletedApifyRun(ctx: RouteContext): Promise<Response> {
       throw new ApifyRunImportError('stale_apify_preview', 409, 'The dataset or scope changed. Review the import again.');
     }
     if (!items.length) {
-      throw new ApifyRunImportError('empty_apify_import', 422, 'No posts matched the active X seeds and selected dates.');
+      throw new ApifyRunImportError('empty_apify_import', 422, 'No evidence rows matched the active seeds and selected dates.');
     }
 
-    const result = await ingestApifyTwitter(env, investigationId, items, {
+    const result = await ingestApifyPlatform(selection.platform, env, investigationId, items, {
       encKey, expectedAccessTokenHash: capHash,
       accessToken: extractAccessToken(request, ctx.url) ?? undefined,
       completedApifyRun: { provenance, selection, scope: initial.scope.identity },

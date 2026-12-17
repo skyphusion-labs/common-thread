@@ -3,13 +3,12 @@ import { readTextCell } from '../crypto/feature-cells';
 import type { TransactionHandle } from '../db';
 import { parseInvestigationMetadata } from '../investigations/metadata';
 import { readRequestBytes } from '../workers/request-body';
-import { normalizeTwitterHandle, tweetId, tweetText } from './apify-tweet-fields';
-import { parseApifyTwitterItems } from './apify-twitter-parser';
+import { apifyRunActor, normalizeApifySeed, twitterUserScope, type TwitterUserScope } from './apify-run-actors';
 import { DEFAULT_MAX_JSON_BODY_BYTES } from './collect-limit';
-import { isRecord } from './platform-detect';
+import { isRecord, type DetectedPlatform } from './platform-detect';
 
 const API_ORIGIN = 'https://api.apify.com';
-const TWITTER_ACTOR_ID = 'nfp1fpt5gUlBwPcor'; // apidojo~twitter-scraper-lite
+const PLATFORMS: readonly DetectedPlatform[] = ['twitter', 'instagram', 'reddit', 'bluesky', 'mastodon', 'tiktok', 'youtube', 'facebook'];
 const PAGE_SIZE = 100;
 export const MAX_APIFY_IMPORT_ITEMS = 500;
 
@@ -42,21 +41,28 @@ export function parseApifyRunRequest(body: unknown) {
   if (digest !== undefined && (typeof digest !== 'string' || !/^[a-f0-9]{64}$/.test(digest))) {
     throw new ApifyRunImportError('invalid_preview', 400, 'Review the import preview first.');
   }
-  return { runId: body.runId, start, end, previewDigest: digest };
+  const platform = body.platform === undefined ? 'twitter' : body.platform;
+  if (typeof platform !== 'string' || !PLATFORMS.includes(platform as DetectedPlatform)) {
+    throw new ApifyRunImportError('unsupported_apify_platform', 400, 'Select a supported Apify platform.');
+  }
+  return { runId: body.runId, platform: platform as DetectedPlatform, start, end, previewDigest: digest };
 }
 
-type Selection = ReturnType<typeof parseApifyRunRequest>;
+export type ApifyRunSelection = ReturnType<typeof parseApifyRunRequest>;
 
 export async function loadApifyImportScope(
-  tx: TransactionHandle, investigationId: string, encKey: CryptoKey | null, selection: Pick<Selection, 'start' | 'end'>
+  tx: TransactionHandle, investigationId: string, encKey: CryptoKey | null, selection: Pick<ApifyRunSelection, 'platform' | 'start' | 'end'>
 ) {
+  const { platform } = selection;
   const seedRows = await tx.prepare(
-    "SELECT account_identifier FROM seed_accounts WHERE investigation_id = ? AND platform = 'twitter' AND removed_at IS NULL"
-  ).bind(investigationId).all<{ account_identifier: string }>();
-  const handles = new Set((seedRows.results ?? []).map((row) => normalizeTwitterHandle(row.account_identifier)));
-  handles.delete(null);
+    "SELECT account_identifier FROM seed_accounts WHERE investigation_id = ? AND platform = ? AND removed_at IS NULL"
+  ).bind(investigationId, platform).all<{ account_identifier: string }>();
+  const handles = new Set((seedRows.results ?? []).map((row) => normalizeApifySeed(platform, row.account_identifier)).filter(Boolean));
   if (!handles.size) {
-    throw new ApifyRunImportError('no_twitter_seeds', 400, 'Add an active X seed before importing a run.');
+    throw new ApifyRunImportError(
+      platform === 'twitter' ? 'no_twitter_seeds' : 'no_apify_seeds', 400,
+      'Add an active seed for the selected platform before importing a run.',
+    );
   }
 
   const row = await tx.prepare('SELECT metadata_json FROM investigations WHERE id = ?')
@@ -71,8 +77,8 @@ export async function loadApifyImportScope(
     throw new ApifyRunImportError('outside_investigation_window', 400, 'The dates fall outside the investigation window.');
   }
   return {
-    handles, start, end,
-    identity: JSON.stringify([[...handles].sort(), start, end]),
+    platform, handles, start, end,
+    identity: JSON.stringify([platform, [...handles].sort(), start, end]),
   };
 }
 
@@ -103,46 +109,32 @@ async function readApify(path: string, token: string, signal: AbortSignal, byteL
   }
 }
 
-function sourcePostUrl(value: unknown, account: string, id: string): string | null {
-  if (typeof value !== 'string') return null;
-  try {
-    const url = new URL(value);
-    if (url.protocol !== 'https:' || !['x.com', 'twitter.com', 'www.x.com', 'www.twitter.com'].includes(url.host)
-        || url.username || url.password || url.pathname.toLowerCase() !== `/${account}/status/${id}`) return null;
-    return url.origin + url.pathname;
-  } catch {
-    return null;
-  }
-}
-
-function projectRows(rows: unknown[], scope: Scope) {
-  return parseApifyTwitterItems(rows).flatMap(({ account, collectedAt, tweet }) => {
-    const id = tweetId(tweet);
-    const at = typeof collectedAt === 'string' ? Date.parse(collectedAt) : NaN;
-    if (!id || !/^\d{1,32}$/.test(id) || !scope.handles.has(account) || !(at >= scope.start && at < scope.end)) {
-      return [];
-    }
-    const url = sourcePostUrl(tweet.url ?? tweet.twitterUrl, account, id);
-    if (!url) return [];
-    const text = tweetText(tweet);
-    return [{
-      type: 'tweet' as const, id, url, createdAt: new Date(at).toISOString(),
-      ...(typeof text === 'string' ? { text } : {}),
-      author: { userName: account },
-    }];
-  });
-}
-
 export async function prepareCompletedApifyRun(runId: string, token: string, scope: Scope, maxItems: number) {
   const signal = AbortSignal.timeout(20_000);
   const { data: response } = await readApify(`/v2/actor-runs/${runId}`, token, signal, DEFAULT_MAX_JSON_BODY_BYTES);
   const run = isRecord(response) ? response.data : null;
-  if (!isRecord(run) || run.id !== runId || run.actId !== TWITTER_ACTOR_ID
-      || !validId(run.buildId) || !validId(run.defaultDatasetId)) {
-    throw new ApifyRunImportError('unsupported_apify_run', 422, 'This run does not match the supported X Actor.');
+  const actor = isRecord(run) ? apifyRunActor(run.actId) : undefined;
+  if (!isRecord(run) || run.id !== runId || !actor || actor.platform !== scope.platform
+      || !validId(run.actId) || !validId(run.buildId) || !validId(run.defaultDatasetId)) {
+    throw new ApifyRunImportError('unsupported_apify_run', 422, 'This run does not match an approved Actor for the selected platform.');
   }
   if (run.status !== 'SUCCEEDED') {
     throw new ApifyRunImportError('apify_run_incomplete', 409, 'Use a run that completed successfully in Apify.');
+  }
+
+  let userScope: TwitterUserScope | undefined;
+  if (run.actId === 'V38PZzpEgOfeeWvZY') {
+    if (!validId(run.defaultKeyValueStoreId)) {
+      throw new ApifyRunImportError('unsupported_apify_run', 422, 'The X user run has no verifiable input.');
+    }
+    const { data: input } = await readApify(
+      `/v2/key-value-stores/${run.defaultKeyValueStoreId}/records/INPUT`, token, signal, 64 * 1024,
+    );
+    userScope = twitterUserScope(input, scope.handles) ?? undefined;
+    if (!userScope) {
+      throw new ApifyRunImportError('unsupported_apify_input', 422,
+        'Use one active X seed and explicitly select a profile, followers, or following run with retweeters disabled.');
+    }
   }
 
   // Read one item beyond the cap to distinguish a full page from truncation.
@@ -161,11 +153,23 @@ export async function prepareCompletedApifyRun(runId: string, token: string, sco
   }
 
   const scanned = rows.slice(0, maxItems);
-  const items = projectRows(scanned, scope);
+  const finishedAt = typeof run.finishedAt === 'string' ? Date.parse(run.finishedAt) : NaN;
+  const items: Record<string, unknown>[] = [];
+  const seen = new Set<string>();
+  for (const row of scanned) {
+    if (!isRecord(row) || row.error || row.noResults) continue;
+    const post = actor.project(row, scope.handles, finishedAt, userScope);
+    if (!post || !scope.handles.has(post.account) || !(post.at >= scope.start && post.at < scope.end)
+        || seen.has(post.id)) continue;
+    seen.add(post.id);
+    items.push(post.row);
+  }
   const provenance = {
-    actor_id: TWITTER_ACTOR_ID, build_id: run.buildId, run_id: runId, dataset_id: run.defaultDatasetId,
+    platform: scope.platform,
+    actor_id: run.actId, build_id: run.buildId, run_id: runId, dataset_id: run.defaultDatasetId,
     time_bounds: { start: new Date(scope.start).toISOString(), end: new Date(scope.end).toISOString() },
     coverage: 'partial' as const,
+    ...(userScope ? { snapshot_kind: userScope.mode } : {}),
     scanned: scanned.length, accepted: items.length, excluded: scanned.length - items.length,
     truncated: rows.length > maxItems,
   };

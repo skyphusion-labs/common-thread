@@ -86,6 +86,13 @@ export function splitApifyPayload(payload: unknown): SplitApifyPayload {
   return out;
 }
 
+/** Only for rows already projected by a registered completed-run Actor adapter. */
+export function splitValidatedApifyRun(payload: unknown, platform: DetectedPlatform): SplitApifyPayload {
+  const out = splitApifyPayload([]);
+  out[platform] = flattenPayloadItems(payload);
+  return out;
+}
+
 export function flattenPayloadItems(payload: unknown): unknown[] {
   if (Array.isArray(payload)) return payload;
   if (!isRecord(payload)) return payload == null ? [] : [payload];

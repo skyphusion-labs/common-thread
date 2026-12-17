@@ -463,31 +463,51 @@ when `INGEST_WORKFLOW` is bound; inline otherwise).
 Requires an active investigation, its capability token, and an Apify
 credential in the `X-Apify-Api-Token` header. Use a scoped credential that can
 read the run and dataset. The credential stays in request memory. This route
-reads an existing run from API Dojo's X scraper.
+imports a successful, completed run from an Actor in the table below.
 
 Send a run ID and UTC dates to preview an import:
 
 ```json
-{"runId":"ExampleRunId","start":"2026-12-01","end":"2026-12-08"}
+{"platform":"instagram","runId":"ExampleRunId","start":"2026-12-01","end":"2026-12-08"}
 ```
 
-The start is inclusive. The end is exclusive. The preview intersects these
-dates with the investigation's time bounds and accepts posts from active X
-seeds. It reads up to 500 dataset rows, or the operator's ingest item limit if
-lower, plus one row to check for truncation. Dataset reads have an 8 MiB total
-byte limit and share a 20-second timeout with the run metadata request.
+The start is inclusive. The end is exclusive. Omit `platform` for an X run.
+The preview intersects the dates with the investigation's bounds. It accepts
+rows for active seeds on the selected platform and deduplicates source IDs.
+A profile or list snapshot uses the run's finish time for the date check.
+It reads up to 500 dataset rows, or the operator's ingest item limit if lower,
+plus one row to check for truncation. Dataset reads have an 8 MiB total byte
+limit and share a 20-second timeout with the run metadata request.
 The response includes the Actor build, coverage counts and `previewDigest`.
 A preview makes no evidence writes.
 
 To confirm, add `previewDigest` to the same request. If the reviewed
 projection or scope changed, the API returns `409 stale_apify_preview`.
-The archive keeps the scoped post IDs, source URLs, timestamps, text and
-author handles. The manifest records the Apify run, build, dataset, window,
+The archive keeps the projected source fields needed for evidence.
+The manifest records the platform, Actor, build, run, dataset, window,
 preview hash and counts. Imported timelines are partial collections.
 
 Confirmation returns an ingest `jobId`. Repeating the request for the same
 run in the same investigation returns the existing job, including failed
 jobs. Check it with [ingest job status](#get-investigationsidingest-jobsjob_id).
+
+| `platform` | Allowed Actor | Seed identifier |
+| --- | --- | --- |
+| `twitter` | `apidojo/twitter-scraper-lite`, `apidojo/twitter-user-scraper` | X handle |
+| `instagram` | `apify/instagram-post-scraper` | Instagram handle |
+| `reddit` | `trudax/reddit-scraper-lite`, `harshmaur/reddit-user-scraper` | Reddit username |
+| `bluesky` | `cryptosignals/bluesky-scraper` | Full Bluesky handle |
+| `mastodon` | `newpo/mastodon-scraper` | Full `user@instance` |
+| `tiktok` | `clockworks/tiktok-profile-scraper`, `clockworks/tiktok-scraper` | TikTok handle |
+| `youtube` | `streamers/youtube-scraper`, `datasaurus/youtube-comments` | Channel ID, or handle for uploads. Comments require the author channel ID and an absolute timestamp. |
+| `facebook` | `apify/facebook-posts-scraper` | Numeric ID of a public Page |
+
+Use a single active `twitterHandles` seed for an X user run. Set `getFollowers`,
+`getFollowing`, and `getRetweeters` explicitly. Disable retweeters and choose
+at most one relationship direction. The scoped credential must be able to
+read the run's `INPUT` record to verify ownership and direction. Imported list
+samples stay in the archive as partial observations. They do not feed
+full-set overlap features.
 
 ### `POST /investigations/:id/ingest/apify-twitter`
 

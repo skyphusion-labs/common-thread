@@ -11,6 +11,7 @@ import { env, testDb } from '../helpers/test-env';
 const run = {
   id: 'FixtureRun', actId: 'nfp1fpt5gUlBwPcor', status: 'SUCCEEDED',
   buildId: 'FixtureBuild', defaultDatasetId: 'FixtureDataset',
+  finishedAt: '2026-12-05T12:00:00Z', defaultKeyValueStoreId: 'FixtureStore',
 };
 const token = 'fixture-scoped-apify-token';
 const input = { runId: run.id, start: '2026-12-01', end: '2026-12-08' };
@@ -23,13 +24,14 @@ function post(id: string, userName = 'example', createdAt = '2026-12-03T12:00:00
   };
 }
 
-function provide(rows: unknown[], metadata: typeof run = run, datasetStatus = 200) {
+function provide(rows: unknown[], metadata: typeof run = run, datasetStatus = 200, runInput?: unknown) {
   const fetcher = vi.fn(async (url: URL, options: RequestInit) => {
     expect(url.origin).toBe('https://api.apify.com');
     expect(url.href).not.toContain(token);
     expect(options.headers).toMatchObject({ Authorization: `Bearer ${token}` });
     expect(options.redirect).toBe('error');
     if (url.pathname === '/v2/actor-runs/FixtureRun') return Response.json({ data: metadata });
+    if (url.pathname === '/v2/key-value-stores/FixtureStore/records/INPUT') return Response.json(runInput);
     expect(url.pathname).toBe('/v2/datasets/FixtureDataset/items');
     const offset = Number(url.searchParams.get('offset'));
     const limit = Number(url.searchParams.get('limit'));
@@ -39,13 +41,17 @@ function provide(rows: unknown[], metadata: typeof run = run, datasetStatus = 20
   return fetcher;
 }
 
-async function setup(opts: { encrypted?: boolean; status?: 'sealed'; bounded?: boolean } = {}) {
+async function setup(opts: {
+  encrypted?: boolean; status?: 'sealed'; bounded?: boolean; platform?: string; account?: string;
+} = {}) {
   const db = testDb();
   const id = 'apify-run-' + crypto.randomUUID();
   const { accessToken, encKey } = await createInvestigation(db, {
     id, encrypted: opts.encrypted, status: opts.status,
   });
-  await addSeedAccount(db, { investigationId: id, platform: 'twitter', account: 'example' });
+  await addSeedAccount(db, {
+    investigationId: id, platform: opts.platform ?? 'twitter', account: opts.account ?? 'example',
+  });
   if (opts.bounded) {
     const res = await worker.fetch(new Request(`http://local/investigations/${id}/metadata`, {
       method: 'PATCH',
@@ -63,7 +69,7 @@ async function setup(opts: { encrypted?: boolean; status?: 'sealed'; bounded?: b
         Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json',
         'X-Apify-Api-Token': token,
       },
-      body: JSON.stringify({ ...input, previewDigest }),
+      body: JSON.stringify({ ...input, platform: opts.platform, previewDigest }),
     }), { ...env, ...overrides });
   const jobs = () => db.prepare('SELECT job_id, raw_file_hashes FROM ingest_jobs WHERE investigation_id = ?')
     .bind(id).all<{ job_id: string; raw_file_hashes: string }>();
@@ -203,4 +209,154 @@ it.each([
   expect(await response.json()).toMatchObject({ code });
   expect(fetcher).toHaveBeenCalledTimes(calls);
   expect((await jobs()).results).toEqual([]);
+});
+
+const date = '2026-12-03T12:00:00Z';
+const prose = 'This is a public note about the same release. It contains text for our archive fixture.';
+const channel = 'UC1234567890123456789012';
+
+it.each([
+  {
+    platform: 'instagram', actor: 'nH2AHrwxeTRJoN5hX', account: 'example', tool: 'apify-instagram-timeline',
+    row: { ownerUsername: 'example', ownerId: '27', caption: prose, id: '21', timestamp: date, url: 'https://www.instagram.com/p/abc/' },
+    excluded: { ownerUsername: 'outsider' },
+  },
+  {
+    platform: 'reddit', actor: 'oAuCIx3ItNrs2okjQ', account: 'example', tool: 'apify-reddit-listing',
+    row: { username: 'example', dataType: 'post', id: 't3_abc', createdAt: date, title: prose, communityName: 'r/release', url: 'https://www.reddit.com/r/release/comments/abc/test/' },
+    excluded: { createdAt: undefined, scrapedAt: date },
+  },
+  {
+    platform: 'bluesky', actor: 'WAJfBnZBYR9mJrk5d', account: 'example.bsky.social', tool: 'apify-bluesky-timeline',
+    row: { authorHandle: 'example.bsky.social', authorDid: 'did:plc:fixture', uri: 'at://did:plc:fixture/app.bsky.feed.post/123', text: prose, createdAt: date },
+    excluded: { isRepost: true },
+  },
+  {
+    platform: 'mastodon', actor: 'mm751dQreQaigh0aR', account: 'example@social.example', tool: 'apify-mastodon-timeline',
+    row: { author: { acct: 'example@social.example' }, uri: 'https://social.example/users/example/statuses/10', url: 'https://social.example/@example/10', id: '10', text: prose, createdAt: date },
+    excluded: { author: { acct: 'example@other.example' } },
+  },
+  {
+    platform: 'tiktok', actor: '0FXVyOXXEmdGcV88a', account: 'example', tool: 'apify-tiktok-timeline',
+    row: { authorMeta: { name: 'example', id: '27' }, id: '100', text: prose, createTimeISO: date, webVideoUrl: 'https://www.tiktok.com/@example/video/100' },
+    excluded: { webVideoUrl: 'https://www.tiktok.com/@outsider/video/100' },
+  },
+  {
+    platform: 'youtube', actor: 'h7sDV53CddomktSi5', account: 'example', tool: 'apify-youtube-timeline',
+    row: { channelUsername: '@example', channelId: channel, title: prose, text: 'A video description.', id: 'abcdefghijk', date, url: 'https://www.youtube.com/watch?v=abcdefghijk' },
+    excluded: { channelUsername: '@outsider' },
+  },
+  {
+    platform: 'youtube', actor: 'Dmwhbpqwqy1xWKw4t', account: channel, tool: 'apify-youtube-timeline',
+    row: { authorChannelId: channel, author: '@display', channelId: 'UCunsupported', comment: prose, id: 'Uabc', videoId: 'abcdefghijk', publishedAt: date },
+    excluded: { authorChannelId: 'UCabcdefghijklmnopqrstuv', channelId: channel },
+  },
+  {
+    platform: 'facebook', actor: 'KoJrdxJCTtpon81KY', account: '42', tool: 'apify-facebook-timeline',
+    row: { user: { id: '42', name: 'Same name' }, facebookId: '42', facebookUrl: 'https://www.facebook.com/example', topLevelUrl: 'https://www.facebook.com/42/posts/9', postId: '9', url: 'https://www.facebook.com/example/posts/pfbid123', time: date, text: prose },
+    excluded: { user: { id: '55', name: 'Same name' } },
+  },
+])('imports scoped $platform rows from $actor and emits timeline features', async ({ platform, actor, account, row, excluded, tool }) => {
+  const { id, db, dispatch, jobs } = await setup({ platform, account });
+  provide([{ ...row, ...excluded }], { ...run, actId: actor });
+  const excludedPreview = await dispatch();
+  expect(excludedPreview.status).toBe(200);
+  expect(await excludedPreview.json()).toMatchObject({ provenance: { accepted: 0, excluded: 1 } });
+  const fetcher = provide([
+    { ...row, privateField: 'omit me' },
+    { ...row, ...excluded },
+    row,
+  ], { ...run, actId: actor });
+  const preview = await dispatch();
+  expect(preview.status).toBe(200);
+  const { previewDigest, provenance } = await preview.json();
+  expect(provenance).toMatchObject({ platform, accepted: 1, scanned: 3, excluded: 2, coverage: 'partial' });
+  expect((await jobs()).results).toEqual([]);
+  expect((await dispatch(previewDigest)).status).toBe(200);
+  expect(fetcher).toHaveBeenCalledTimes(4);
+  const [job] = (await jobs()).results!;
+  const [hash] = JSON.parse(job.raw_file_hashes);
+  const archived = await openArchiveStore(env.ARCHIVE, id, null).get(hash, 'json');
+  expect(new TextDecoder().decode(archived!.bytes)).not.toContain('omit me');
+  const manifest = await new ManifestStore({ bucket: env.ARCHIVE, investigationId: id }).list();
+  expect(manifest.find((entry) => entry.collectionMethod.tool === tool)).toMatchObject({
+    account, collectionMethod: { platform, config: { coverage: 'partial' } },
+  });
+  expect(manifest.find((entry) => entry.collectionMethod.tool === 'apify-run-import')?.collectionMethod.config)
+    .toMatchObject(provenance);
+  const features = await db.prepare('SELECT DISTINCT feature_category FROM account_features WHERE investigation_id = ? AND platform = ? AND account_identifier = ?')
+    .bind(id, platform, account).all<{ feature_category: string }>();
+  expect(features.results?.map(({ feature_category }) => feature_category)).toEqual(expect.arrayContaining(['stylometric', 'temporal']));
+});
+
+it('archives an encrypted Reddit profile through the same Workflow and extracts its metadata', async () => {
+  const { id, db, encKey, dispatch } = await setup({ encrypted: true, platform: 'reddit' });
+  provide([{
+    dataType: 'user_profile', username: 'example', profileUrl: 'https://www.reddit.com/user/example/',
+    linkKarma: 42, commentKarma: 51, createdAt: '2018-05-10T00:00:00Z', hasVerifiedEmail: true,
+  }], { ...run, actId: 'UaMkJSpiRgiJDWVML' });
+  const { previewDigest, provenance } = await (await dispatch()).json();
+  expect(provenance.accepted).toBe(1);
+  const create = vi.fn(async (_options: { id: string; params: IngestWorkflowParams }) => ({}));
+  const overrides = {
+    INGEST_WORKFLOW: { create } as unknown as Workflow,
+    WORKFLOW_HANDOFF_SECRET: 'synthetic-workflow-key-for-test-fixture',
+    MANIFEST_COORDINATOR: fakeCoordinatorNamespace(env.ARCHIVE),
+  };
+  expect((await dispatch(previewDigest, overrides)).status).toBe(202);
+  const { params } = create.mock.calls[0][0];
+  const ops = createIngestOps(db, { ARCHIVE: env.ARCHIVE, ...overrides });
+  const clock = await ops.claim(params);
+  expect(await ops.plan(params)).toEqual({ platforms: ['reddit'] });
+  const batch = { index: 0, platform: 'reddit', stepName: 'archive-reddit' };
+  const archived = await ops.archive(params, clock, batch);
+  expect(archived.seedsRegistered).toBe(0);
+  await ops.extract(params, clock, { ...batch, stepName: 'extract-reddit' }, archived);
+  await ops.finish(params, 1);
+  const manifest = await new ManifestStore({ bucket: env.ARCHIVE, investigationId: id, encKey }).list();
+  expect(manifest.find((entry) => entry.collectionMethod.tool === 'apify-reddit-profile')?.account).toBe('example');
+  const features = await db.prepare("SELECT feature_name FROM account_features WHERE investigation_id = ? AND feature_category = 'account_metadata'")
+    .bind(id).all<{ feature_name: string }>();
+  expect(features.results?.map(({ feature_name }) => feature_name)).toContain('link_karma');
+});
+
+it.each(['follower', 'following', 'profile'])('imports a scoped X user %s snapshot', async (mode) => {
+  const { id, db, dispatch } = await setup();
+  provide([
+    { type: 'user', userName: mode === 'profile' ? 'example' : 'member', description: prose, followers: 80 },
+    { type: 'user', userName: 'outsider', followerOf: 'unrelated', description: 'Do not retain.' },
+  ], { ...run, actId: 'V38PZzpEgOfeeWvZY' }, 200, {
+    twitterHandles: ['example'], getRetweeters: false,
+    getFollowers: mode === 'follower', getFollowing: mode === 'following',
+  });
+  const { previewDigest, provenance } = await (await dispatch()).json();
+  expect(provenance).toMatchObject({ accepted: 1, snapshot_kind: mode });
+  expect((await dispatch(previewDigest)).status).toBe(200);
+  const manifest = await new ManifestStore({ bucket: env.ARCHIVE, investigationId: id }).list();
+  const tool = mode === 'follower' ? 'apify-twitter-followers' : 'apify-twitter-' + mode;
+  expect(manifest.find((entry) => entry.collectionMethod.tool === tool)).toMatchObject({ account: 'example' });
+  if (mode !== 'profile') {
+    const features = await db.prepare("SELECT feature_name FROM account_features WHERE investigation_id = ? AND feature_category = 'network'")
+      .bind(id).all();
+    expect(features.results).toEqual([]);
+  }
+});
+
+it('refuses an X user run with both directions before reading its dataset', async () => {
+  const { dispatch } = await setup();
+  const fetcher = provide([], { ...run, actId: 'V38PZzpEgOfeeWvZY' }, 200, {
+    twitterHandles: ['example'], getRetweeters: false, getFollowers: true, getFollowing: true,
+  });
+  const response = await dispatch();
+  expect(response.status).toBe(422);
+  expect(await response.json()).toMatchObject({ code: 'unsupported_apify_input' });
+  expect(fetcher).toHaveBeenCalledTimes(2);
+});
+
+it('rejects a known Actor for the wrong platform before reading the dataset', async () => {
+  const { dispatch } = await setup({ platform: 'reddit' });
+  const fetcher = provide([post('1')]);
+  const response = await dispatch();
+  expect(response.status).toBe(422);
+  expect(fetcher).toHaveBeenCalledTimes(1);
 });

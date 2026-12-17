@@ -8,9 +8,12 @@
 
 import { putOnce } from './put-once';
 import type { InvestigationTimeBounds } from '../investigations/metadata';
+
 import { ingestArchiveStoreFor, manifestStoreFor, type ArchiveManifestBinding } from './manifest-env';
 import type { ParsedTweet } from './apify-twitter-parser';
 import { tweetText } from './apify-tweet-fields';
+
+type TimelineBounds = Pick<InvestigationTimeBounds, 'start' | 'end'>;
 
 /** Manifest tool id for aggregated per-account timelines. */
 export const APIFY_TWITTER_TIMELINE_TOOL = 'apify-twitter-timeline';
@@ -40,7 +43,7 @@ export function tweetSortKey(tweet: unknown): number {
  */
 export function filterTweetsByTimeBounds(
   tweets: unknown[],
-  bounds: InvestigationTimeBounds
+  bounds: TimelineBounds
 ): unknown[] {
   const startMs = Date.parse(bounds.start);
   const endMs = Date.parse(bounds.end);
@@ -59,7 +62,7 @@ export function filterTweetsByTimeBounds(
  */
 export function applyTimeBoundsToTimelines(
   timelines: AccountTimeline[],
-  bounds: InvestigationTimeBounds
+  bounds: TimelineBounds
 ): AccountTimeline[] {
   const out: AccountTimeline[] = [];
   for (const { account, tweets } of timelines) {
@@ -133,7 +136,7 @@ export async function archiveAccountTimelines(
     collectedAt: string;
     toolVersion?: string;
     /** When set, recorded on each timeline manifest entry (already applied to tweets). */
-    timeBounds?: InvestigationTimeBounds;
+    timeBounds?: TimelineBounds;
     /** Pre-filter tweet counts keyed by account (audit when time_bounds applied). */
     tweetCountRawByAccount?: Record<string, number>;
     /** Defaults to the Twitter timeline tool / x.com source. */
@@ -141,6 +144,7 @@ export async function archiveAccountTimelines(
     platform?: string;
     sourceFor?: (account: string) => string;
     itemCountKey?: string;
+    partial?: boolean;
   }
 ): Promise<ArchiveTimelinesResult> {
   const archive = ingestArchiveStoreFor(
@@ -165,7 +169,7 @@ export async function archiveAccountTimelines(
     );
 
     const config: Record<string, unknown> = { [itemCountKey]: tweets.length };
-    if (tool === APIFY_TWITTER_TIMELINE_TOOL) {
+    if (options.partial || tool === APIFY_TWITTER_TIMELINE_TOOL) {
       // §5.5.2: an export does not verify whether an omitted post is still at source.
       config.coverage = 'partial';
     }
