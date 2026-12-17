@@ -580,11 +580,11 @@ Run attribution for all active seed pairs (or a filtered subset).
 The body limit is 8 MiB. The API and web proxy return
 `413 body_too_large` above this limit.
 
-Requires Anthropic credentials via **server secrets** or **request BYOK**
-(see below).
+Uses Claude deployment credentials or caller-supplied credentials for Claude or OpenAI.
 
 | Query / body | Description |
 |--------------|-------------|
+| `provider` (JSON body) | `anthropic` for Claude or `openai`. Omit for the legacy Claude flow. An OpenAI API key also selects OpenAI when `provider` is omitted. |
 | `skipTriage=true` | Skip triage model |
 | `accountFilter=a,b` | Restrict to listed accounts |
 | `maxRetries` | Reasoning retry cap (default 3, maximum 5; larger values are clamped, non-positive or non-integer values use the default) |
@@ -596,24 +596,38 @@ to, which includes previously removed seeds) exceeds
 `MAX_ATTRIBUTION_PAIRS` (default 1225 = C(50,2); wrangler var). Checked
 before credential resolution / LLM work. Narrow the filter or raise the var.
 
-**Bring-your-own-key (BYOK)**:  for public deployments where the host
-does not supply API keys (`PUBLIC_BYOK_ONLY`):
+**Caller credentials**
 
-| Source | Fields |
-|--------|--------|
-| Headers | `X-AI-Gateway-Url`, plus either `X-Anthropic-Api-Key` **or** `X-CF-AIG-Token` |
-| JSON body | `aiGatewayUrl` / `ai_gateway_url`, plus either `anthropicApiKey` / `anthropic_api_key` **or** `cfAigToken` / `cf_aig_token` |
+| Provider | Key header | Equivalent JSON fields |
+| -------- | ---------- | ---------------------- |
+| Claude | `X-Anthropic-Api-Key` | `anthropicApiKey` or `anthropic_api_key` |
+| OpenAI | `X-OpenAI-Api-Key` | `openaiApiKey` or `openai_api_key` |
 
-Use `https://api.anthropic.com` as the gateway URL for direct Anthropic API
-access (with an Anthropic API key), or a Cloudflare AI Gateway base URL ending
-in `/anthropic` (with either an Anthropic key or an AI Gateway Run token for
-keyless Unified Billing). All request-supplied credentials must come from the
-same source (no env backfill).
+For direct API access, send the selected provider and its key. Leave the
+gateway URL empty. For Cloudflare AI Gateway, send `X-AI-Gateway-Url` and any
+required Run token in `X-CF-AIG-Token`. The matching JSON fields are
+`aiGatewayUrl` / `ai_gateway_url` and `cfAigToken` / `cf_aig_token`.
+Use the Cloudflare provider base ending in `/anthropic` for Claude or
+`/openai` for OpenAI. Legacy Claude callers can still supply an explicit
+direct API URL or select gateway billing with a Run token. Claude keeps
+its existing Run-token precedence. OpenAI requires its API key and uses
+a supplied Run token only to authenticate to Cloudflare.
 
-Request credentials override server secrets when provided. Keys are used
-only for the attribution call and are not persisted.
+Caller requests use only their supplied credentials. Keys are used only
+for that request. Selecting OpenAI never sends a Claude credential or
+starts an attribution Workflow. Deployment credentials remain Claude-only
+and are unavailable when `PUBLIC_BYOK_ONLY` is enabled.
 
-**Response `200`**:  `{ investigationId, pair_count, credential_source, runs: [...] }` per-pair summaries.
+OpenAI uses GPT-6 Luna for triage and GPT-6.2 Sol for reasoning.
+Operators can set `OPENAI_TRIAGE_MODEL` and `OPENAI_REASONING_MODEL`
+to Responses models that support `none` and `medium` reasoning effort,
+respectively. OpenAI requests set `store: false`. On the OpenAI gateway
+route, requests also ask Cloudflare to skip the cache and omit prompt and
+response payloads from its logs. Provider retention policies still apply.
+
+**Response `200`**: `{ investigationId, pair_count, provider, credential_source, runs: [...] }` for inline runs.
+A run with a provider transport error has `transport_failure: true` and
+an `insufficient` confidence band.
 A pair with zero scoped signals includes `warning: "no_scoped_signals"`.
 The stored run summary also records this warning.
 

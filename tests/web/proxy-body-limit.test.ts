@@ -51,3 +51,21 @@ describe('web proxy request body size', () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 });
+
+it('forwards an OpenAI key only to attribution on a trusted backend', async () => {
+  const origin = 'http://localhost/api/proxy/investigations/example';
+  const fetch = vi.fn(async (_request: Request) => new Response(null, { status: 204 }));
+  const options = { method: 'POST', headers: { 'X-OpenAI-Api-Key': 'fixture-key' } };
+  const request = new Request(origin + '/attribute', options);
+  expect((await worker.fetch(request, { BACKEND: { fetch } })).status).toBe(204);
+  expect(fetch.mock.lastCall?.[0].headers.get('X-OpenAI-Api-Key')).toBe('fixture-key');
+  expect(fetch.mock.lastCall?.[0].redirect).toBe('error');
+
+  const ingest = new Request(origin + '/ingest/apify', options);
+  expect((await worker.fetch(ingest, { BACKEND: { fetch } })).status).toBe(204);
+  expect(fetch.mock.lastCall?.[0].headers.has('X-OpenAI-Api-Key')).toBe(false);
+
+  expect((await worker.fetch(new Request(origin + '/attribute', options), {
+    DEFAULT_BACKEND_URL: 'http://backend.example.com',
+  })).status).toBe(403);
+});

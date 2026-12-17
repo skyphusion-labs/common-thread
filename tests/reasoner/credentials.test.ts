@@ -31,7 +31,7 @@ describe('validateAiGatewayUrl', () => {
   it('rejects an arbitrary host against the default list', () => {
     expect(validateAiGatewayUrl('https://evil.example/anthropic')).toEqual({
       error:
-        'AI Gateway URL host is not permitted. Allowed hosts: gateway.ai.cloudflare.com, api.anthropic.com.',
+        'AI Gateway URL host is not permitted. Allowed hosts: gateway.ai.cloudflare.com, api.anthropic.com, api.openai.com.',
     });
   });
 
@@ -344,6 +344,42 @@ describe('resolveAttributionCredentials', () => {
         cfAigToken: 'house-cf-aig-token',
         source: 'environment',
       });
+    });
+  });
+});
+
+describe('explicit provider credentials', () => {
+  it.each([
+    ['anthropic', 'x-anthropic-api-key', 'https://api.anthropic.com'],
+    ['openai', 'x-openai-api-key', 'https://api.openai.com'],
+  ])('uses the %s direct endpoint when only a request key is supplied', (provider, header, url) => {
+    expect(resolveAttributionCredentials({
+      requestHeaders: new Headers({ [header]: 'fixture' }), body: { provider }, publicByokOnly: true,
+    })).toMatchObject({ provider, aiGatewayUrl: url, source: 'request' });
+  });
+
+  it.each([
+    { provider: 'grok', openaiApiKey: 'fixture' },
+    { provider: 'openai', anthropicApiKey: 'fixture' },
+    { provider: 'anthropic', openaiApiKey: 'fixture' },
+    { provider: 'openai', openaiApiKey: 'fixture', aiGatewayUrl: 'https://api.anthropic.com' },
+    { provider: 'openai', openaiApiKey: 'fixture', aiGatewayUrl: 'https://gateway.ai.cloudflare.com/v1/acct/gw/anthropic' },
+    { provider: 'openai', openaiApiKey: 'fixture', cfAigToken: 'gateway-token' },
+    { provider: 'openai', cfAigToken: 'gateway-token', aiGatewayUrl: 'https://gateway.ai.cloudflare.com/v1/acct/gw/openai' },
+  ])('refuses an unsupported provider, mismatched credentials, or incomplete gateway selection', (body) => {
+    expect(resolveAttributionCredentials({
+      body, requestHeaders: new Headers(), envCfAigToken: 'house-token', envAnthropicApiKey: 'house-key',
+    })).toMatchObject({ code: 'invalid_provider_credentials' });
+  });
+
+  it('uses the supplied OpenAI provider key with the OpenAI gateway and never backfills a Gateway token', () => {
+    expect(resolveAttributionCredentials({
+      body: { provider: 'openai', aiGatewayUrl: 'https://gateway.ai.cloudflare.com/v1/acct/gw/openai/' },
+      requestHeaders: new Headers({ 'x-openai-api-key': 'fixture' }),
+      envCfAigToken: 'house-token',
+    })).toMatchObject({
+      provider: 'openai', source: 'request', openaiApiKey: 'fixture', cfAigToken: undefined,
+      aiGatewayUrl: 'https://gateway.ai.cloudflare.com/v1/acct/gw/openai',
     });
   });
 });

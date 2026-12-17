@@ -344,8 +344,12 @@ describe('runAttribution', () => {
     }
   );
 
-  it('escalates to reasoning and persists a consistent claim when reasoning cites three distinct categories', async () => {
-    const investigationId = `inv_reasoning_consistent-${Date.now()}`;
+  it.each([
+    { provider: 'anthropic', valid: true },
+    { provider: 'openai', valid: true },
+    { provider: 'openai', valid: false },
+  ] as const)('uses the same evidence and citation gates for $provider (valid citations: $valid)', async ({ provider, valid }) => {
+    const investigationId = `inv_reasoning_consistent-${crypto.randomUUID()}`;
     const a = 'alice';
     const b = 'bob';
 
@@ -355,7 +359,7 @@ describe('runAttribution', () => {
     // pulls account_features for either account in the pair, and a
     // single account contributing >=3 categories is sufficient to
     // satisfy the citation aggregate.
-    await createInvestigation(testDb(), { id: investigationId });
+    const { accessToken } = await createInvestigation(testDb(), { id: investigationId });
     await addSeedAccount(testDb(), {
       investigationId,
       platform: 'twitter',
@@ -401,7 +405,7 @@ describe('runAttribution', () => {
       extractorRunId: erId,
     });
 
-    mockTriageResponse({ verdict: 'warrants_further_analysis' });
+    const triage = { verdict: 'warrants_further_analysis' } as const;
 
     const claim: ReasoningClaim = {
       subject: {
@@ -419,42 +423,86 @@ describe('runAttribution', () => {
       ],
       reasoning: `Cites account:${styloId} (stylometric), account:${tempoId} (temporal), and account:${netId} (network) across three categories consistent with a common operator.`,
     };
-    mockReasoningResponse({
+    const reasoning = {
       claims: [claim],
+      declined_pairs: [],
       alternative_explanations: [
         {
           claim_index: 0,
           alternative: 'shared_editorial_coordination',
-          assessment: 'weighs_against',
+          assessment: 'weighs_against' as const,
           citations: [],
           reasoning: 'No editorial overlap signals are present in the seeded scenario.',
         },
       ],
-    });
+    };
 
-    const summaries = await runAttribution(testReasonerEnv(), { investigationId });
+    let summaries;
+    if (provider === 'anthropic') {
+      mockTriageResponse(triage);
+      mockReasoningResponse(reasoning);
+      summaries = await runAttribution(testReasonerEnv(), { investigationId });
+    } else {
+      const fixtureKey = 'fixture-openai-key';
+      const tier = (model: string, effort: string, maxOutputTokens: number, content: unknown) => fetchMock
+        .get('https://api.openai.com')
+        .intercept({
+          method: 'POST',
+          path: '/v1/responses',
+          headers: { authorization: `Bearer ${fixtureKey}` },
+          body(raw) {
+            const request = JSON.parse(String(raw));
+            return request.model === model && request.store === false && request.reasoning.effort === effort
+              && request.max_output_tokens === maxOutputTokens && !('messages' in request)
+              && typeof request.instructions === 'string' && request.input.includes('alice');
+          },
+        })
+        .reply(200, {
+          status: 'completed', model: model + '-fixture',
+          output: [
+            { type: 'reasoning', summary: [] },
+            { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: JSON.stringify(content) }] },
+          ],
+        });
+      if (!valid) reasoning.claims[0].citations[2].signal_id = 'account:9999999';
+      tier('gpt-6-luna', 'none', 512, triage);
+      tier('gpt-6.2-sol', 'medium', 8192, reasoning);
+      const response = await worker.fetch(new Request(`http://localhost/investigations/${investigationId}/attribute`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json', 'X-OpenAI-Api-Key': fixtureKey,
+        },
+        body: JSON.stringify({ provider, maxRetries: 1 }),
+      }), { ...env, PUBLIC_BYOK_ONLY: '1' });
+      expect(response.status).toBe(200);
+      const result = await response.json();
+      expect(result).toMatchObject({ provider: 'openai', credential_source: 'request', mode: 'sync', pair_count: 1 });
+      summaries = result.runs;
+    }
 
     expect(summaries).toHaveLength(1);
     const [s] = summaries;
     expect(s.account_a).toBe(a);
     expect(s.account_b).toBe(b);
-    expect(s.confidence_band).toBe('consistent');
+    const expectedBand = valid ? 'consistent' : 'insufficient';
+    expect(s.confidence_band).toBe(expectedBand);
     expect(s.triage_verdict).toBe('warrants_further_analysis');
     expect(s.reasoning_invoked).toBe(true);
-    expect(s.reasoning_declined).toBe(false);
+    expect(s.reasoning_declined).toBe(!valid);
     expect(s.reasoning_attempts).toBe(1);
 
     const rows = await readAttributionRuns(testDb(), investigationId);
     expect(rows).toHaveLength(1);
-    expect(rows[0].confidence_band).toBe('consistent');
+    expect(rows[0].confidence_band).toBe(expectedBand);
+    if (provider === 'openai') expect(rows[0].model_version).toBe('gpt-6.2-sol-fixture');
     expect(rows[0].reasoning_prompt_version).toBe('reasoning-v1');
-    expect(rows[0].output_summary).toMatch(/^consistent/);
+    expect(rows[0].output_summary).toMatch(new RegExp('^' + expectedBand));
 
     const parsed = JSON.parse(rows[0].output_json) as Record<string, unknown>;
     expect(parsed.triage).toBeTruthy();
     const persistedClaims = parsed.claims as Array<{ confidence_band: string }>;
-    expect(persistedClaims).toHaveLength(1);
-    expect(persistedClaims[0].confidence_band).toBe('consistent');
+    expect(persistedClaims).toHaveLength(valid ? 1 : 0);
+    if (valid) expect(persistedClaims[0].confidence_band).toBe('consistent');
   });
 
   it('uses canonical account ordering on insert', async () => {

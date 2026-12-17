@@ -87,6 +87,7 @@ import {
 } from '../ingest/apify-ingest';
 import { APIFY_PLATFORMS } from '../ingest/platform-adapters';
 import { resolveAttributionCredentials, parseAllowedGatewayHosts } from '../reasoner/credentials';
+import { OPENAI_REASONING_MODEL, OPENAI_TRIAGE_MODEL } from '../reasoner/openai-responses';
 import { runAttribution } from '../reasoner/runner';
 import { listAttributionRuns, getAttributionRun } from '../attribution/query';
 import { AttributionKeyRequiredError, enqueueAttributionJob } from '../attribution/enqueue';
@@ -139,6 +140,8 @@ export interface Env {
   ENVIRONMENT: string;
   TRIAGE_MODEL?: string;
   REASONING_MODEL?: string;
+  OPENAI_TRIAGE_MODEL?: string;
+  OPENAI_REASONING_MODEL?: string;
   AI_GATEWAY_URL?: string;
   ANTHROPIC_API_KEY?: string;
   /** Cloudflare AI Gateway token for keyless Unified Billing (#111). When set,
@@ -1145,6 +1148,9 @@ async function handleAttribute(ctx: RouteContext): Promise<Response> {
     if (credentials.code === 'byok_required') {
       return jsonResponse({ error: 'byok_required', message: credentials.error }, 400);
     }
+    if (credentials.code === 'invalid_provider_credentials') {
+      return jsonResponse({ error: credentials.error, code: credentials.code }, 400);
+    }
     return jsonResponse({ error: credentials.error }, 503);
   }
 
@@ -1214,10 +1220,17 @@ async function handleAttribute(ctx: RouteContext): Promise<Response> {
       DB: db,
       ARCHIVE: env.ARCHIVE,
       AI_GATEWAY_URL: credentials.aiGatewayUrl,
-      ANTHROPIC_API_KEY: credentials.anthropicApiKey,
+      LLM_PROVIDER: credentials.provider,
       CF_AIG_TOKEN: credentials.cfAigToken,
-      TRIAGE_MODEL: env.TRIAGE_MODEL ?? 'claude-haiku-4-5',
-      REASONING_MODEL: env.REASONING_MODEL ?? 'claude-opus-4-8',
+      ...(credentials.provider === 'openai' ? {
+        OPENAI_API_KEY: credentials.openaiApiKey,
+        TRIAGE_MODEL: env.OPENAI_TRIAGE_MODEL ?? OPENAI_TRIAGE_MODEL,
+        REASONING_MODEL: env.OPENAI_REASONING_MODEL ?? OPENAI_REASONING_MODEL,
+      } : {
+        ANTHROPIC_API_KEY: credentials.anthropicApiKey,
+        TRIAGE_MODEL: env.TRIAGE_MODEL ?? 'claude-haiku-4-5',
+        REASONING_MODEL: env.REASONING_MODEL ?? 'claude-opus-4-8',
+      }),
     },
     {
       investigationId,
@@ -1240,6 +1253,7 @@ async function handleAttribute(ctx: RouteContext): Promise<Response> {
     investigationId,
     pair_count: summaries.length,
     credential_source: credentials.source,
+    provider: credentials.provider ?? 'anthropic',
     runs: summaries,
     mode: 'sync',
   });

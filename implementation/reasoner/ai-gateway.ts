@@ -1,17 +1,10 @@
 /**
- * Cloudflare AI Gateway routing for Anthropic /v1/messages.
+ * HTTP transport for attribution model calls.
  *
  * Per §7.5.2 the methodology uses two models (a cheap triage filter
  * and a full reasoning model) configurable independently. Both are
- * routed through a single Cloudflare AI Gateway endpoint, which adds
- * caching, rate limiting, and observability without requiring code
- * changes per provider.
- *
- * This module is the thin HTTP layer both `triage.ts` and `reasoner.ts`
- * consume. It is intentionally provider-coupled (Anthropic /v1/messages
- * request and response shape) rather than abstracted: introducing a
- * second provider would warrant a separate file rather than overloading
- * this one.
+ * called through the selected provider's direct API or AI Gateway, using
+ * the same retry and error handling.
  *
  * Env contract (see wrangler.toml):
  *   AI_GATEWAY_URL    secret. Full base URL ending in '/anthropic',
@@ -20,6 +13,10 @@
  *   TRIAGE_MODEL      var. Triage model identifier (e.g., 'claude-haiku-4-5').
  *   REASONING_MODEL   var. Reasoning model identifier (e.g., 'claude-opus-4-7').
  */
+
+import { openAiRequest, parseOpenAiResponse } from './openai-responses';
+
+export type LLMProvider = 'anthropic' | 'openai';
 
 const ANTHROPIC_VERSION = '2023-06-01';
 const MESSAGES_PATH = '/v1/messages';
@@ -33,8 +30,10 @@ export const DEFAULT_LLM_MAX_RETRIES = 3;
 const RETRYABLE_HTTP_STATUSES = new Set([429, 500, 502, 503, 504]);
 
 export interface LLMCallOptions {
+  provider?: LLMProvider;
+  reasoningEffort?: 'none' | 'medium';
   /**
-   * Anthropic API key for the x-api-key header (BYOK / direct billing).
+   * Provider API key (BYOK / direct billing).
    * Optional: omit when using keyless Unified Billing via cfAigToken.
    */
   apiKey?: string;
@@ -42,13 +41,13 @@ export interface LLMCallOptions {
    * Cloudflare AI Gateway token for keyless Unified Billing (#111). When
    * set, callLLM sends cf-aig-authorization and OMITS x-api-key, so the
    * gateway injects the upstream provider key and bills the account credit
-   * instead of switching to BYOK/direct billing. Takes precedence over
-   * apiKey when both are supplied.
+   * instead of switching to BYOK/direct billing. For Anthropic it takes
+   * precedence over apiKey. For OpenAI a supplied API key selects BYOK.
    */
   cfAigToken?: string;
-  /** Full base URL ending in '/anthropic'; '/v1/messages' is appended. */
+  /** Validated direct API origin or provider-specific AI Gateway base URL. */
   gatewayUrl: string;
-  /** Model identifier passed to the Anthropic API (the alias). */
+  /** Model identifier passed to the provider (the alias). */
   model: string;
   systemPrompt: string;
   userPrompt: string;
@@ -99,26 +98,16 @@ export function isLlmTransportError(err: unknown): err is Error {
 }
 
 /**
- * Make one Anthropic /v1/messages call via the Cloudflare AI Gateway.
+ * Make one provider request.
  * Retries transient 429/5xx and network failures with bounded backoff.
  * Throws {@link LlmTransportError} on timeout or exhausted retries.
  */
 export async function callLLM(opts: LLMCallOptions): Promise<LLMCallResult> {
-  const url = joinGatewayPath(opts.gatewayUrl, MESSAGES_PATH);
+  const openai = opts.provider === 'openai';
   const timeoutMs = opts.timeoutMs ?? DEFAULT_LLM_TIMEOUT_MS;
   const maxRetries = opts.maxRetries ?? DEFAULT_LLM_MAX_RETRIES;
 
-  const body: Record<string, unknown> = {
-    model: opts.model,
-    max_tokens: opts.maxTokens,
-    system: opts.systemPrompt,
-    messages: [{ role: 'user', content: opts.userPrompt }],
-  };
-  if (typeof opts.temperature === 'number') {
-    body.temperature = opts.temperature;
-  }
-
-  const authHeaders = buildAuthHeaders(opts);
+  const { url, headers, body } = openai ? openAiRequest(opts) : anthropicRequest(opts);
 
   let lastError: Error | undefined;
 
@@ -129,14 +118,16 @@ export async function callLLM(opts: LLMCallOptions): Promise<LLMCallResult> {
     try {
       const res = await fetch(url, {
         method: 'POST',
-        headers: authHeaders,
+        headers,
+        redirect: 'error',
         body: JSON.stringify(body),
         signal: controller.signal,
       });
 
       if (!res.ok) {
-        const errText = await res.text().catch(() => '<unreadable>');
-        const message = `AI Gateway request failed: HTTP ${res.status} ${res.statusText} for model '${opts.model}'. Body: ${errText.slice(0, 500)}`;
+        await res.body?.cancel().catch(() => undefined);
+        // Provider errors can quote input data or credential material.
+        const message = `Model request failed: HTTP ${res.status} for model '${opts.model}'.`;
         if (RETRYABLE_HTTP_STATUSES.has(res.status) && attempt < maxRetries - 1) {
           lastError = new LlmTransportError(message);
           await sleep(retryDelayMs(attempt));
@@ -148,13 +139,16 @@ export async function callLLM(opts: LLMCallOptions): Promise<LLMCallResult> {
       let json: unknown;
       try {
         json = await res.json();
-      } catch (err) {
-        throw new LlmTransportError(
-          `AI Gateway response was not JSON for model '${opts.model}': ${err instanceof Error ? err.message : String(err)}`
-        );
+      } catch {
+        throw new LlmTransportError(`Model response was not JSON for model '${opts.model}'.`);
       }
 
-      return parseLlmResponse(json, opts.model);
+      if (!openai) return parseLlmResponse(json, opts.model);
+      try {
+        return parseOpenAiResponse(json, opts.model);
+      } catch {
+        throw new LlmTransportError(`Invalid OpenAI Responses result for model '${opts.model}'.`);
+      }
     } catch (err) {
       // LlmTransportError thrown above already decided retry vs fail (HTTP status
       // path and non-JSON body). Re-throwing without another sleep/retry is
@@ -186,6 +180,20 @@ export async function callLLM(opts: LLMCallOptions): Promise<LLMCallResult> {
 
 export class LlmTransportError extends Error {
   override name = 'LlmTransportError';
+}
+
+function anthropicRequest(opts: LLMCallOptions) {
+  return {
+    url: joinGatewayPath(opts.gatewayUrl, MESSAGES_PATH),
+    headers: buildAuthHeaders(opts),
+    body: {
+      model: opts.model,
+      max_tokens: opts.maxTokens,
+      system: opts.systemPrompt,
+      messages: [{ role: 'user', content: opts.userPrompt }],
+      ...(typeof opts.temperature === 'number' ? { temperature: opts.temperature } : {}),
+    },
+  };
 }
 
 /**

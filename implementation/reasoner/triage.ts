@@ -24,7 +24,7 @@
  * call.
  */
 
-import { callLLM, extractJSONObject } from './ai-gateway';
+import { callLLM, extractJSONObject, type LLMProvider } from './ai-gateway';
 import {
   TRIAGE_PROMPT_VERSION,
   TRIAGE_SYSTEM_PROMPT,
@@ -46,6 +46,7 @@ const DEFAULT_MAX_TOKENS = 512;
 const ESCALATE_ON_PARSE_FAILURE: TriageVerdict = 'warrants_further_analysis';
 
 export interface RunTriageOptions {
+  provider?: LLMProvider;
   apiKey?: string;
   /** Keyless Unified Billing token (#111); preferred over apiKey when set. */
   cfAigToken?: string;
@@ -78,6 +79,8 @@ export async function runTriage(opts: RunTriageOptions): Promise<TriageOutput> {
   });
 
   const response = await callLLM({
+    provider: opts.provider,
+    reasoningEffort: 'none',
     apiKey: opts.apiKey,
     cfAigToken: opts.cfAigToken,
     gatewayUrl: opts.gatewayUrl,

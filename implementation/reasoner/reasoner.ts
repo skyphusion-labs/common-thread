@@ -17,7 +17,7 @@
  * match the actual run.
  */
 
-import { callLLM, extractJSONObject } from './ai-gateway';
+import { callLLM, extractJSONObject, type LLMProvider } from './ai-gateway';
 import {
   REASONING_PROMPT_VERSION,
   REASONING_SYSTEM_PROMPT,
@@ -55,6 +55,7 @@ export function resolveMaxAttempts(value: number | undefined): number {
 }
 
 export interface RunReasoningOptions {
+  provider?: LLMProvider;
   apiKey?: string;
   /** Keyless Unified Billing token (#111); preferred over apiKey when set. */
   cfAigToken?: string;
@@ -109,6 +110,7 @@ export async function runReasoning(opts: RunReasoningOptions): Promise<RunReason
     }
 
     const response = await callLLM({
+      provider: opts.provider,
       apiKey: opts.apiKey,
       cfAigToken: opts.cfAigToken,
       gatewayUrl: opts.gatewayUrl,

@@ -50,7 +50,7 @@ import {
   buildTriageUserPrompt,
   promptSha256,
 } from './prompts';
-import { isLlmTransportError } from './ai-gateway';
+import { isLlmTransportError, type LLMProvider } from './ai-gateway';
 import { runReasoning } from './reasoner';
 import { runTriage } from './triage';
 import { persistAttributionMetadata } from '../investigations/attribution-metadata';
@@ -78,7 +78,9 @@ import type {
 export interface ReasonerRunnerEnv {
   DB: DatabaseClient;
   ARCHIVE: R2Bucket;
-  /** Cloudflare AI Gateway base URL ending in '/anthropic'. */
+  LLM_PROVIDER?: LLMProvider;
+  OPENAI_API_KEY?: string;
+  /** Validated direct API origin or provider-specific AI Gateway base URL. */
   AI_GATEWAY_URL: string;
   /** Anthropic API key (x-api-key). Optional when CF_AIG_TOKEN is set. */
   ANTHROPIC_API_KEY?: string;
@@ -171,6 +173,7 @@ export interface AttributionRunSummary {
   attributionRunId: number;
   confidence_band: ConfidenceBand;
   warning?: 'no_scoped_signals';
+  transport_failure?: true;
   /** Set when triage ran. Undefined when skipTriage=true. */
   triage_verdict?: TriageOutput['verdict'];
   /** True if reasoning was called (triage escalated or skipTriage). */
@@ -311,6 +314,12 @@ export async function runAttributionPairs(
   };
 
   const summaries: AttributionRunSummary[] = [];
+  const llm = {
+    provider: env.LLM_PROVIDER,
+    apiKey: env.LLM_PROVIDER === 'openai' ? env.OPENAI_API_KEY : env.ANTHROPIC_API_KEY,
+    cfAigToken: env.CF_AIG_TOKEN,
+    gatewayUrl: env.AI_GATEWAY_URL,
+  };
 
   for (const pair of pairs) {
     const left: AccountIdentity = { account: pair.account_a, platform: pair.platform_a };
@@ -362,9 +371,7 @@ export async function runAttributionPairs(
     try {
       if (!options.skipTriage) {
         triageOut = await runTriage({
-          apiKey: env.ANTHROPIC_API_KEY,
-          cfAigToken: env.CF_AIG_TOKEN,
-          gatewayUrl: env.AI_GATEWAY_URL,
+          ...llm,
           model: env.TRIAGE_MODEL,
           pair: {
             account_a: left.account,
@@ -379,9 +386,7 @@ export async function runAttributionPairs(
 
       if (escalate) {
         const result = await runReasoning({
-          apiKey: env.ANTHROPIC_API_KEY,
-          cfAigToken: env.CF_AIG_TOKEN,
-          gatewayUrl: env.AI_GATEWAY_URL,
+          ...llm,
           model: env.REASONING_MODEL,
           signal_table: signalTable,
           max_attempts: options.maxRetries,
@@ -449,7 +454,7 @@ export async function runAttributionPairs(
       model_name:
         reasoningOutput?.methodology_metadata.model_identifier ??
         triageOut?.methodology_metadata.model_identifier ??
-        env.TRIAGE_MODEL,
+        (options.skipTriage ? env.REASONING_MODEL : env.TRIAGE_MODEL),
       model_version:
         reasoningOutput?.methodology_metadata.model_version ??
         triageOut?.methodology_metadata.model_version ??
@@ -476,6 +481,7 @@ export async function runAttributionPairs(
       attributionRunId,
       confidence_band: band,
       warning: noScopedSignals ? 'no_scoped_signals' : undefined,
+      ...(transportFailure ? { transport_failure: true as const } : {}),
       triage_verdict: triageOut?.verdict,
       reasoning_invoked: !!reasoningOutput,
       reasoning_declined: reasoningDeclined,
