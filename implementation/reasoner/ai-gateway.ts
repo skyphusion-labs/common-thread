@@ -119,7 +119,8 @@ export async function callLLM(opts: LLMCallOptions): Promise<LLMCallResult> {
       const res = await fetch(url, {
         method: 'POST',
         headers,
-        redirect: 'error',
+        // Reject redirect responses below without forwarding provider credentials.
+        redirect: 'manual',
         body: JSON.stringify(body),
         signal: controller.signal,
       });

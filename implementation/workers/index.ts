@@ -627,9 +627,6 @@ async function handleDeleteInvestigation(ctx: RouteContext): Promise<Response> {
   }
 }
 
-/** VPC callback payload bound; a sealed investigation must not grow its log. */
-export const MAX_MANIFEST_ENTRY_BYTES = 64 * 1024;
-
 async function handlePatchInvestigationMetadata(ctx: RouteContext): Promise<Response> {
   const { env, request } = ctx;
   const investigationId = ctx.investigationId;

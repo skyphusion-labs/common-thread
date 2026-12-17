@@ -46,13 +46,14 @@ var PUBLIC_BYOK_ONLY = __PUBLIC_BYOK_ONLY__;
 // Public hosted tier only. When true, Create does not call the API and a
 // Worker GET / 200 is not reported as a healthy backend.
 var HOSTED_MAINTENANCE = __HOSTED_MAINTENANCE__;
+var HAS_BACKEND_BINDING = __HAS_BACKEND_BINDING__;
 
 function loadSettingsFromStorage() {
   try {
     var raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return;
     var parsed = JSON.parse(raw);
-    state.settings.backendUrl = parsed.backendUrl || '';
+    state.settings.backendUrl = HAS_BACKEND_BINDING ? '' : (parsed.backendUrl || '');
     state.settings.aiGatewayUrl = parsed.aiGatewayUrl || '';
     state.settings.openaiGatewayUrl = parsed.openaiGatewayUrl || '';
     state.attributionProvider = parsed.attributionProvider === 'openai' ? 'openai' : 'anthropic';
@@ -83,7 +84,7 @@ function applySettingsToForm() {
 }
 
 function saveSettings() {
-  state.settings.backendUrl = document.getElementById('backend-url').value.trim();
+  state.settings.backendUrl = HAS_BACKEND_BINDING ? '' : document.getElementById('backend-url').value.trim();
   state.settings.aiGatewayUrl = document.getElementById('ai-gateway-url').value.trim();
   state.settings.anthropicApiKey = document.getElementById('anthropic-api-key').value.trim();
   state.settings.openaiApiKey = document.getElementById('openai-api-key').value.trim();
@@ -265,13 +266,14 @@ function showTab(tab) {
 async function api(method, path, options) {
   options = options || {};
   var url = '/api/proxy' + path;
-  if (state.settings.backendUrl) {
-    url += (path.indexOf('?') >= 0 ? '&' : '?') + 'backend=' + encodeURIComponent(state.settings.backendUrl);
+  var backendUrl = options.backendUrl === undefined ? state.settings.backendUrl : options.backendUrl;
+  if (!HAS_BACKEND_BINDING && backendUrl) {
+    url += (path.indexOf('?') >= 0 ? '&' : '?') + 'backend=' + encodeURIComponent(backendUrl);
   }
   var headers = new Headers(options.headers || {});
   var authHeaders = investigationAuthHeaders(path);
   for (var authKey in authHeaders) {
-    if (Object.prototype.hasOwnProperty.call(authHeaders, authKey)) {
+    if (Object.prototype.hasOwnProperty.call(authHeaders, authKey) && !headers.has(authKey)) {
       headers.set(authKey, authHeaders[authKey]);
     }
   }
@@ -286,10 +288,11 @@ async function api(method, path, options) {
   if (options.json !== undefined) init.body = JSON.stringify(options.json);
   else if (options.body !== undefined) init.body = options.body;
   var res = await fetch(url, init);
+  if (options.rawResponse && res.ok) return res;
   var contentType = res.headers.get('content-type') || '';
   if (contentType.indexOf('application/json') >= 0) {
     var data = await res.json();
-    if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
+    if (!res.ok) throw new Error(data.message || data.error || ('HTTP ' + res.status));
     return data;
   }
   if (contentType.indexOf('application/pdf') >= 0 || options.binary) {
@@ -310,8 +313,11 @@ async function checkHealth() {
   }
   badge.textContent = 'Checking…';
   try {
-    var data = await api('GET', '/');
-    badge.textContent = data.status === 'ok' ? 'Backend OK' : 'Backend unknown';
+    var data = await api('GET', '/', { backendUrl: document.getElementById('backend-url').value.trim() });
+    if (!data || data.status !== 'ok' || data.name !== 'common-thread') {
+      throw new Error('The backend did not return a Common Thread health response.');
+    }
+    badge.textContent = 'Backend OK';
     badge.className = 'px-2 py-1 rounded-lg text-xs bg-emerald-100 text-emerald-800';
     showAlert('Connected to ' + data.name + ' v' + data.version, 'success');
   } catch (e) {
@@ -337,7 +343,7 @@ async function createInvestigation() {
   try {
     var data = await api('POST', '/investigations', { json: { id: id, name: name, description: description } });
     if (!data.access_token) throw new Error('Server did not return an access token.');
-    await openInvestigationWith(id, data.access_token, { name: name, status: data.status || 'active' });
+    await openInvestigationWith(data.id || id, data.access_token, data);
     document.getElementById('token-reveal').classList.remove('hidden');
     document.getElementById('token-reveal-value').value = data.access_token;
     showAlert('Investigation created. Copy and save the access token now.', 'success');
@@ -363,15 +369,17 @@ async function openInvestigation() {
 }
 
 async function openInvestigationWith(id, token, meta) {
+  var data = meta ? { investigation: meta } : await api('GET', '/investigations/' + encodeURIComponent(id), {
+    headers: { 'X-Investigation-Token': token },
+  });
   state.investigationId = id;
   state.accessToken = token;
-  var data = await api('GET', '/investigations/' + encodeURIComponent(id));
   var inv = data.investigation || {};
-  state.investigationStatus = inv.status || (meta && meta.status) || 'active';
+  state.investigationStatus = inv.status || 'active';
   saveInvestigationBookmark({
     id: id,
     accessToken: token,
-    name: inv.name || (meta && meta.name) || id,
+    name: inv.name || id,
     status: state.investigationStatus,
   });
   document.getElementById('open-inv-id').value = id;
@@ -801,32 +809,19 @@ async function viewRun(runId) {
 }
 
 async function downloadPacket(runId, format) {
+  var id = state.investigationId;
   try {
-    var path = '/investigations/' + encodeURIComponent(state.investigationId) + '/packet/' + runId;
+    var path = '/investigations/' + encodeURIComponent(id) + '/packet/' + runId;
     var query = [];
     if (format === 'markdown') query.push('format=markdown');
     if (format === 'pdf') query.push('format=pdf');
     if (query.length) path += '?' + query.join('&');
-    var url = '/api/proxy' + path;
-    if (state.settings.backendUrl) {
-      url += (path.indexOf('?') >= 0 ? '&' : '?') + 'backend=' + encodeURIComponent(state.settings.backendUrl);
-    }
-    var res = await fetch(url);
-    if (!res.ok) {
-      var errText = await res.text();
-      try {
-        var errJson = JSON.parse(errText);
-        throw new Error(errJson.error || ('HTTP ' + res.status));
-      } catch (parseErr) {
-        if (parseErr instanceof Error && parseErr.message !== ('HTTP ' + res.status)) throw parseErr;
-        throw new Error(errText || ('HTTP ' + res.status));
-      }
-    }
+    var res = await api('GET', path, { rawResponse: true });
     var blob = await res.blob();
     var ext = format === 'markdown' ? 'md' : format === 'pdf' ? 'pdf' : 'json';
     var a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
-    a.download = 'common-thread-' + state.investigationId + '-run-' + runId + '.' + ext;
+    a.download = 'common-thread-' + id + '-run-' + runId + '.' + ext;
     a.click();
     URL.revokeObjectURL(a.href);
     if (format === 'pdf') showAlert('PDF downloaded.', 'success');
@@ -963,9 +958,11 @@ const HTML = `<!DOCTYPE html>
         <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
           <div class="bg-white rounded-2xl border p-5 space-y-4">
             <h3 class="font-semibold">Backend</h3>
-            <label class="block text-xs text-slate-500">API base URL (optional if service binding is configured)</label>
-            <input id="backend-url" class="w-full border rounded-xl px-3 py-2 text-sm font-mono" placeholder="Leave empty when service binding is configured">
-            <p class="text-xs text-slate-500">Production UI: <a class="text-blue-700 underline" href="https://common-thread.skyphusion.org">common-thread.skyphusion.org</a>. Direct API: <a class="text-blue-700 underline" href="https://common-thread-backend.skyphusion.org">common-thread-backend.skyphusion.org</a> (contact <a class="text-blue-700 underline" href="mailto:common-thread@skyphusion.org">common-thread@skyphusion.org</a> before using the hosted API in your own project). This UI uses the <code class="bg-slate-100 px-1 rounded">BACKEND</code> service binding when deployed (leave the field above empty).</p>
+            <p class="text-xs text-slate-500">__BACKEND_HINT__</p>
+            <div class="space-y-2 __BACKEND_OVERRIDE_CLASS__">
+              <label for="backend-url" class="block text-xs text-slate-500">API base URL</label>
+              <input id="backend-url" class="w-full border rounded-xl px-3 py-2 text-sm font-mono" placeholder="Use the default backend">
+            </div>
             <button data-action="checkHealth" class="px-4 py-2 border rounded-xl text-sm hover:bg-slate-50">Test connection</button>
           </div>
 
@@ -1159,7 +1156,7 @@ const HTML = `<!DOCTYPE html>
   </div>
 </div>
 
-<script src="/app.js" defer></script>
+<script src="/app.js?backend=__BACKEND_MODE__" defer></script>
 </body>
 </html>`;
 
@@ -1221,6 +1218,11 @@ function renderHtml(env) {
   const maintenance = isHostedCreationClosed(env);
   return HTML
     .replace('__SITE_HEADER__', siteHeader)
+    .replace('__BACKEND_MODE__', env.BACKEND ? 'binding' : 'url')
+    .replace('__BACKEND_HINT__', env.BACKEND
+      ? 'This site connects to its API Worker through the BACKEND service binding.'
+      : 'Leave the URL blank to use the default backend. Save settings to use a different allowed URL.')
+    .replace('__BACKEND_OVERRIDE_CLASS__', env.BACKEND ? 'hidden' : '')
     .replace('__MAINTENANCE_BANNER_CLASS__', maintenance ? '' : 'hidden')
     .replace('__CREATE_DISABLED__', maintenance ? 'disabled' : '');
 }
@@ -1249,7 +1251,8 @@ function renderAppJs(env) {
   const maintenance = isHostedCreationClosed(env);
   return APP_JS
     .replace('__PUBLIC_BYOK_ONLY__', byokOnly ? 'true' : 'false')
-    .replace('__HOSTED_MAINTENANCE__', maintenance ? 'true' : 'false');
+    .replace('__HOSTED_MAINTENANCE__', maintenance ? 'true' : 'false')
+    .replace('__HAS_BACKEND_BINDING__', env.BACKEND ? 'true' : 'false');
 }
 
 function normalizeBase(value) {
@@ -1367,7 +1370,7 @@ export default {
     if (request.method === 'GET' && url.pathname === '/app.js') {
       return new Response(renderAppJs(env), {
         headers: Object.assign(
-          { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'public, max-age=3600' },
+          { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-cache' },
           SECURITY_HEADERS),
       });
     }
@@ -1397,7 +1400,8 @@ export default {
       const init = {
         method: request.method,
         headers,
-        ...(attribution ? { redirect: 'error' } : {}),
+        // This deploy's compatibility date supports manual redirect handling.
+        ...(attribution ? { redirect: 'manual' } : {}),
       };
 
       try {
@@ -1407,10 +1411,14 @@ export default {
           init.body = body;
         }
         const targetRequest = new Request(targetUrl.toString(), init);
-        if (decision.viaBinding) {
-          return await env.BACKEND.fetch(targetRequest);
+        const response = decision.viaBinding
+          ? await env.BACKEND.fetch(targetRequest)
+          : await fetch(targetRequest);
+        if (attribution && response.status >= 300 && response.status < 400) {
+          await response.body?.cancel().catch(() => undefined);
+          return proxyJson(502, { error: 'The attribution backend returned an unexpected redirect.' });
         }
-        return await fetch(targetRequest);
+        return response;
       } catch (e) {
         return proxyJson(502, { error: e.message });
       }

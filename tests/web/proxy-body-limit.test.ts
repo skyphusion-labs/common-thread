@@ -59,7 +59,7 @@ it('forwards an OpenAI key only to attribution on a trusted backend', async () =
   const request = new Request(origin + '/attribute', options);
   expect((await worker.fetch(request, { BACKEND: { fetch } })).status).toBe(204);
   expect(fetch.mock.lastCall?.[0].headers.get('X-OpenAI-Api-Key')).toBe('fixture-key');
-  expect(fetch.mock.lastCall?.[0].redirect).toBe('error');
+  expect(fetch.mock.lastCall?.[0].redirect).toBe('manual');
 
   const ingest = new Request(origin + '/ingest/apify', options);
   expect((await worker.fetch(ingest, { BACKEND: { fetch } })).status).toBe(204);
@@ -68,4 +68,16 @@ it('forwards an OpenAI key only to attribution on a trusted backend', async () =
   expect((await worker.fetch(new Request(origin + '/attribute', options), {
     DEFAULT_BACKEND_URL: 'http://backend.example.com',
   })).status).toBe(403);
+});
+
+it('rejects an attribution redirect before returning it to the browser', async () => {
+  const request = new Request('http://localhost/api/proxy/investigations/example/attribute', {
+    method: 'POST',
+    headers: { 'X-OpenAI-Api-Key': 'fixture-key' },
+  });
+  const fetch = vi.fn(async () => Response.redirect('https://other.example'));
+  const response = await worker.fetch(request, { BACKEND: { fetch } });
+  expect(fetch).toHaveBeenCalledOnce();
+  expect(response.status).toBe(502);
+  expect(response.headers.get('location')).toBeNull();
 });

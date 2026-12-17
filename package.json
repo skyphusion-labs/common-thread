@@ -30,7 +30,7 @@
     "deploy:web:prod": "node scripts/deploy-web.js --env=production",
     "deploy:all:dev": "npm run deploy:backend:dev && npm run deploy:web:dev",
     "deploy:all:prod": "npm run deploy:backend:prod && npm run deploy:web:prod",
-    "dev:web": "wrangler dev --config web/wrangler.toml",
+    "dev:web": "wrangler dev --config web/wrangler.toml --config wrangler.toml",
     "typecheck": "tsc --noEmit && tsc --project tsconfig.containers.json",
     "test": "vitest run",
     "test:coverage": "vitest run --coverage",

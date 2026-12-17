@@ -177,6 +177,10 @@ INVESTIGATION_NAMESPACE=local-dev
 
 `.dev.vars` is gitignored.
 
+Generate a dedicated `WORKFLOW_HANDOFF_SECRET` with `openssl rand -hex 32`.
+Save it in the backend's `.dev.vars`. The example config enables Workflows.
+They need this secret to run ingest and server-funded attribution on encrypted investigations.
+
 ## 7. Run the Worker locally
 
 ```bash
@@ -201,7 +205,7 @@ Expected response:
 }
 ```
 
-If the request fails, check Hyperdrive (`DB`), R2 (`ARCHIVE`), and MySQL connectivity.
+This request checks HTTP routing. Create an investigation to check the MySQL connection.
 
 ## 8. Web frontend (optional)
 
@@ -210,17 +214,25 @@ cp web/wrangler.toml.example web/wrangler.toml
 npm run dev:web
 ```
 
-Open the web Worker URL (Wrangler prints it). In **Setup**:
+`npm run dev:web` starts both Workers and exposes the web UI on the URL Wrangler
+prints. Stop the standalone `npm run dev` first if it uses the same port.
+The Web Worker reaches the API Worker through the `BACKEND` service binding.
+Use **Test connection** in **Setup** and create an investigation to check the connection.
 
-1. Leave backend URL empty if the `BACKEND` service binding points at `npm run dev`.
-2. Or set backend URL to `http://127.0.0.1:8787` and uncomment `DEFAULT_BACKEND_URL` in `web/wrangler.toml`.
-3. Add **AI Gateway URL** (base ending in `/anthropic`, or `https://api.anthropic.com`)
-   plus either an **Anthropic API key** or an **AI Gateway Run token** for attribution.
-   See the "How to get API keys" section in the UI and [PUBLIC-USAGE.md](PUBLIC-USAGE.md).
+To use HTTP with a separately running API Worker, remove the top-level
+`[[services]]` block in `web/wrangler.toml` and set `DEFAULT_BACKEND_URL` under
+`[vars]`. Run `npx wrangler dev --config web/wrangler.toml --port 8788`.
+
+Add a **Claude API key** or an **OpenAI API key** in **Setup**. Save the settings
+and select the provider in **Attribution**. Use the gateway settings in **Setup**
+if you route requests through AI Gateway.
 
 Attribution credentials stay in your browser (BYOK); they are not stored on the server.
 
 ## 9. Create your first investigation
+
+These commands use the standalone API Worker. If you started both Workers with
+`npm run dev:web`, add `/api/proxy` before `/investigations` in the URLs.
 
 ```bash
 curl -s -X POST http://localhost:8787/investigations \
