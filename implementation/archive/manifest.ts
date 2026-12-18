@@ -254,7 +254,31 @@ export class ManifestStore {
       return [];
     }
 
-    const text = await object.text();
+    return this.parseText(await object.text(), filter);
+  }
+
+  /**
+   * Read the manifest object ONCE and derive the hash and the entries from
+   * that one buffer. A caller that decides on both (a signature check and the
+   * entries it reports) must use this, not list() plus a second hash read: a
+   * writer who changes the object between two reads could pair a valid
+   * reading with other entries. A missing manifest hashes as empty bytes
+   * (same rule as manifestSha256) and has `present: false`.
+   */
+  async snapshot(): Promise<{ present: boolean; sha256: string; entries: ManifestEntry[] }> {
+    const object = await this.options.bucket.get(this.manifestPath);
+    if (!object) {
+      return { present: false, sha256: await sha256(new Uint8Array(0)), entries: [] };
+    }
+    const bytes = new Uint8Array(await object.arrayBuffer());
+    return {
+      present: true,
+      sha256: await sha256(bytes),
+      entries: await this.parseText(new TextDecoder().decode(bytes)),
+    };
+  }
+
+  private async parseText(text: string, filter?: ManifestFilter): Promise<ManifestEntry[]> {
     const lines = text.split('\n').filter(line => line.trim().length > 0);
 
     const entries: ManifestEntry[] = [];

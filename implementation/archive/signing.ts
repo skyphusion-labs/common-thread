@@ -440,6 +440,10 @@ export async function manifestSha256(
   return bytesToHex(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)));
 }
 
+async function sha256Hex(bytes: Uint8Array): Promise<string> {
+  return bytesToHex(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)));
+}
+
 export interface ManifestSignerOptions {
   bucket: R2BucketLike;
   /** Scope signing to one investigation's manifest. */
@@ -559,17 +563,28 @@ export class ManifestSigner {
   }
 
   async verifyAll(): Promise<VerificationResult[]> {
+    return (await this.verifyAllWithHash()).results;
+  }
+
+  /**
+   * Verify every record against the manifest as read ONCE here, and return
+   * the hash of those same bytes. A caller that also needs the current hash
+   * (GET /verify) must use this value, never a second read of the manifest.
+   * No manifest object: no results, and the empty-bytes hash.
+   */
+  async verifyAllWithHash(): Promise<{ results: VerificationResult[]; manifestHash: string }> {
     const manifest = await this.options.bucket.get(this.manifestPath);
-    if (!manifest) return [];
+    if (!manifest) return { results: [], manifestHash: await sha256Hex(new Uint8Array(0)) };
 
     const manifestBytes = new Uint8Array(await manifest.arrayBuffer());
-    const hashBuffer = await crypto.subtle.digest('SHA-256', manifestBytes);
-    const expectedHash = bytesToHex(new Uint8Array(hashBuffer));
+    const manifestHash = await sha256Hex(manifestBytes);
+    return { results: await this.verifyAgainst(manifestHash), manifestHash };
+  }
 
+  /** Verify every record against a hash the caller already took from one read. */
+  async verifyAgainst(expectedHash: string): Promise<VerificationResult[]> {
     const signatures = await this.listSignatures();
-    return Promise.all(
-      signatures.map(sig => verifyManifestSignature(sig, expectedHash))
-    );
+    return Promise.all(signatures.map(sig => verifyManifestSignature(sig, expectedHash)));
   }
 
   async verifyBySigner(publicKeyB64: string): Promise<VerificationResult[]> {

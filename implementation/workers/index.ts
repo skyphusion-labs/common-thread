@@ -26,7 +26,7 @@ export { ManifestCoordinator } from '../archive/manifest-coordinator';
 export { AttributionWorkflow } from '../attribution/workflow';
 // Workflow that runs ingest (#379). Same export rule.
 export { IngestWorkflow } from '../ingest/workflow';
-import { ManifestSigner, classifyManifestSignatures, manifestSha256 } from '../archive/signing';
+import { ManifestSigner, classifyManifestSignatures } from '../archive/signing';
 import { execute, query, queryOne, readCommittedRow, resolveDatabase } from '../db';
 import type { InvestigationRow } from '../schema/db-types';
 import {
@@ -896,10 +896,12 @@ async function handleListSignatures(ctx: RouteContext): Promise<Response> {
 async function handleVerify(ctx: RouteContext): Promise<Response> {
   const { env } = ctx;
   const investigationId = ctx.investigationId;
-  const results = await new ManifestSigner({
+  // One read of the manifest: the records are checked against, and the seal
+  // match uses, the hash of that same buffer (no second read; #514).
+  const { results, manifestHash } = await new ManifestSigner({
     bucket: env.ARCHIVE,
     investigationId,
-  }).verifyAll();
+  }).verifyAllWithHash();
 
   // A record counts only if the current manifest hash equals the hash stored
   // at seal (MySQL, outside the bucket) and, when a key is known, it is by that
@@ -907,7 +909,7 @@ async function handleVerify(ctx: RouteContext): Promise<Response> {
   const status = await classifyManifestSignatures(results, {
     privateKey: env.SIGNER_PRIVATE_KEY,
     publicKey: env.SIGNER_PUBLIC_KEY,
-    currentManifestHash: await manifestSha256(env.ARCHIVE, investigationId),
+    currentManifestHash: manifestHash,
     sealedManifestHash: ctx.auth?.sealed_manifest_sha256,
   });
 

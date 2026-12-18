@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `GET /verify` and both evidence-packet builders now read the manifest
+  object once per decision (#514). The hash, the signature check, the seal
+  match and the packet entries all come from that one read, so a writer who
+  changes the object between reads cannot pair a valid reading with other
+  entries.
 - Sign the manifest when an investigation is sealed, with `SIGNER_PRIVATE_KEY`
   and `SIGNER_ID` (#511). A repeat seal, or a packet built for a sealed
   investigation, signs if no valid signature by that key covers the manifest.
