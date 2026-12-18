@@ -108,19 +108,19 @@ async function runAccountExtractorsOnConnection(
     encKey: options.encKey ?? null,
   });
 
-  const manifestHash = await manifest.manifestHash();
-  if (!manifestHash) {
+  // One read: the stored hash is of the bytes whose entries the run extracts.
+  const snapshot = await manifest.snapshot({
+      investigationId: options.investigationId,
+      status: 'present',
+    });
+  if (!snapshot.present) {
     throw new Error(
       'Cannot run extractors against empty manifest. Collect artifacts first.'
     );
   }
+  const manifestHash = snapshot.sha256;
 
-  const entries = selectManifestEntriesForExtraction(
-    await manifest.list({
-      investigationId: options.investigationId,
-      status: 'present',
-    })
-  );
+  const entries = selectManifestEntriesForExtraction(snapshot.entries);
 
   const results: ExtractorRunResult[] = [];
 

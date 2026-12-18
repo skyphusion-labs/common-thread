@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- The account, event and response-latency extractor runners now read the
+  manifest object once (#517). The stored `manifest_hash_at_run` is the hash
+  of the bytes whose entries the run extracted, so an append between two reads
+  can no longer leave a hash that names a state the run did not read.
+  `ManifestStore.snapshot()` takes an optional entry filter.
+
 ## v0.9.0
 
 - Store stylometric and temporal feature confidence by sample size (#510).
