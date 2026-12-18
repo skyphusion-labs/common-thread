@@ -38,8 +38,10 @@ instance, read from the code on 2026-12-18
 ([#502](https://github.com/skyphusion-labs/common-thread/issues/502)). "You" is the operator.
 
 **New sources.** The import reads a dataset from the user's own Apify account. The dataset comes
-from a third-party scraper for X, Instagram, Reddit, Bluesky, Mastodon, TikTok, YouTube or a
-public Facebook Page. Common Thread does not run the scraper.
+from a third-party scraper for Instagram, Reddit, Bluesky, Mastodon, TikTok, YouTube or a
+public Facebook Page. Common Thread does not run the scraper. Completed-run import does not
+accept an X run. A user can still upload an X export file. The historical sections below
+describe that path.
 [APIFY-PLATFORM-POLICY.md](APIFY-PLATFORM-POLICY.md) states what each platform's terms say and
 what Apify keeps.
 
@@ -48,8 +50,6 @@ active seed account. It drops the other fields and the other rows.
 
 | Source | Fields kept in the archive |
 | --- | --- |
-| X posts | Post ID, URL, text, time, language, client app, reply, quote and conversation IDs, the handle that a reply answers, the ID and author handle of a quoted or reposted post, links, mentioned handles, media URLs. The author profile: ID, display name, bio, account creation time, stated location, follower, following and post counts, verification flags, pinned post ID, profile and banner image URLs, profile link. |
-| X user runs | The same profile fields for one seed. For a follower or following run: the seed handle, each member handle, and the direction. These are other people's accounts. |
 | Instagram | Post ID and short code, URL, caption, time, post type, owner handle and owner ID. |
 | Reddit | Post or comment ID, URL, title, body, time, parent ID, community name, username. For a profile row: ID, name, karma counts, moderator flag, account creation time. |
 | Bluesky | Post URI, URL, text, time, author handle and author DID. |
@@ -81,9 +81,12 @@ that.
 
 **Where the data goes.** One new destination: `api.apify.com`. The API Worker sends the run ID and
 the credential. Apify sees your Worker's address and the time of each read. Apify already holds
-the run input (the seed accounts and dates) and the full dataset under the user's account. An X
-import follows the existing X ingest path, which fetches images from the platform's image CDN
-(historical section 7).
+the run input (the seed accounts and dates) and the full dataset under the user's account.
+
+**The run input.** The import reads the run's input record from Apify to refuse a logged-in run
+([APIFY-PLATFORM-POLICY.md](APIFY-PLATFORM-POLICY.md#how-the-import-refuses-a-logged-in-run)).
+The input record holds the seed accounts and the dates. If a user put a cookie or a token in it,
+the record holds that too, and your Worker reads it in order to refuse the run.
 
 **Retention and deletion.** The rules in historical section 8 apply to the imported rows. Two
 copies are outside them:
@@ -96,10 +99,12 @@ copies are outside them:
 **Not checked.** This inventory lists fields from the import code. It did not re-test encryption
 at rest for the new rows; historical section 6 and
 [ENCRYPTION-AT-REST.md](ENCRYPTION-AT-REST.md) describe the archive and database rules that the
-import path uses. It did not test a live import.
+import path uses. It did not test a live import. It did not read the code that checks the run
+input, which came after this inventory. Check what that code logs and stores before you write
+your disclosure.
 
-> **DECISION (operator):** whether your instance accepts follower and following runs, YouTube
-> comment runs, and Connect Apify with full API access. Each is a keep-and-disclose or a drop.
+> **DECISION (operator):** whether your instance accepts YouTube comment runs, and Connect Apify
+> with full API access. Each is a keep-and-disclose or a drop.
 
 ## If you used the hosted instance before 2026-11-09
 

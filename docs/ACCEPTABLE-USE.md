@@ -82,7 +82,9 @@ Do not use Common Thread, on any deployment, to:
 9. **Import a logged-in collection.** The methodology works from public signals. Do not import
    data that a scraper collected with a login, a cookie, a session token or an account, or data
    from a private or restricted account. This covers every platform and every import path
-   ([APIFY-PLATFORM-POLICY.md](APIFY-PLATFORM-POLICY.md), rule 1).
+   ([APIFY-PLATFORM-POLICY.md](APIFY-PLATFORM-POLICY.md), rule 1). Completed-run import reads
+   the run input and refuses a run that holds login material. That check has limits, and an
+   uploaded file has no such check. The duty stays with you.
 
 ## Practitioner responsibilities
 
@@ -97,7 +99,10 @@ Before running an investigation, the methodology asks you to engage with the que
   Apify run, you ran it on your own Apify account, and Apify's terms put the legal compliance of
   that collection on you. Most platforms prohibit automated collection in their terms. Read
   [APIFY-PLATFORM-POLICY.md](APIFY-PLATFORM-POLICY.md) for the platform before the first import.
-  It covers X, Instagram, Reddit, Bluesky, Mastodon, TikTok, YouTube and public Facebook Pages.
+  It covers Instagram, Reddit, Bluesky, Mastodon, TikTok, YouTube and public Facebook Pages.
+  Common Thread does not connect to X collection, because of X's terms of service. If you want X
+  data, run the collection yourself in Apify, under your own account and on your own
+  responsibility. You can upload a JSON file that you export.
 - **Collect no more than the scope needs.** A scraper returns other people's data along with
   the seed's: commenters, followers, quoted authors. Turn those sections off unless the
   investigation needs them. Apify keeps the full dataset under your account even when the import
@@ -120,7 +125,7 @@ instance once carried are yours:
   [PRIVACY.md](PRIVACY.md) describes what the code stores, encrypts and cannot delete; write your
   own disclosure from it and make the retention and feature decisions it leaves open.
 - **Imported collections.** With completed-run import, your instance reads a dataset from a
-  user's Apify account and stores rows from eight platforms. You do not run the scraper, but you
+  user's Apify account and stores rows from seven platforms. You do not run the scraper, but you
   hold the result. Show your users the notice in
   [APIFY-PLATFORM-POLICY.md](APIFY-PLATFORM-POLICY.md) before their first import, and name the
   new sources in your disclosure.
@@ -178,8 +183,8 @@ access to any instance. See [contact.md](contact.md) for what to include and wha
 - **2026-11-09:** hosting retired. This revision reframes the policy for the published code and
   for self-hosted operators, and removes every lever the project no longer holds.
 - **2026-12-18:** adds prohibited use 9 and the collection duties for practitioners and operators,
-  for completed-run import from Apify on eight platforms
-  ([#502](https://github.com/skyphusion-labs/common-thread/issues/502)).
+  for completed-run import from Apify on seven platforms
+  ([#502](https://github.com/skyphusion-labs/common-thread/issues/502)). X is not one of them.
 
 ---
 

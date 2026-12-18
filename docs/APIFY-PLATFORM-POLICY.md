@@ -10,11 +10,18 @@ Review date: 2026-12-18. Issue: [#502](https://github.com/skyphusion-labs/common
 All sources were read on 2026-12-18. The [source list](#sources) gives each URL, its stated date,
 and how this review read it.
 
+Conrad decided two points on 2026-12-18, after the review:
+
+- **X is not supported.** Completed-run import has no X Actor. See [X](#x).
+- **The import refuses a logged-in run.** See
+  [How the import refuses a logged-in run](#how-the-import-refuses-a-logged-in-run).
+
 ## Scope
 
 Completed-run import reads a finished Apify run from the Actors pinned in
-[`apify-run-actors.ts`](../implementation/ingest/apify-run-actors.ts). The platforms are X,
-Instagram, Reddit, Bluesky, Mastodon, TikTok, YouTube and public Facebook Pages.
+[`apify-run-actors.ts`](../implementation/ingest/apify-run-actors.ts). The platforms are
+Instagram, Reddit, Bluesky, Mastodon, TikTok, YouTube and public Facebook Pages. X is not one of
+them. The [X](#x) section states why and what to do instead.
 [APIFY-ACTOR-COVERAGE.md](APIFY-ACTOR-COVERAGE.md) holds the Actor selection and the test status
 of each mapping. This document does not change that status. A ruling here is about terms and
 policy only. It does not say that a field mapping is correct.
@@ -28,7 +35,7 @@ Four parties take part. Common Thread does not run a scraper.
 | Actor developer (Apify calls this the Creator) | Its code sends the requests to the platform. | The platform terms, if it accepted them or if they reach a visitor. The Apify Store Publishing Terms. |
 | Apify | Hosts the run and its storage. | Its own terms. Apify states that Actors are not part of its services (General Terms 3.1). |
 | Investigator | Chooses the accounts and dates, starts the run on their own Apify account, and pays for it. | The Apify terms. The platform terms, if the investigator has an account on that platform or if the terms reach a person who causes a collection. Data protection law where it applies. |
-| Operator of a Common Thread instance | Reads the finished dataset from Apify with the investigator's credential. Stores the projected rows. | The law that applies to stored personal data. The operator does not access the platform for this import. On X ingest, the operator's server fetches images from the X image CDN ([PRIVACY.md](PRIVACY.md) section 7). |
+| Operator of a Common Thread instance | Reads the finished dataset from Apify with the investigator's credential. Stores the projected rows. | The law that applies to stored personal data. The operator does not access the platform for this import. When a user uploads an X export file, the operator's server fetches images from the X image CDN ([PRIVACY.md](PRIVACY.md) section 7). |
 
 Apify puts the compliance duty on the investigator. These are its words:
 
@@ -54,8 +61,7 @@ Two limits on this table:
   platform on logged-out collection of public data. This review read summaries of those orders. It
   did not read the orders. Do not rely on them without counsel.
 - **Some terms reach past the party that sends the request.** Reddit's terms cover a person who
-  causes a collection. X's terms cover a person who helps another person. The platform sections
-  quote both.
+  causes a collection. The Reddit section quotes them.
 
 ## Rules for every platform
 
@@ -64,7 +70,8 @@ Two limits on this table:
    or an account. A logged-in run breaks the platform terms in your own name. It also gives your
    platform credential to a third-party Actor. Apify states that "the Creator will have access to
    and control over any Actor Inputs you provide" (Actor Terms 9.4). **A logged-in run is not
-   supported on any platform.**
+   supported on any platform, and the import refuses one.** See
+   [How the import refuses a logged-in run](#how-the-import-refuses-a-logged-in-run).
 2. **Stay in scope.** Collect the seed accounts and the dates that the investigation states. Turn
    off comments, follower sections and media downloads unless the investigation needs them.
 3. **Protected populations and minors.** The limits in [ACCEPTABLE-USE.md](ACCEPTABLE-USE.md)
@@ -77,21 +84,53 @@ Two limits on this table:
    import reads Apify runs only. Data from an official interface needs the manual upload path or
    its own adapter.
 
+## How the import refuses a logged-in run
+
+Rule 1 is enforced in code for completed-run import. For every pinned Actor, the import reads the
+run's input record before it accepts the run. The input record is the `INPUT` record in the run's
+key-value store at Apify.
+
+- **Login material is refused.** The import answers `422 apify_logged_in_run` and stores nothing
+  if the input holds login material. Login material is:
+  - the `sessionToken` input of `trudax/reddit-scraper-lite`, with a value that is not empty;
+  - a key at any depth whose name contains `cookie`, `session`, `login`, `token`, `password` or
+    `auth`, with a value that is not empty.
+- **A run that cannot be checked is refused.** If the run has no input record, or the import
+  cannot read it, the import answers `422 apify_input_unverifiable`. The import does not assume
+  that a run with no readable input was a public run.
+
+Limits of this check:
+
+- **It reads key names.** It does not know what an Actor does with a field. A login field with a
+  name that is not in the list passes. A harmless field with a name in the list is refused. Use an
+  Actor input with no such field.
+- **It cannot see inside the Actor.** An Actor developer can use accounts of its own. The input
+  record does not show that.
+- **It reads the record that Apify holds.** Apify lets the account holder overwrite the input
+  record of a finished run. [API.md](API.md#post-investigationsidingestapify-run) states how the
+  import treats storage that changed after the run finished.
+- **It covers completed-run import only.** A JSON file that you upload has no run record to read.
+  For an uploaded file, rule 1 depends on the investigator.
+
+The check stops a mistake. It does not prove that a collection was public. The duty in rule 1
+stays with the investigator.
+
 ## Rulings
 
 | Platform | Ruling | Reason |
 | --- | --- | --- |
-| X | Supported with a warning | The terms prohibit scraping without written consent and set liquidated damages. The official API terms restrict investigation of X users. |
+| X | Not supported | The X terms prohibit scraping without written consent. Common Thread does not connect to X collection. |
 | Instagram | Supported with a warning | The terms prohibit automated collection without permission. The research tool is limited to qualifying research organizations. |
-| Reddit | Supported with a warning. A run that used `sessionToken` is not supported. | The terms prohibit scraping without written consent and reach a person who causes a collection. One pinned Actor accepts a login cookie. |
+| Reddit | Supported with a warning. A run that used `sessionToken` is not supported, and the import refuses it. | The terms prohibit scraping without written consent and reach a person who causes a collection. One pinned Actor accepts a login cookie. |
 | Bluesky | Supported | The terms that this review read hold no ban on automated collection. The public API serves author feeds with no login. |
 | Mastodon | Supported with a warning | There is no single set of terms. Each instance sets its own. The public API serves public posts with no login. |
 | TikTok | Supported with a warning | The terms prohibit all automated extraction. The research API is limited to qualifying researchers. Many users are minors. |
 | YouTube | Supported with a warning | The terms prohibit automated access and the harvest of usernames. A free official API covers the same public data. |
 | Facebook Pages | Supported with a warning | The terms prohibit automated collection without permission. Public Pages only. |
 
-No platform is ruled "not supported" as a whole. One mode is: a Reddit run that used a session
-token, and any logged-in run on any platform (rule 1).
+One platform is ruled "not supported" as a whole: X. One mode is "not supported" on every
+platform: a logged-in run (rule 1). That includes a Reddit run that used a session token. The
+import refuses a logged-in run.
 
 "Supported with a warning" means: the project documents the import, the collection is against
 the platform's stated terms, and the investigator accepts that risk. The risk includes loss of
@@ -103,25 +142,24 @@ the investigator's own account on that platform and a claim by the platform.
   purpose without our prior written consent is expressly prohibited". The summary states: "you
   cannot scrape the Services without X's express written permission". The page shows a version
   effective 2026-10-09 and a version effective 2027-01-17. Both hold these words.
-- **Liquidated damages.** The terms state: "if you violate the Terms, or you induce or knowingly
-  facilitate others to do so ... you will be jointly and severally liable to us for liquidated
-  damages as follows for requesting, viewing, or accessing more than 1,000,000 posts ... in any
-  24-hour period - $15,000 USD per 1,000,000 posts". The clause names a person who helps another
-  person. A person who has an X account and who helps someone else collect from X should read it.
-  A bounded seed-account run is far below that volume. The Actor developer's total volume is not
-  in your control.
-- **Who is bound.** The Actor developer sends the requests. `apidojo/twitter-user-scraper` states
-  "No login required". The README of `apidojo/twitter-scraper-lite` does not say how it gets
-  access. Neither Actor has a login input. An investigator or an operator who holds an X account
-  accepted these terms.
+  The terms also set liquidated damages for access to more than 1,000,000 posts in 24 hours.
+- **Ruling.** Not supported. Because of X's terms of service, Common Thread does not connect to X
+  collection. Completed-run import has no X Actor. The two X Actors that it had,
+  `apidojo/twitter-scraper-lite` (`nfp1fpt5gUlBwPcor`) and `apidojo/twitter-user-scraper`
+  (`V38PZzpEgOfeeWvZY`), are removed. The import refuses a run from either Actor.
+- **If you want X data.** Run the collection yourself, directly in
+  [Apify](https://apify.com/store), under your own Apify account and on your own responsibility.
+  Common Thread does not start that run, read it from Apify, or check it. Read the X terms and
+  the Apify terms before you run it.
+- **JSON upload stays.** If you export a dataset file from Apify, you can upload it. The upload
+  path is supported as before ([API.md](API.md#ingest-apify)). The rules for every platform apply
+  to the file. Prohibited use 9 in [ACCEPTABLE-USE.md](ACCEPTABLE-USE.md) covers every import
+  path.
 - **API alternative.** The X API is paid per use. The X Developer Agreement (last updated
   2026-04-27) states that, unless X approves in writing, a developer shall not use X Content for
   "conducting or providing surveillance or gathering intelligence, including but not limited to
   investigating or tracking X users or X Content". So the official API does not clearly permit
-  this use. Ask X for written approval before you rely on it.
-- **Follower and following lists.** `apidojo/twitter-user-scraper` returns lists of other people's
-  accounts. Collect a list only when the investigation needs it. See [PRIVACY.md](PRIVACY.md).
-- **Ruling.** Supported with a warning.
+  this use.
 
 ### Instagram
 
@@ -150,21 +188,23 @@ the investigator's own account on that platform and a claim by the platform.
 - **Who is bound.** These terms define "you" as "any person or entity that accesses or uses the
   Services, whether or not through an Account, whether by automated, agentic or any other means,
   and whether acting on its own behalf or on behalf of another". The words "cause the access"
-  point at the person who starts the run. Of the eight platforms, these terms point most directly
-  at the investigator.
+  point at the person who starts the run. Of the platforms in this review, these terms point most
+  directly at the investigator.
 - **The session token.** `trudax/reddit-scraper-lite` has an optional `sessionToken` input. Its
   README states that the Actor gets data "using authenticated session cookies". Its input text
   asks for "the value of your 'reddit_session' cookie from a dedicated Reddit account". A run with
   that input is a logged-in collection from an account that accepted the terms, and it gives a
   Reddit credential to a third party. **Not supported.** Omit `sessionToken`.
   `harshmaur/reddit-user-scraper` states "no login or cookies".
-- **Limit of the import.** The import does not read the Reddit run's input record. It cannot tell
-  a session-token run from a public run. The rule depends on the investigator.
+- **Enforced by the import.** The import reads the Reddit run's input record. It refuses a run
+  whose `sessionToken` is not empty with `422 apify_logged_in_run`. See
+  [How the import refuses a logged-in run](#how-the-import-refuses-a-logged-in-run) for the
+  limits of that check.
 - **API alternative.** The Reddit Data API (terms last revised 2026-07-20) has rate limits. Its
   terms state that "commercial purposes, research in excess of rate limits, or ... any use that is
   not expressly permitted" needs a separate agreement with Reddit.
 - **Ruling.** Supported with a warning for a public run. Not supported for a run that used
-  `sessionToken`.
+  `sessionToken`. The import refuses that run.
 
 ### Bluesky
 
@@ -230,7 +270,7 @@ the investigator's own account on that platform and a claim by the platform.
 - **API alternative.** The YouTube Data API is free within a default quota. Google states the
   default as 100 `search.list` calls and "10,000 units per day combined for all other endpoints"
   (uploads excluded). It returns channel uploads and comment threads. It has its own terms. This is the strongest
-  official alternative among the eight platforms. Use it when you can. The completed-run import
+  official alternative among the platforms in this review. Use it when you can. The completed-run import
   does not read it.
 - **Ruling.** Supported with a warning.
 
@@ -263,8 +303,8 @@ not control it.
   settings.
 - **The Actor developer.** "You acknowledge that the Creator will have access to and control over
   any Actor Inputs you provide. Apify has no control over or responsibility for how Creator of
-  Community Actors handle or secure Actor Inputs or Actor Outputs." (Actor Terms 9.4). Ten of the
-  twelve pinned Actors come from independent developers. Two come from Apify.
+  Community Actors handle or secure Actor Inputs or Actor Outputs." (Actor Terms 9.4). Eight of the
+  ten pinned Actors come from independent developers. Two come from Apify.
 - **Run sharing.** The account setting "Share run data with developers" lets the developer of a
   selected public Actor see the input and output of your runs. Apify documents it as opt-in. A
   report of an issue that includes a run URL also shares that run with the developer.
@@ -273,7 +313,7 @@ not control it.
 - **Apify staff and usage data.** Apify personnel "may access your Account and Customer Data
   solely to resolve issues" (General Terms 4.4). Apify's "Usage Data" includes "information
   derived from Actor Inputs, Actor Outputs" (General Terms 1.8).
-- **Permission level.** All twelve pinned Actors showed limited permissions on 2026-12-18. A
+- **Permission level.** All ten pinned Actors showed limited permissions on 2026-12-18. A
   developer can change that. Check the Store page before each run.
 
 Limits:
@@ -282,7 +322,7 @@ Limits:
   delete the run or the dataset at Apify. Deletion at Apify does not delete the Common Thread
   archive.
 - **The platform's view.** The platform sees requests from the Actor's infrastructure. This review
-  cannot see what each Actor sends, or whether a developer uses accounts of its own. All twelve
+  cannot see what each Actor sends, or whether a developer uses accounts of its own. All ten
   pinned Actors hide their source code.
 - **Connect Apify asks for full API access.** A scoped token that can read one run and its dataset
   gives Common Thread less. See [DEPLOYMENT.md](DEPLOYMENT.md#connect-apify-on-the-web-worker).
@@ -304,7 +344,8 @@ first completed-run import in an investigation, with a control that the investig
 > - Most platforms prohibit automated collection in their terms. Read the
 >   [platform policy](https://github.com/skyphusion-labs/common-thread/blob/main/docs/APIFY-PLATFORM-POLICY.md)
 >   for this platform.
-> - Import only a run that collected public data with no login, cookie or session token.
+> - Import only a run that collected public data with no login, cookie or session token. The
+>   import reads the run input and refuses a run that holds login material.
 > - Import only accounts in your stated scope. Do not import accounts of minors or of the
 >   protected groups in the Acceptable Use policy.
 > - Apify keeps the run input and the full dataset under your account. If you delete this
@@ -317,18 +358,25 @@ One line for each platform, to show when the platform is selected:
 
 | Platform | Line |
 | --- | --- |
-| X | X prohibits scraping without written consent and sets liquidated damages for high volumes. Keep runs small and in scope. |
 | Instagram | Instagram prohibits automated collection without permission. Use a logged-out run only. |
-| Reddit | Reddit prohibits scraping without written consent, and its terms cover a person who causes a collection. Do not import a run that used a session token. |
+| Reddit | Reddit prohibits scraping without written consent, and its terms cover a person who causes a collection. The import refuses a run that used a session token. |
 | Bluesky | Bluesky serves public posts through a public API. Keep the collection narrow. |
 | Mastodon | Each Mastodon instance has its own rules. Read the rules of the home instance first. |
 | TikTok | TikTok prohibits all automated extraction. Stop if an account belongs to a minor. |
 | YouTube | YouTube prohibits automated access. The free YouTube Data API returns the same public data. |
 | Facebook | Meta prohibits automated collection without permission. Public Pages only. No personal profiles. |
 
+X is not in the platform list for completed-run import. Where a user looks for X, show this line:
+
+> Common Thread does not connect to X collection, because of X's terms of service. To use X data,
+> run the collection yourself in Apify, under your own account, and upload the JSON file that you
+> export.
+
 ## What this review could not do
 
 - It did not start an Actor run. It did not test what an Actor sends to a platform.
+- It did not test the refusal of a logged-in run. That code came after the review. The section
+  above states what the code is to do. The tests for it are in the code change.
 - It read the Meta and Instagram terms through a fetch tool that returns the page text in short
   pieces. The quotes above join those pieces. Check them against the page before you cite them.
 - It could not reach the Reddit Public Content Policy (HTTP 403) or the Bluesky rate limit and
@@ -374,7 +422,7 @@ All read on 2026-12-18. "Text" means this review downloaded the page and searche
 | [Apify storage, data retention](https://docs.apify.com/storage#data-retention) | None shown | Text |
 | [Apify general resource access](https://docs.apify.com/account/collaboration/general-resource-access) | None shown | Text |
 | [Apify restricted access](https://docs.apify.com/actors/running/restricted-access) | None shown | Text |
-| Apify Store metadata and default build README for each of the twelve pinned Actors (`https://api.apify.com/v2/acts/<owner>~<name>` and `/builds/default`) | Build numbers as served on 2026-12-18 | Text |
+| Apify Store metadata and default build README for each of the twelve Actors that were pinned on 2026-12-18 (`https://api.apify.com/v2/acts/<owner>~<name>` and `/builds/default`) | Build numbers as served on 2026-12-18 | Text |
 
-The twelve Actor IDs in `apify-run-actors.ts` matched the Store names in its comments on
-2026-12-18.
+On 2026-12-18 `apify-run-actors.ts` pinned twelve Actors, and their IDs matched the Store names in
+its comments. The two X Actors were removed after this review. Ten Actors stay pinned.
