@@ -479,7 +479,9 @@ rows for active seeds on the selected platform and deduplicates source IDs.
 A profile or list snapshot uses the run's finish time for the date check.
 It reads up to 500 dataset rows, or the operator's ingest item limit if lower,
 plus one row to check for truncation. Dataset reads have an 8 MiB total byte
-limit and share a 20-second timeout with the run metadata request.
+limit and share a 20-second timeout with the run metadata request. If a read
+reaches either limit, the import keeps the rows read so far and records
+`truncated: true` with `truncated_reason` set to `item_cap` or `byte_budget`.
 The response includes the Actor build, coverage counts and `previewDigest`.
 A preview makes no evidence writes.
 
@@ -489,9 +491,21 @@ The archive keeps the projected source fields needed for evidence.
 The manifest records the platform, Actor, build, run, dataset, window,
 preview hash and counts. Imported timelines are partial collections.
 
+Provenance limit. The Actor, build and run IDs come from Apify run metadata.
+Apify lets the token holder append to a finished run's dataset and overwrite
+its `INPUT` record, so those IDs do not prove the Actor produced every row.
+The import compares the dataset's `modifiedAt` (and, for an X user run, the
+input store's) with the run's `finishedAt`. It refuses with
+`409 apify_storage_modified` if storage changed more than 60 seconds after the
+run finished, and with `422 apify_provenance_unverifiable` if Apify omits a
+time. The manifest records `run_finished_at` and `dataset_modified_at`. This
+check cannot detect a change made inside that 60-second window or before the
+run finished. It does not verify the Actor's output.
+
 Confirmation returns an ingest `jobId`. Repeating the request for the same
-run in the same investigation returns the existing job, including failed
-jobs. Check it with [ingest job status](#get-investigationsidingest-jobsjob_id).
+run in the same investigation returns the existing queued, running or
+completed job. A failed job does not block a retry: confirming again starts a
+new job and keeps the failed one as a record. Check it with [ingest job status](#get-investigationsidingest-jobsjob_id).
 
 | `platform` | Allowed Actor | Seed identifier |
 | --- | --- | --- |

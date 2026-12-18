@@ -80,6 +80,28 @@ export async function completedApifyJobId(investigationId: string, generation: s
   return 'apify_run_' + await sha256(new TextEncoder().encode(JSON.stringify([investigationId, generation, runId])));
 }
 
+const MAX_COMPLETED_APIFY_ATTEMPTS = 10;
+
+/**
+ * Find the job that owns a completed-run import. A failed job never blocks a
+ * retry: the next attempt gets a fresh, deterministic job ID (so a Workflow
+ * instance ID is never reused) and the failed row stays as the audit record.
+ * Queued, running and completed jobs still dedupe.
+ */
+export async function resolveCompletedApifyJob(
+  tx: TransactionHandle, investigationId: string, generation: string, runId: string,
+) {
+  const base = await completedApifyJobId(investigationId, generation, runId);
+  for (let attempt = 0; attempt < MAX_COMPLETED_APIFY_ATTEMPTS; attempt++) {
+    const jobId = attempt === 0
+      ? base
+      : 'apify_run_' + await sha256(new TextEncoder().encode(JSON.stringify([base, 'retry', attempt])));
+    const existing = await readCompletedApifyJob(tx, investigationId, jobId);
+    if (!existing || existing.status !== 'failed') return { jobId, existing };
+  }
+  throw new ApifyRunImportError('apify_retry_limit', 409, 'This run failed to import too many times. Use a new run.');
+}
+
 export async function readCompletedApifyJob(tx: TransactionHandle, investigationId: string, jobId: string) {
   return tx.prepare('SELECT raw_file_hashes, status FROM ingest_jobs WHERE investigation_id = ? AND job_id = ?')
     .bind(investigationId, jobId).first<{ raw_file_hashes: string; status: string }>();
@@ -265,8 +287,7 @@ async function archiveAndRegister(
     return { jobId, rawHash, replayed: false };
   }
   return guardInvestigationWrite(db, job.investigationId, job.expectedAccessTokenHash)(async (generation, tx) => {
-    const jobId = await completedApifyJobId(job.investigationId, generation, completedRun.provenance.run_id);
-    const existing = await readCompletedApifyJob(tx, job.investigationId, jobId);
+    const { jobId, existing } = await resolveCompletedApifyJob(tx, job.investigationId, generation, completedRun.provenance.run_id);
     if (existing) {
       const [rawHash] = JSON.parse(existing.raw_file_hashes) as string[];
       return { jobId, rawHash, replayed: true };

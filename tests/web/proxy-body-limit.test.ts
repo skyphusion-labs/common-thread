@@ -61,7 +61,7 @@ describe('web proxy Apify credential handling', () => {
     expect(res.status).toBe(204);
     const forwarded = fetch.mock.lastCall![0];
     expect(forwarded.headers.get('X-Apify-Api-Token')).toBe(headers['X-Apify-Api-Token']);
-    expect(forwarded.redirect).toBe('error');
+    expect(forwarded.redirect).toBe('manual');
   });
 
   it('drops the credential for ordinary upload requests', async () => {
@@ -119,7 +119,7 @@ describe('web Apify sign-in', () => {
     const { pending, callback, toApify } = await begin();
     const exchange = vi.fn(async (url: string, options: RequestInit) => {
       expect(url).toBe('https://console-backend.apify.com/oauth/apps/token');
-      expect(options.redirect).toBe('error');
+      expect(options.redirect).toBe('manual');
       const body = options.body as URLSearchParams;
       expect(Object.fromEntries(body)).toMatchObject({
         client_id: auth + 'client.json', redirect_uri: auth + 'callback', code,
@@ -174,7 +174,7 @@ describe('web Apify sign-in', () => {
     expect(first.headers.get('X-Apify-Api-Token')).toBe(oauthToken);
     expect(first.headers.has('Cookie')).toBe(false);
     expect(first.headers.has('X-Apify-Connection')).toBe(false);
-    expect(first.redirect).toBe('error');
+    expect(first.redirect).toBe('manual');
 
     const ordinaryUpload = importUrl.replace(/-run$/, '');
     expect((await worker.fetch(importRequest(session, {}, ordinaryUpload), env)).status).toBe(204);

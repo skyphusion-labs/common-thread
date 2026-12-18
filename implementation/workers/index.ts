@@ -86,8 +86,7 @@ import {
   EmptyApifyIngestError,
   ApifyPlatformMismatchError,
   ingestApify,
-  completedApifyJobId,
-  readCompletedApifyJob,
+  resolveCompletedApifyJob,
   ingestApifyPlatform,
   TWITTER_ACCOUNT_EXTRACTORS,
   TWITTER_PAIR_EXTRACTORS,
@@ -1433,8 +1432,7 @@ async function handleCompletedApifyRun(ctx: RouteContext): Promise<Response> {
     const db = resolveDatabase(env.DB);
     const initial = await db.withTransaction(async (tx) => {
       const { generation } = await lockActiveInvestigation(tx, investigationId, capHash);
-      const jobId = await completedApifyJobId(investigationId, generation, selection.runId);
-      const existing = await readCompletedApifyJob(tx, investigationId, jobId);
+      const { jobId, existing } = await resolveCompletedApifyJob(tx, investigationId, generation, selection.runId);
       if (existing) return { jobId, status: existing.status };
       return { scope: await loadApifyImportScope(tx, investigationId, encKey, selection) };
     });

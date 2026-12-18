@@ -700,7 +700,7 @@ async function reviewApifyRun(confirmImport) {
     status.textContent = coverage.accepted + ' matching evidence rows from ' + coverage.scanned
       + ' rows checked. ' + coverage.excluded + ' excluded. '
       + 'Effective UTC window: ' + coverage.time_bounds.start + ' to ' + coverage.time_bounds.end + '. '
-      + 'Partial collection.' + (coverage.truncated ? ' Dataset row limit reached.' : '');
+      + 'Partial collection.' + (coverage.truncated ? (coverage.truncated_reason === 'byte_budget' ? ' Dataset size limit reached.' : ' Dataset row limit reached.') : '');
     if (coverage.accepted > 0) {
       apifyPreview = { investigationId: investigationId, reviewKey: reviewKey, digest: data.previewDigest };
     }
@@ -1654,7 +1654,7 @@ export default {
       const init = {
         method: request.method,
         headers,
-        ...(apifyRoute ? { redirect: 'error' } : {}),
+        ...(apifyRoute ? { redirect: 'manual' } : {}),
       };
 
       try {
@@ -1664,10 +1664,14 @@ export default {
           init.body = body;
         }
         const targetRequest = new Request(targetUrl.toString(), init);
-        if (decision.viaBinding) {
-          return await env.BACKEND.fetch(targetRequest);
+        const upstream = decision.viaBinding ? await env.BACKEND.fetch(targetRequest) : await fetch(targetRequest);
+        if (apifyRoute && (upstream.type === 'opaqueredirect' || upstream.status === 0
+            || (upstream.status >= 300 && upstream.status < 400))) {
+          // 'error' throws on Workers without the fetch_redirect_error flag; never relay a redirect.
+          await upstream.body?.cancel().catch(() => undefined);
+          return proxyJson(502, { error: 'The backend returned an unexpected redirect.' });
         }
-        return await fetch(targetRequest);
+        return upstream;
       } catch (e) {
         return proxyJson(502, { error: e.message });
       }

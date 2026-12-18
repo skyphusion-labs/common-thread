@@ -11,6 +11,8 @@ const API_ORIGIN = 'https://api.apify.com';
 const PLATFORMS: readonly DetectedPlatform[] = ['twitter', 'instagram', 'reddit', 'bluesky', 'mastodon', 'tiktok', 'youtube', 'facebook'];
 const PAGE_SIZE = 100;
 export const MAX_APIFY_IMPORT_ITEMS = 500;
+// Apify updates storage metadata around the end of a run; later changes are not the Actor's.
+const STORAGE_MODIFIED_GRACE_MS = 60_000;
 
 export class ApifyRunImportError extends Error {
   constructor(readonly code: string, readonly status: number, message: string) {
@@ -84,6 +86,10 @@ export async function loadApifyImportScope(
 
 type Scope = Awaited<ReturnType<typeof loadApifyImportScope>>;
 
+function isRedirect(response: Response): boolean {
+  return (response.type as string) === 'opaqueredirect' || response.status === 0 || (response.status >= 300 && response.status < 400);
+}
+
 async function readApify(path: string, token: string, signal: AbortSignal, byteLimit: number) {
   try {
     const response = await fetch(new URL(path, API_ORIGIN), {
@@ -91,10 +97,15 @@ async function readApify(path: string, token: string, signal: AbortSignal, byteL
         Authorization: `Bearer ${token}`, Accept: 'application/json',
         'X-Apify-Integration-Platform': 'Common Thread',
       },
-      redirect: 'error',
+      // 'error' throws on Workers without the fetch_redirect_error flag; reject 3xx explicitly instead.
+      redirect: 'manual',
       cache: 'no-store',
       signal,
     });
+    if (isRedirect(response)) {
+      await response.body?.cancel().catch(() => undefined);
+      throw new ApifyRunImportError('apify_unavailable', 502, 'Apify could not return this run or dataset.');
+    }
     if ([401, 403, 404].includes(response.status)) {
       throw new ApifyRunImportError('apify_access_denied', 403, 'Apify did not grant access to this run or dataset.');
     }
@@ -110,6 +121,19 @@ async function readApify(path: string, token: string, signal: AbortSignal, byteL
     if (error instanceof ApifyRunImportError) throw error;
     throw new ApifyRunImportError('apify_unavailable', 502, 'Apify did not return a usable response.');
   }
+}
+
+function assertUnmodifiedSinceFinish(info: unknown, finishedAt: number, label: string): string {
+  const modified = isRecord(info) && isRecord(info.data) && typeof info.data.modifiedAt === 'string'
+    ? Date.parse(info.data.modifiedAt) : NaN;
+  if (!Number.isFinite(modified)) {
+    throw new ApifyRunImportError('apify_provenance_unverifiable', 422, `Apify did not report when the run ${label} last changed.`);
+  }
+  if (modified > finishedAt + STORAGE_MODIFIED_GRACE_MS) {
+    throw new ApifyRunImportError('apify_storage_modified', 409,
+      `The run ${label} changed after the run finished, so its rows may not come from the Actor. Use a fresh run.`);
+  }
+  return new Date(modified).toISOString();
 }
 
 export async function prepareCompletedApifyRun(runId: string, token: string, scope: Scope, maxItems: number) {
@@ -140,13 +164,42 @@ export async function prepareCompletedApifyRun(runId: string, token: string, sco
     }
   }
 
+  // Apify lets the token holder append to a finished run's dataset and overwrite its INPUT.
+  // Refuse storage changed after the run finished: its rows or input may not be the Actor's.
+  const finishedAt = typeof run.finishedAt === 'string' ? Date.parse(run.finishedAt) : NaN;
+  if (!Number.isFinite(finishedAt)) {
+    throw new ApifyRunImportError('apify_provenance_unverifiable', 422, 'Apify did not report when this run finished.');
+  }
+  const { data: datasetInfo } = await readApify(`/v2/datasets/${run.defaultDatasetId}`, token, signal, 64 * 1024);
+  const datasetModifiedAt = assertUnmodifiedSinceFinish(datasetInfo, finishedAt, 'dataset');
+  let storeModifiedAt: string | undefined;
+  if (userScope) {
+    const { data: storeInfo } = await readApify(`/v2/key-value-stores/${run.defaultKeyValueStoreId}`, token, signal, 64 * 1024);
+    storeModifiedAt = assertUnmodifiedSinceFinish(storeInfo, finishedAt, 'input store');
+  }
+
   // Read one item beyond the cap to distinguish a full page from truncation.
+  // The byte budget stops the read and marks partial coverage instead of failing the import.
   const rows: unknown[] = [];
   let remainingBytes = DEFAULT_MAX_JSON_BODY_BYTES;
-  while (rows.length <= maxItems) {
-    const limit = Math.min(PAGE_SIZE, maxItems + 1 - rows.length);
-    const query = new URLSearchParams({ format: 'json', offset: String(rows.length), limit: String(limit) });
-    const page = await readApify(`/v2/datasets/${run.defaultDatasetId}/items?${query}`, token, signal, remainingBytes);
+  let pageLimit = PAGE_SIZE;
+  let byteBudgetReached = false;
+  while (rows.length <= maxItems && !byteBudgetReached) {
+    let limit = Math.min(pageLimit, maxItems + 1 - rows.length);
+    let page: Awaited<ReturnType<typeof readApify>> | undefined;
+    while (!page) {
+      const query = new URLSearchParams({ format: 'json', offset: String(rows.length), limit: String(limit) });
+      try {
+        page = await readApify(`/v2/datasets/${run.defaultDatasetId}/items?${query}`, token, signal, remainingBytes);
+      } catch (error) {
+        if (!(error instanceof ApifyRunImportError) || error.code !== 'apify_dataset_too_large') throw error;
+        if (limit === 1) { byteBudgetReached = true; break; }
+        // Retry a smaller page so the rows that fit are kept; later pages stay small.
+        limit = Math.ceil(limit / 2);
+        pageLimit = limit;
+      }
+    }
+    if (!page) break;
     remainingBytes -= page.byteLength;
     if (!Array.isArray(page.data) || page.data.length > limit) {
       throw new ApifyRunImportError('invalid_apify_dataset', 502, 'Apify returned an invalid dataset page.');
@@ -156,7 +209,6 @@ export async function prepareCompletedApifyRun(runId: string, token: string, sco
   }
 
   const scanned = rows.slice(0, maxItems);
-  const finishedAt = typeof run.finishedAt === 'string' ? Date.parse(run.finishedAt) : NaN;
   const items: Record<string, unknown>[] = [];
   const seen = new Set<string>();
   for (const row of scanned) {
@@ -174,7 +226,13 @@ export async function prepareCompletedApifyRun(runId: string, token: string, sco
     coverage: 'partial' as const,
     ...(userScope ? { snapshot_kind: userScope.mode } : {}),
     scanned: scanned.length, accepted: items.length, excluded: scanned.length - items.length,
-    truncated: rows.length > maxItems,
+    truncated: rows.length > maxItems || byteBudgetReached,
+    ...(byteBudgetReached ? { truncated_reason: 'byte_budget' as const }
+      : rows.length > maxItems ? { truncated_reason: 'item_cap' as const } : {}),
+    // The run was unmodified after it finished, within a grace window. This does not prove the Actor's output is correct.
+    run_finished_at: new Date(finishedAt).toISOString(),
+    dataset_modified_at: datasetModifiedAt,
+    ...(storeModifiedAt ? { input_store_modified_at: storeModifiedAt } : {}),
   };
   const digest = await sha256(new TextEncoder().encode(JSON.stringify({ items, provenance, scope: scope.identity })));
   return { items, provenance: { ...provenance, preview_sha256: digest }, digest };

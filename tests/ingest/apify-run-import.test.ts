@@ -24,13 +24,18 @@ function post(id: string, userName = 'example', createdAt = '2026-12-03T12:00:00
   };
 }
 
-function provide(rows: unknown[], metadata: typeof run = run, datasetStatus = 200, runInput?: unknown) {
+function provide(
+  rows: unknown[], metadata: typeof run = run, datasetStatus = 200, runInput?: unknown, modifiedAt = '2026-12-05T12:00:20Z',
+) {
   const fetcher = vi.fn(async (url: URL, options: RequestInit) => {
     expect(url.origin).toBe('https://api.apify.com');
     expect(url.href).not.toContain(token);
     expect(options.headers).toMatchObject({ Authorization: `Bearer ${token}` });
-    expect(options.redirect).toBe('error');
+    expect(options.redirect).toBe('manual');
     if (url.pathname === '/v2/actor-runs/FixtureRun') return Response.json({ data: metadata });
+    if (url.pathname === '/v2/datasets/FixtureDataset' || url.pathname === '/v2/key-value-stores/FixtureStore') {
+      return Response.json({ data: { modifiedAt } });
+    }
     if (url.pathname === '/v2/key-value-stores/FixtureStore/records/INPUT') return Response.json(runInput);
     expect(url.pathname).toBe('/v2/datasets/FixtureDataset/items');
     const offset = Number(url.searchParams.get('offset'));
@@ -176,7 +181,7 @@ it('marks the row cap as partial and reads pages with a bounded lookahead', asyn
   const fetcher = provide(Array.from({ length: 501 }, (_, i) => post(String(i + 1))));
   const response = await dispatch();
   expect(await response.json()).toMatchObject({ provenance: { scanned: 500, accepted: 500, truncated: true } });
-  expect(fetcher.mock.calls.map(([url]) => url.searchParams.get('limit'))).toEqual([null, '100', '100', '100', '100', '100', '1']);
+  expect(fetcher.mock.calls.filter(([url]) => url.pathname.endsWith('/items')).map(([url]) => url.searchParams.get('limit'))).toEqual(['100', '100', '100', '100', '100', '1']);
 });
 
 it('rejects changed dataset contents after preview', async () => {
@@ -200,7 +205,7 @@ it('refuses a sealed investigation before contacting Apify', async () => {
 it.each([
   [{ ...run, actId: 'OtherActor' }, 200, 422, 'unsupported_apify_run', 1],
   [{ ...run, status: 'RUNNING' }, 200, 409, 'apify_run_incomplete', 1],
-  [run, 403, 403, 'apify_access_denied', 2],
+  [run, 403, 403, 'apify_access_denied', 3],
 ] as const)('refuses unusable runs or datasets (%s, dataset %s)', async (metadata, datasetStatus, status, code, calls) => {
   const { dispatch, jobs } = await setup();
   const fetcher = provide([post('1')], metadata, datasetStatus);
@@ -273,7 +278,7 @@ it.each([
   expect(provenance).toMatchObject({ platform, accepted: 1, scanned: 3, excluded: 2, coverage: 'partial' });
   expect((await jobs()).results).toEqual([]);
   expect((await dispatch(previewDigest)).status).toBe(200);
-  expect(fetcher).toHaveBeenCalledTimes(4);
+  expect(fetcher).toHaveBeenCalledTimes(6);
   const [job] = (await jobs()).results!;
   const [hash] = JSON.parse(job.raw_file_hashes);
   const archived = await openArchiveStore(env.ARCHIVE, id, null).get(hash, 'json');
@@ -359,4 +364,65 @@ it('rejects a known Actor for the wrong platform before reading the dataset', as
   const response = await dispatch();
   expect(response.status).toBe(422);
   expect(fetcher).toHaveBeenCalledTimes(1);
+});
+
+it('retries a failed import with a fresh job and still dedupes live ones', async () => {
+  const { db, id, dispatch, jobs } = await setup();
+  provide([post('1')]);
+  const { previewDigest } = await (await dispatch()).json();
+  const first = await (await dispatch(previewDigest)).json();
+  await db.prepare("UPDATE ingest_jobs SET status = 'failed' WHERE investigation_id = ?").bind(id).run();
+
+  const preview = await (await dispatch()).json();
+  expect(preview.replayed).toBeUndefined();
+  expect(preview.previewDigest).toBe(previewDigest);
+  const retry = await (await dispatch(previewDigest)).json();
+  expect(retry.jobId).not.toBe(first.jobId);
+  expect(retry.replayed).toBe(false);
+  expect((await jobs()).results).toHaveLength(2);
+
+  const again = await (await dispatch(previewDigest)).json();
+  expect(again).toMatchObject({ jobId: retry.jobId, replayed: true });
+  expect((await jobs()).results).toHaveLength(2);
+});
+
+it('stops at the byte budget and records partial coverage with a reason', async () => {
+  const { dispatch } = await setup();
+  const big = (id: string) => ({ ...post(id), text: 'x'.repeat(3 * 1024 * 1024) });
+  provide([big('1'), big('2'), big('3'), big('4')]);
+  const response = await dispatch();
+  expect(response.status).toBe(200);
+  const { provenance } = await response.json();
+  expect(provenance).toMatchObject({ truncated: true, truncated_reason: 'byte_budget', coverage: 'partial' });
+  expect(provenance.scanned).toBeGreaterThan(0);
+  expect(provenance.scanned).toBeLessThan(4);
+});
+
+it('records the item cap as the truncation reason', async () => {
+  const { dispatch } = await setup();
+  provide(Array.from({ length: 501 }, (_, i) => post(String(i + 1))));
+  expect((await (await dispatch()).json()).provenance).toMatchObject({ truncated: true, truncated_reason: 'item_cap' });
+});
+
+it('records the unmodified-storage check and refuses a dataset changed after the run finished', async () => {
+  const { dispatch, jobs } = await setup();
+  provide([post('1')]);
+  expect((await (await dispatch()).json()).provenance).toMatchObject({
+    run_finished_at: '2026-12-05T12:00:00.000Z', dataset_modified_at: '2026-12-05T12:00:20.000Z',
+  });
+  provide([post('1')], run, 200, undefined, '2026-12-06T09:00:00Z');
+  const response = await dispatch();
+  expect(response.status).toBe(409);
+  expect(await response.json()).toMatchObject({ code: 'apify_storage_modified' });
+  expect((await jobs()).results).toEqual([]);
+});
+
+it('refuses an X user run whose input store changed after the run finished', async () => {
+  const { dispatch } = await setup();
+  provide([{ type: 'user', userName: 'example', description: prose, followers: 80 }], { ...run, actId: 'V38PZzpEgOfeeWvZY' }, 200, {
+    twitterHandles: ['example'], getRetweeters: false, getFollowers: false, getFollowing: false,
+  }, '2026-12-06T09:00:00Z');
+  const response = await dispatch();
+  expect(response.status).toBe(409);
+  expect(await response.json()).toMatchObject({ code: 'apify_storage_modified' });
 });

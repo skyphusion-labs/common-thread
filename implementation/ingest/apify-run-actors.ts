@@ -328,7 +328,7 @@ function facebookPost(row: Row, handles: ReadonlySet<string>): Projection | null
   const belongsToPage = canonical?.pathname.replace(/\/$/, '') === '/' + pageId + '/posts/' + id
     || url.pathname.replace(/\/$/, '') === '/' + pageId + '/posts/' + id;
   const slugInPermalink = /^\/([a-z0-9.]+)\/posts\/[\w]+\/?$/i.exec(url.pathname)?.[1]?.toLowerCase();
-  if (!belongsToPage && !(row.facebookId === pageId && slugInPermalink && slugInPermalink === page)) return null;
+  if (!belongsToPage && !(idOf(row.facebookId) === pageId && slugInPermalink && slugInPermalink === page)) return null;
   if (!handles.has(pageId)) return null;
   const account = pageId;
   const result = timed(account, pageId + ':' + id, row.time ?? row.timestamp, {

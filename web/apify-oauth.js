@@ -141,10 +141,15 @@ async function exchange(config, code, verifier) {
     method: 'POST',
     body: payload,
     headers: { Accept: 'application/json' },
-    redirect: 'error',
+    // 'error' throws on Workers without the fetch_redirect_error flag; reject 3xx explicitly instead.
+    redirect: 'manual',
     cache: 'no-store',
     signal: AbortSignal.timeout(10_000),
   });
+  if (response.type === 'opaqueredirect' || response.status === 0 || (response.status >= 300 && response.status < 400)) {
+    await response.body?.cancel().catch(() => undefined);
+    return null;
+  }
   if (!response.ok) return null;
   const bytes = await readRequestBytes(response, 16 * 1024);
   if (bytes instanceof Response) return null;
