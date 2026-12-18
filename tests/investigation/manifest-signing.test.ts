@@ -15,6 +15,10 @@ import {
 import { manifestSha256 } from '../../implementation/archive/signing';
 import { ManifestSigner } from '../../implementation/archive/signing';
 import { ManifestStore } from '../../implementation/archive/manifest';
+import { collectArtifact } from '../../implementation/archive/example';
+import { queryInvestigationFeatures } from '../../implementation/features/query';
+import { TwitterAccountMetadataExtractor } from '../../implementation/extractors/account-metadata/twitter';
+import { runAccountExtractors } from '../../implementation/extractors/runner';
 import type { Env } from '../../implementation/workers/index';
 
 function uid(): string {
@@ -525,25 +529,63 @@ describe('single manifest read per decision (#514)', () => {
     expect(snap.entries.map((x) => x.hash)).toEqual([(1).toString(16).padStart(64, '0'), (2).toString(16).padStart(64, '0')]);
   });
 
-  it('the packet build reads the manifest once and its hash and entries agree', async () => {
-    const { id, headers } = await setup();
-    await seal(id, headers, env);
-    await testDb().prepare(
+  // A sealed investigation whose one cited signal has provenance to one
+  // manifest entry, so the packet extract is not empty.
+  async function citedSetup() {
+    const db = testDb();
+    const id = uid();
+    const { accessToken } = await createInvestigation(db, { id, status: 'active' });
+    const headers = { 'X-Investigation-Token': accessToken };
+    const original = await collectArtifact(
+      env,
+      new TextEncoder().encode(JSON.stringify({ id: '100', username: 'alpha_synth', name: 'Original' })),
+      {
+        source: 'https://x.com/alpha_synth/profile',
+        investigationId: id,
+        account: 'alpha_synth',
+        tool: 'apify-twitter-profile',
+        toolVersion: '1',
+        mimeType: 'application/json',
+      }
+    );
+    await runAccountExtractors({ DB: db, ARCHIVE: env.ARCHIVE }, {
+      investigationId: id,
+      extractors: [new TwitterAccountMetadataExtractor()],
+    });
+    const [feature] = (await queryInvestigationFeatures(env.DB, { investigationId: id, scope: 'account' }))
+      .account_features.filter((f) => f.feature_name === 'display_name');
+    const output = { claims: [{ citations: [{ signal_id: `account:${feature.id}` }] }] };
+    const now = new Date().toISOString();
+    const run = await db.prepare(
       `INSERT INTO attribution_runs (
          investigation_id, account_a, account_b, platform_a, platform_b,
          model_name, model_version, reasoning_prompt_version, input_feature_count,
          confidence_band, output_summary, output_json, started_at, completed_at, manifest_hash_at_run
        ) VALUES (?, 'alpha_synth', 'beta_synth', 'twitter', 'twitter',
-         'test-model', 'test', 'test', 0, 'insufficient', 'Synthetic run', ?, ?, ?, 'test')`
-    ).bind(id, JSON.stringify({ claims: [] }), 'n', 'n').run();
-    const f = flipping(env.ARCHIVE, investigationManifestPath(id), new TextEncoder().encode(line(id, 9)));
-    const res = await worker.fetch(
-      new Request(`http://localhost/investigations/${id}/packet`, { headers }),
-      { ...env, ARCHIVE: f.bucket }
-    );
-    expect(res.status).toBe(200);
-    expect(f.state.manifestReads).toBe(1);
-    const body = (await res.json()) as { manifest_signature_status?: { matches_seal: boolean } };
-    expect(body.manifest_signature_status?.matches_seal).toBe(true);
-  });
+         'test-model', 'test', 'test', 1, 'insufficient', 'Synthetic run', ?, ?, ?, 'test')`
+    ).bind(id, JSON.stringify(output), now, now).run();
+    await seal(id, headers, env);
+    return { id, headers, runId: Number(run.meta.last_row_id), artifactHash: original.hash };
+  }
+
+  for (const scope of ['per-run', 'investigation'] as const) {
+    it(`the ${scope} packet reads the manifest once; extract and hash come from that read`, async () => {
+      const { id, headers, runId, artifactHash } = await citedSetup();
+      const path = investigationManifestPath(id);
+      // Later reads return a manifest without the cited entry.
+      const f = flipping(env.ARCHIVE, path, new TextEncoder().encode(line(id, 9)));
+      const url = scope === 'per-run'
+        ? `http://localhost/investigations/${id}/packet/${runId}`
+        : `http://localhost/investigations/${id}/packet`;
+      const res = await worker.fetch(new Request(url, { headers }), { ...env, ARCHIVE: f.bucket });
+      expect(res.status).toBe(200);
+      expect(f.state.manifestReads).toBe(1);
+      const body = (await res.json()) as {
+        manifest_extract: Array<{ hash: string }>;
+        manifest_signature_status: { matches_seal: boolean };
+      };
+      expect(body.manifest_extract.map((x) => x.hash)).toEqual([artifactHash]);
+      expect(body.manifest_signature_status.matches_seal).toBe(true);
+    });
+  }
 });
