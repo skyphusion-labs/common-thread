@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Read numeric `HOSTED_MAINTENANCE` values in the API Worker the same way as in
+  the web Worker (#468). Since v0.8.0, self-host deployments that set
+  `ENVIRONMENT = "production"` must set `HOSTED_MAINTENANCE = "0"` on both
+  Workers to enable investigation creation. An unset flag blocks creation.
+
 ## v0.8.1
 
 - Refuse a production deploy whose web or backend wrangler config does not set
