@@ -13,6 +13,7 @@ import {
   STYLOMETRIC_TOKENS_MARGINAL,
   STYLOMETRIC_TOKENS_SUFFICIENT,
 } from '../../implementation/extractors/confidence';
+import { effectiveConfidence, sampleKey, type AccountSamples } from '../../implementation/features/sample-cap';
 import { stylometricFeaturesFromPosts } from '../../implementation/extractors/stylometric/from-authored-posts';
 import { temporalFeaturesFromTimestamps } from '../../implementation/extractors/temporal/from-timestamps';
 import type { ExtractedFeature } from '../../implementation/extractors/types';
@@ -130,5 +131,41 @@ describe('temporal confidence inherits post count and span (#510)', () => {
     const flags = flagsOf(temporalFeaturesFromTimestamps(ts), 'temporal');
     expect(flags).toContain('sufficient');
     expect(flags).not.toContain('insufficient');
+  });
+});
+
+describe('effectiveConfidence, the read-time cap (#510)', () => {
+  const big = { tokens: 9000, tokensRecent: null, posts: 80, spanDays: 60 };
+  const thin = { tokens: 252, tokensRecent: null, posts: 3, spanDays: 1 };
+  const samples: AccountSamples = new Map([
+    [sampleKey('twitter', 'big'), big],
+    [sampleKey('twitter', 'thin'), thin],
+  ]);
+  const acct = (account: string) => ({ platform: 'twitter', account });
+
+  it('reads sufficient only when the sample is large', () => {
+    expect(effectiveConfidence('stylometric', 'typo_error_rate', 'sufficient', samples, [acct('big')])).toBe('sufficient');
+    expect(effectiveConfidence('stylometric', 'typo_error_rate', 'sufficient', samples, [acct('thin')])).toBe('insufficient');
+  });
+
+  it('a pair reads the worse of its two accounts', () => {
+    expect(
+      effectiveConfidence('stylometric', 'typo_error_jsd', 'sufficient', samples, [acct('big'), acct('thin')])
+    ).toBe('insufficient');
+    expect(
+      effectiveConfidence('temporal', 'cadence_jsd', 'sufficient', samples, [acct('big'), acct('thin')])
+    ).toBe('insufficient');
+  });
+
+  it('an unknown sample reads marginal, never sufficient', () => {
+    expect(effectiveConfidence('stylometric', 'x', 'sufficient', samples, [acct('nobody')])).toBe('marginal');
+    expect(effectiveConfidence('temporal', 'x', 'sufficient', samples, [acct('nobody')])).toBe('marginal');
+    expect(effectiveConfidence('stylometric', 'x', null, samples, [acct('nobody')])).toBe('marginal');
+  });
+
+  it('keeps a lower stored flag and leaves other categories alone', () => {
+    expect(effectiveConfidence('stylometric', 'x', 'insufficient', samples, [acct('big')])).toBe('insufficient');
+    expect(effectiveConfidence('network', 'x', 'sufficient', samples, [acct('thin')])).toBe('sufficient');
+    expect(effectiveConfidence('stylometric', 'x', null, samples, [acct('big')])).toBeNull();
   });
 });

@@ -13,8 +13,12 @@
   gives no exact numbers, only "thousands of words" and "dozens to hundreds of
   posts across weeks"; the floors are a conservative reading of those words
   (`implementation/extractors/confidence.ts`). The reasoner reads `marginal` and
-  `insufficient` as `degraded`, so a thin sample now reads as degraded. Rows
-  already stored keep their old flags until you run the extractors again.
+  `insufficient` as `degraded`, so a thin sample now reads as degraded. The
+  cap is applied when flags are read (the reasoner, `GET` features, and the
+  evidence packet appendix), from the account's stored `token_count`,
+  `post_count` and `active_span_days`, so it covers every extractor and rows
+  stored before this change, with no re-run. A stylometric or temporal feature
+  of an account with no stored sample size reads `marginal`, not `sufficient`.
 - Sign the manifest when an investigation is sealed, with `SIGNER_PRIVATE_KEY`
   and `SIGNER_ID` (#511). A repeat seal, or a packet built for a sealed
   investigation, signs if no valid signature by that key covers the manifest.

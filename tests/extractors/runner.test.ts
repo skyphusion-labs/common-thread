@@ -22,6 +22,10 @@ import { runEngagementPairExtractors } from '../../implementation/extractors/eng
 import { runResponseLatencyExtraction } from '../../implementation/extractors/temporal/response-latency';
 import { BurrowsDeltaExtractor } from '../../implementation/extractors/stylometric/burrows-delta';
 import { FUNCTION_WORD_VECTOR_LENGTH } from '../../implementation/extractors/stylometric/function-words';
+import { TwitterTypoErrorExtractor } from '../../implementation/extractors/stylometric/typo-error';
+import { TypoErrorPairExtractor } from '../../implementation/extractors/stylometric/typo-error-pair';
+import { TwitterStylometricExtractor } from '../../implementation/extractors/stylometric/twitter';
+import { queryInvestigationFeatures } from '../../implementation/features/query';
 import { TwitterEngagementEventExtractor } from '../../implementation/extractors/network/engagement-events';
 import { CoEngagementTimingExtractor } from '../../implementation/extractors/network/co-engagement-timing';
 import { dhash, dhashToHex } from '../../implementation/extractors/visual/dhash';
@@ -739,5 +743,87 @@ describe('runPairExtractors', () => {
     expect(pairRow!.platform_a).toBe('reddit');
     expect(pairRow!.platform_b).toBe('twitter');
     expect(pairRow!.feature_value_text).toBe('exact');
+  });
+});
+
+
+describe('read-time sample cap for standalone stylometric extractors (#510)', () => {
+  const FILLER = ['river', 'stone', 'market', 'signal', 'window', 'garden', 'engine', 'paper'];
+
+  /** A post of `n` words that carries typos, so the typo extractor has data. */
+  function postText(n: number, seed: number): string {
+    const words = ['I', 'dont', 'know', 'teh', 'plan'];
+    while (words.length < n) words.push(FILLER[(words.length * 5 + seed) % FILLER.length]);
+    return words.join(' ') + '.';
+  }
+
+  async function seed(posts: number, wordsPerPost: number, withStylometricSample: boolean) {
+    const investigationId = `sample-cap-${crypto.randomUUID()}`;
+    const db = unscoped(testDb());
+    await createInvestigation(db, { id: investigationId });
+    for (const account of ['alice', 'bob']) {
+      await addSeedAccount(db, { investigationId, platform: 'twitter', account });
+      const timeline = Array.from({ length: posts }, (_, i) => ({
+        id: `${account}-${i}`,
+        text: postText(wordsPerPost, i),
+        lang: 'en',
+        createdAt: new Date(Date.UTC(2026, 0, 1, 9 + i, 0)).toISOString(),
+      }));
+      await collectArtifact(env, new TextEncoder().encode(JSON.stringify(timeline)), {
+        source: `https://twitter.com/${account}/timeline`,
+        investigationId,
+        account,
+        tool: 'apify-twitter-timeline',
+        toolVersion: '1.0.0',
+        mimeType: 'application/json',
+      });
+    }
+    // The typo extractor does not emit token_count. The platform stylometric
+    // extractor does. It runs AFTER the typo extractor, so a write-time cap
+    // that reads one extractor batch cannot see the sample (the 3a9be0e defect).
+    const extractors = withStylometricSample
+      ? [new TwitterTypoErrorExtractor(), new TwitterStylometricExtractor()]
+      : [new TwitterTypoErrorExtractor()];
+    await runAccountExtractors({ DB: db, ARCHIVE: env.ARCHIVE }, { investigationId, extractors });
+    await runPairExtractors(
+      { DB: db, ARCHIVE: env.ARCHIVE },
+      { investigationId, extractors: [new TypoErrorPairExtractor()] }
+    );
+    const all = await queryInvestigationFeatures(env.DB, { investigationId, scope: 'all' });
+    return {
+      account: all.account_features.filter((f) => f.feature_category === 'stylometric'),
+      pair: all.pair_features.filter((f) => f.feature_category === 'stylometric'),
+    };
+  }
+
+  it('3 posts, 252 words: no stylometric row, account or pair, reads sufficient', async () => {
+    const { account, pair } = await seed(3, 84, true);
+    const typoRate = account.filter((f) => f.feature_name === 'typo_error_rate');
+    expect(typoRate).toHaveLength(2);
+    expect(account.find((f) => f.feature_name === 'token_count')?.value).toEqual({
+      kind: 'numeric',
+      value: 252,
+    });
+    expect(pair.length).toBeGreaterThan(0);
+    expect(pair.some((f) => f.feature_name.startsWith('typo_error'))).toBe(true);
+    expect(account.filter((f) => f.confidence_flag === 'sufficient')).toEqual([]);
+    expect(pair.filter((f) => f.confidence_flag === 'sufficient')).toEqual([]);
+  });
+
+  it('an account with no stored sample size reads marginal, not sufficient', async () => {
+    const { account, pair } = await seed(30, 200, false);
+    expect(account.some((f) => f.feature_name === 'typo_error_rate')).toBe(true);
+    expect(account.filter((f) => f.confidence_flag === 'sufficient')).toEqual([]);
+    expect(pair.filter((f) => f.confidence_flag === 'sufficient')).toEqual([]);
+  });
+
+  it('a large sample still reads sufficient', async () => {
+    const { account, pair } = await seed(30, 200, true);
+    expect(account.find((f) => f.feature_name === 'typo_error_rate')?.confidence_flag).toBe(
+      'sufficient'
+    );
+    expect(pair.find((f) => f.feature_name.startsWith('typo_error'))?.confidence_flag).toBe(
+      'sufficient'
+    );
   });
 });

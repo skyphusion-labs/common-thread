@@ -7,6 +7,8 @@ import { query } from '../db';
 import { LEGACY_DELETION_EVENT_TYPE, LEGACY_DELETION_EXTRACTOR_NAME } from './legacy-recollection';
 import { canonicalPair } from '../schema/db-types';
 import { readFeatureCell, readTextCell } from '../crypto/feature-cells';
+import { effectiveConfidence, loadAccountSamples } from './sample-cap';
+import { resolveDatabase } from '../db';
 import type { FeatureValue } from '../schema/db-types';
 
 export type FeatureScope = 'account' | 'pair' | 'event' | 'all';
@@ -223,6 +225,12 @@ export async function queryInvestigationFeatures(
     column: 'account_features.value',
   };
   const pairCtx = { ...featureCtx, column: 'pair_features.value' };
+  // Stored flags are capped by the account sample size at read time (#510).
+  const samples = await loadAccountSamples(
+    resolveDatabase(db),
+    options.investigationId,
+    options.encKey ?? null
+  );
   const eventCtx = {
     ...featureCtx,
     column: 'event_features.event_data_json',
@@ -270,7 +278,13 @@ export async function queryInvestigationFeatures(
         extractor_name: row.extractor_name,
         extractor_version: row.extractor_version,
         extractor_run_id: row.extractor_run_id,
-        confidence_flag: row.confidence_flag,
+        confidence_flag: effectiveConfidence(
+          row.feature_category,
+          row.feature_name,
+          row.confidence_flag,
+          samples,
+          [{ platform: row.platform, account: row.account_identifier }]
+        ),
         provenance: options.includeProvenance ? provMap.get(row.id) : undefined,
       });
     }
@@ -320,7 +334,16 @@ export async function queryInvestigationFeatures(
         extractor_name: row.extractor_name,
         extractor_version: row.extractor_version,
         extractor_run_id: row.extractor_run_id,
-        confidence_flag: row.confidence_flag,
+        confidence_flag: effectiveConfidence(
+          row.feature_category,
+          row.feature_name,
+          row.confidence_flag,
+          samples,
+          [
+            { platform: row.platform_a, account: row.account_a },
+            { platform: row.platform_b, account: row.account_b },
+          ]
+        ),
         provenance: options.includeProvenance ? provMap.get(row.id) : undefined,
       });
     }

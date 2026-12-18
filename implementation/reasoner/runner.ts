@@ -56,6 +56,7 @@ import { runReasoning } from './reasoner';
 import { runTriage } from './triage';
 import { persistAttributionMetadata } from '../investigations/attribution-metadata';
 import { toPresentationConfidence } from '../extractors/confidence';
+import { effectiveConfidence, loadAccountSamples, type AccountSamples } from '../features/sample-cap';
 import { capBandForNonEnglish, bandValue } from './bands';
 import {
   composeInvestigationClusters,
@@ -304,13 +305,14 @@ export async function runAttributionPairs(
     encKey
   );
 
+  const samples = await loadAccountSamples(env.DB, options.investigationId, encKey);
   const accountContexts = new Map<string, Promise<AccountSignalContext>>();
   const loadAccountContext = (identity: AccountIdentity): Promise<AccountSignalContext> => {
     const key = JSON.stringify([identity.platform, identity.account]);
     let context = accountContexts.get(key);
     if (!context) {
       context = Promise.all([
-        loadAccountSignals(env.DB, options.investigationId, identity, encKey),
+        loadAccountSignals(env.DB, options.investigationId, identity, encKey, samples),
         loadEventSignals(env.DB, options.investigationId, identity, encKey),
       ]);
       accountContexts.set(key, context);
@@ -344,6 +346,7 @@ export async function runAttributionPairs(
         platform_b: right.platform,
       },
       loadAccountContext,
+      samples,
       basisStatementsForPair: basisStatements.filter(
         b => (b.account === left.account && b.platform === left.platform) ||
           (b.account === right.account && b.platform === right.platform)
@@ -780,6 +783,8 @@ interface BuildSignalTableArgs {
   randomizationSeed: string;
   nonEnglishInvestigation?: boolean;
   encKey?: CryptoKey | null;
+  /** Account sample sizes for the read-time cap (section 6.4.1; #510). */
+  samples: AccountSamples;
 }
 
 async function buildSignalTable(
@@ -788,7 +793,7 @@ async function buildSignalTable(
 ): Promise<SignalTable> {
   const { pair } = args;
   const [pairSignals, [leftSignals, leftEvents], [rightSignals, rightEvents]] = await Promise.all([
-    loadPairSignals(db, args.investigationId, pair, args.encKey ?? null),
+    loadPairSignals(db, args.investigationId, pair, args.encKey ?? null, args.samples),
     args.loadAccountContext({ account: pair.account_a, platform: pair.platform_a }),
     args.loadAccountContext({ account: pair.account_b, platform: pair.platform_b }),
   ]);
@@ -841,7 +846,8 @@ async function loadPairSignals(
   db: DatabaseClient,
   investigationId: string,
   pair: BuildSignalTableArgs['pair'],
-  encKey: CryptoKey | null = null
+  encKey: CryptoKey | null = null,
+  samples: AccountSamples = new Map()
 ): Promise<PresentedSignal[]> {
   const sql = `
     SELECT
@@ -908,7 +914,10 @@ async function loadPairSignals(
       },
       value: value as FeatureValue,
       confidence_flag: toPresentationConfidence(
-        row.stored_confidence as 'sufficient' | 'marginal' | 'insufficient' | null,
+        effectiveConfidence(row.feature_category, row.feature_name, row.stored_confidence, samples, [
+          { platform: row.platform_a, account: row.account_a },
+          { platform: row.platform_b, account: row.account_b },
+        ]),
         row.extractor_status === 'completed' && !row.extractor_error
       ),
       provenance_fingerprint: fingerprintMap.get(row.id) ?? '',
@@ -935,7 +944,8 @@ async function loadAccountSignals(
   db: DatabaseClient,
   investigationId: string,
   identity: AccountIdentity,
-  encKey: CryptoKey | null = null
+  encKey: CryptoKey | null = null,
+  samples: AccountSamples = new Map()
 ): Promise<PresentedSignal[]> {
   const sql = `
     SELECT
@@ -997,7 +1007,9 @@ async function loadAccountSignals(
       },
       value: value as FeatureValue,
       confidence_flag: toPresentationConfidence(
-        row.stored_confidence as 'sufficient' | 'marginal' | 'insufficient' | null,
+        effectiveConfidence(row.feature_category, row.feature_name, row.stored_confidence, samples, [
+          { platform: row.platform, account: row.account_identifier },
+        ]),
         row.extractor_status === 'completed' && !row.extractor_error
       ),
       provenance_fingerprint: fingerprintMap.get(row.id) ?? '',

@@ -139,21 +139,27 @@ export function capConfidenceBySample(
   category: string,
   name: string,
   flag: StoredFeatureConfidence,
-  ctx: SampleContext
+  ctx: SampleContext,
+  /** What an unknown sample means. The write path cannot know, so it passes through. */
+  unknown: StoredFeatureConfidence = 'sufficient'
 ): StoredFeatureConfidence {
   if (category === 'stylometric') {
     const tokens = name.endsWith('_recent') && ctx.tokensRecent !== null ? ctx.tokensRecent : ctx.tokens;
-    if (tokens === null) return flag;
+    if (tokens === null) return worseConfidence(flag, unknown);
     return worseConfidence(flag, grade(tokens, STYLOMETRIC_TOKENS_MARGINAL, STYLOMETRIC_TOKENS_SUFFICIENT));
   }
   if (category === 'temporal') {
     let out = flag;
-    if (ctx.posts !== null) {
-      out = worseConfidence(out, grade(ctx.posts, TEMPORAL_POSTS_MARGINAL, TEMPORAL_POSTS_SUFFICIENT));
-    }
-    if (ctx.spanDays !== null) {
-      out = worseConfidence(out, grade(ctx.spanDays, TEMPORAL_SPAN_DAYS_MARGINAL, TEMPORAL_SPAN_DAYS_SUFFICIENT));
-    }
+    out = worseConfidence(
+      out,
+      ctx.posts === null ? unknown : grade(ctx.posts, TEMPORAL_POSTS_MARGINAL, TEMPORAL_POSTS_SUFFICIENT)
+    );
+    out = worseConfidence(
+      out,
+      ctx.spanDays === null
+        ? unknown
+        : grade(ctx.spanDays, TEMPORAL_SPAN_DAYS_MARGINAL, TEMPORAL_SPAN_DAYS_SUFFICIENT)
+    );
     return out;
   }
   return flag;
