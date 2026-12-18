@@ -28,7 +28,7 @@ function post(id: string, authorHandle = handle, createdAt = '2026-12-03T12:00:0
 }
 
 function provide(
-  rows: unknown[], metadata: Omit<typeof run, 'defaultKeyValueStoreId'> & { defaultKeyValueStoreId?: string } = run, datasetStatus = 200, runInput: unknown = { handles: [handle] },
+  rows: unknown[], metadata: Omit<typeof run, 'defaultKeyValueStoreId'> & { defaultKeyValueStoreId?: string; stats?: unknown } = run, datasetStatus = 200, runInput: unknown = { handles: [handle] },
   modifiedAt = '2026-12-05T12:00:20Z', storeModifiedAt = modifiedAt,
 ) {
   const fetcher = vi.fn(async (url: URL, options: RequestInit) => {
@@ -512,4 +512,62 @@ it('detects login material by rule and stays silent on every pinned Actor input 
     startUrls: [{ url: 'https://example.com', method: 'GET' }], maxItems: 5, maxTokens: 5,
   };
   expect(findLoginMaterial('OtherActor', harmless)).toBeNull();
+});
+
+it('refuses a resurrected run, whose INPUT may have been replaced after the first finish', async () => {
+  const { dispatch, jobs } = await setup();
+  const fetcher = provide([post('1')], { ...run, stats: { resurrectCount: 1 } });
+  const response = await dispatch();
+  expect(response.status).toBe(422);
+  expect(await response.json()).toMatchObject({ code: 'apify_input_unverifiable' });
+  expect(fetcher.mock.calls.some(([url]) => url.pathname.endsWith('/items'))).toBe(false);
+  expect((await jobs()).results).toEqual([]);
+  provide([post('1')], { ...run, stats: { resurrectCount: 0 } });
+  expect((await dispatch()).status).toBe(200);
+});
+
+it('matches compound and suffix login key names and keeps the pinned keys clean', () => {
+  for (const key of ['reddit_session', 'userSession', 'refreshToken', 'userToken', 'msToken', 'secret', 'clientSecret',
+    'jwt', 'pwd', 'authHeader', 'X-Session']) {
+    expect(findLoginMaterial('OtherActor', { [key]: 'v' }), key).toBe(key === 'X-Session' ? 'X-Session' : key);
+  }
+  for (const key of ['sessions', 'tokenizer', 'maxTokens', 'secretary', 'pwdx', 'author', 'authorHandle', 'jwtx']) {
+    expect(findLoginMaterial('OtherActor', { [key]: 'v' }), key).toBeNull();
+  }
+});
+
+it('refuses headers or payload on a startUrls item and nothing else on startUrls', () => {
+  const url = 'https://example.com';
+  expect(findLoginMaterial('OtherActor', { startUrls: [{ url }, { url, headers: { 'X-A': 'b' } }] })).toBe('startUrls[1].headers');
+  expect(findLoginMaterial('OtherActor', { startUrls: [{ url, payload: 'a=b' }] })).toBe('startUrls[0].payload');
+  expect(findLoginMaterial('OtherActor', { startUrls: [{ url, headers: {}, payload: '', method: 'GET', userData: { label: 'x' } }] })).toBeNull();
+  expect(findLoginMaterial('OtherActor', { startUrls: [{ url, userData: { cookie: 'v' } }] })).toBe('startUrls[0].userData.cookie');
+});
+
+it('counts a number or any non-empty value under a login key, but not zero or false', () => {
+  expect(findLoginMaterial('OtherActor', { sessionToken: 12345 })).toBe('sessionToken');
+  expect(findLoginMaterial('OtherActor', { sid: -1 })).toBe('sid');
+  expect(findLoginMaterial('OtherActor', { sessionToken: 0 })).toBeNull();
+  expect(findLoginMaterial('OtherActor', { sessionToken: false })).toBeNull();
+  expect(findLoginMaterial('OtherActor', { sessionToken: null })).toBeNull();
+});
+
+it('treats a too-deep INPUT as unverifiable, not as a login', async () => {
+  let deep: unknown = { x: 1 };
+  for (let i = 0; i < 40; i += 1) deep = { n: deep };
+  expect(() => findLoginMaterial('OtherActor', deep)).toThrowError(expect.objectContaining({ code: 'apify_input_unverifiable' }));
+  const { dispatch } = await setup();
+  provide([post('1')], run, 200, deep);
+  const response = await dispatch();
+  expect(response.status).toBe(422);
+  expect(await response.json()).toMatchObject({ code: 'apify_input_unverifiable' });
+});
+
+it('never echoes a secret-shaped ancestor key, and skips user-chosen customLabels keys', () => {
+  const found = findLoginMaterial('OtherActor', { 'sk_live_4242abcd': { inner: { password: 'v' } } });
+  expect(found).toBe('?.inner.password');
+  expect(findLoginMaterial('OtherActor', { options: { 'userToken9': { password: 'v' } } })).toBe('options.?.password');
+  const labels = { customLabels: [{ name: 'mentions_password_reset', keywords: ['password reset'] }], customLabels2: 1 };
+  expect(findLoginMaterial('UaMkJSpiRgiJDWVML', labels)).toBeNull();
+  expect(findLoginMaterial('UaMkJSpiRgiJDWVML', { customLabels: { password_reset: 'x', token_expired: 'y' } })).toBeNull();
 });

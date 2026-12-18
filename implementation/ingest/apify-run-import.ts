@@ -27,7 +27,9 @@ const LOGIN_KEY_EXACT: ReadonlySet<string> = new Set([
   'authorization', 'bearer', 'token', 'accesstoken', 'credentials', 'apikey', 'csrf', 'sid',
 ]);
 // Compound names such as csrfToken, authToken, sessionCookie, userPassword, xApiKey.
-const LOGIN_KEY_PART = /cookie|password|passwd|sessionid|sessiontoken|accesstoken|authtoken|apikey|csrf|bearer|authorization|credential/;
+const LOGIN_KEY_PART = /cookie|password|passwd|sessionid|sessiontoken|accesstoken|authtoken|apikey|csrf|bearer|authorization|credential|authheader/;
+// Names that end in a login word: reddit_session, refreshToken, clientSecret, jwt, pwd.
+const LOGIN_KEY_SUFFIX = /(?:token|session|secret|jwt|pwd)$/;
 // Apify updates storage metadata around the end of a run; later changes are not the Actor's.
 const STORAGE_MODIFIED_GRACE_MS = 60_000;
 
@@ -108,33 +110,52 @@ function isRedirect(response: Response): boolean {
 function isLoginKey(name: string, declared: readonly string[]): boolean {
   if (declared.includes(name)) return true;
   const key = name.toLowerCase().replace(/[-_\s]/g, '');
-  return LOGIN_KEY_EXACT.has(key) || LOGIN_KEY_PART.test(key);
+  return LOGIN_KEY_EXACT.has(key) || LOGIN_KEY_PART.test(key) || LOGIN_KEY_SUFFIX.test(key);
 }
 
 function hasValue(value: unknown): boolean {
   if (typeof value === 'string') return value.trim().length > 0;
+  if (typeof value === 'number') return Number.isFinite(value) && value !== 0;
   if (Array.isArray(value)) return value.length > 0;
   if (isRecord(value)) return Object.keys(value).length > 0;
   return value === true;
 }
 
+function inputUnverifiable() {
+  return new ApifyRunImportError('apify_input_unverifiable', 422,
+    'Common Thread could not read and verify the input of this run, so it cannot confirm the run did not log in.');
+}
+
 /**
  * Return the path of the first key in a run INPUT that carries login material, or null.
- * It returns key names only, never values. Deeper than INPUT_MAX_DEPTH counts as login material (fail closed).
+ * It matches key NAMES only, never string values. It returns key names only, never values.
+ * A key name that could itself hold a secret shows as "?". It skips the user-chosen keys under customLabels.
+ * An INPUT deeper than INPUT_MAX_DEPTH throws apify_input_unverifiable (fail closed).
  */
 export function findLoginMaterial(actorId: string, input: unknown): string | null {
   const declared = DECLARED_LOGIN_FIELDS[actorId] ?? [];
-  const safe = (name: string) => (/^[\w.-]{1,40}$/.test(name) ? name : '?');
+  const ancestor = (name: string) => (/^[A-Za-z]{1,40}$/.test(name) && !isLoginKey(name, []) ? name : '?');
+  const leaf = (name: string) => (/^[A-Za-z_-]{1,40}$/.test(name) ? name : '?');
   const stack: Array<{ value: unknown; path: string; depth: number }> = [{ value: input, path: '', depth: 0 }];
   while (stack.length) {
     const { value, path, depth } = stack.pop()!;
     if (typeof value !== 'object' || value === null) continue;
-    if (depth > INPUT_MAX_DEPTH) return path || '(input)';
-    const entries: Array<[string, unknown]> = Array.isArray(value)
-      ? value.map((item, index): [string, unknown] => [`[${index}]`, item]) : Object.entries(value);
-    for (const [name, child] of entries) {
-      const here = Array.isArray(value) ? path + name : (path ? path + '.' : '') + safe(name);
-      if (!Array.isArray(value) && isLoginKey(name, declared) && hasValue(child)) return here;
+    if (depth > INPUT_MAX_DEPTH) throw inputUnverifiable();
+    if (Array.isArray(value)) {
+      value.forEach((item, index) => stack.push({ value: item, path: `${path}[${index}]`, depth: depth + 1 }));
+      continue;
+    }
+    for (const [name, child] of Object.entries(value)) {
+      if (isLoginKey(name, declared) && hasValue(child)) return (path ? path + '.' : '') + leaf(name);
+      const here = (path ? path + '.' : '') + ancestor(name);
+      if (name === 'customLabels') continue; // user-chosen label keys; not login fields
+      if (name === 'startUrls' && Array.isArray(child)) {
+        for (const [index, item] of child.entries()) {
+          for (const field of ['headers', 'payload']) {
+            if (isRecord(item) && hasValue(item[field])) return `${here}[${index}].${field}`;
+          }
+        }
+      }
       stack.push({ value: child, path: here, depth: depth + 1 });
     }
   }
@@ -215,8 +236,9 @@ export async function prepareCompletedApifyRun(runId: string, token: string, sco
   }
 
   // Refuse a logged-in run. Read the run INPUT for every Actor, and fail closed.
-  const unverifiable = new ApifyRunImportError('apify_input_unverifiable', 422,
-    'Common Thread could not read and verify the input of this run, so it cannot confirm the run did not log in.');
+  const unverifiable = inputUnverifiable();
+  // A resurrected run restarted after it finished; its INPUT may have been replaced since the first run.
+  if (isRecord(run.stats) && typeof run.stats.resurrectCount === 'number' && run.stats.resurrectCount > 0) throw unverifiable;
   if (!validId(run.defaultKeyValueStoreId)) throw unverifiable;
   const { data: runInput } = await readApify(
     `/v2/key-value-stores/${run.defaultKeyValueStoreId}/records/INPUT`, token, signal, INPUT_BYTE_LIMIT, unverifiable,

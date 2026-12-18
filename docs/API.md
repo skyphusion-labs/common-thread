@@ -539,7 +539,7 @@ That upload path stays supported. See
 | `unsupported_apify_platform` | 400 | `platform` is missing or not supported. |
 | `unsupported_apify_run` | 422 | The run's Actor is not approved for the selected platform. |
 | `apify_logged_in_run` | 422 | The run's `INPUT` carries login material. The message names the key path, never the value. |
-| `apify_input_unverifiable` | 422 | The run's `INPUT` could not be verified: no store ID, no `INPUT` record (404), a record over 64 KiB, invalid JSON, or a value that is not an object. |
+| `apify_input_unverifiable` | 422 | The run's `INPUT` could not be verified: no store ID, no `INPUT` record (404), a record over 64 KiB, invalid JSON, a value that is not an object, nesting deeper than 32 levels, or a resurrected run. |
 | `apify_storage_modified` | 409 | The dataset or the input store changed more than 60 seconds after the run finished. |
 | `apify_unavailable` | 502 | Apify returned a 5xx, a redirect or an unusable response. |
 
@@ -553,23 +553,33 @@ missing, unreadable or non-object `INPUT` refuses the run with
 `apify_input_unverifiable`.
 
 A key counts as login material when its value is set (a non-empty string,
-array or object, or `true`) and its name, at any depth, is one of: `cookie`,
-`cookies`, `session`, `sessionToken`, `sessionId`, `login`, `password`,
-`passwd`, `auth`, `authorization`, `bearer`, `token`, `accessToken`,
-`credentials`, `apiKey`, `csrf`, `sid`; or contains `cookie`, `password`,
-`passwd`, `sessionId`, `sessionToken`, `accessToken`, `authToken`, `apiKey`,
-`csrf`, `bearer`, `authorization` or `credential`. Case, `-` and `_` do not
-matter. The import also keeps a per-Actor list of declared login fields
-(`sessionToken` for `trudax/reddit-scraper-lite`). An empty value passes, so
-`sessionToken: ""` is accepted. `proxyConfiguration` is Apify proxy settings,
-not a platform login, and is accepted. The error never repeats an input
-value. See [docs/APIFY-PLATFORM-POLICY.md](APIFY-PLATFORM-POLICY.md).
+array or object, a non-zero number, or `true`) and its name, at any depth, is
+one of: `cookie`, `cookies`, `session`, `sessionToken`, `sessionId`, `login`,
+`password`, `passwd`, `auth`, `authorization`, `bearer`, `token`,
+`accessToken`, `credentials`, `apiKey`, `csrf`, `sid`; or contains `cookie`,
+`password`, `passwd`, `sessionId`, `sessionToken`, `accessToken`, `authToken`,
+`apiKey`, `csrf`, `bearer`, `authorization`, `authHeader` or `credential`; or
+ends with `token`, `session`, `secret`, `jwt` or `pwd`. Case, `-` and `_` do
+not matter. Only key names are matched, never string values. The import also
+keeps a per-Actor list of declared login fields (`sessionToken` for
+`trudax/reddit-scraper-lite`). In addition, any non-empty `headers` or
+`payload` on a `startUrls` item is refused for every Actor. An empty value
+passes, so `sessionToken: ""` is accepted. `proxyConfiguration` is Apify proxy
+settings, not a platform login, and is accepted. The import does not look
+inside `customLabels`, because its keys are chosen by the user. The error
+never repeats an input value, and it shows a key name that could itself hold a
+secret as `?`.
 
-Limit. This is a screen of the input, not proof of a logged-out run. An Actor
-can log in by a field this rule does not name. The check also reads only the
-`INPUT` record, and it cannot see a change made inside the 60-second window.
-A custom proxy URL that holds credentials is not login material under this
-rule and is not refused.
+An `INPUT` nested deeper than 32 levels, and a run that Apify resurrected
+(`stats.resurrectCount` above 0), return `apify_input_unverifiable`.
+
+Limit. This check finds an honest mistake. It does not stop a token holder who
+hides a login. A token holder can overwrite `INPUT` while the run is in
+progress, and Apify keeps no fixed copy of the input the run started with. The
+unmodified-since-finish check cannot see a change made before the run
+finished or inside the 60-second window. An Actor can also log in by a field
+this rule does not name. A custom proxy URL that holds credentials is not
+login material under this rule and is not refused.
 
 ### `POST /investigations/:id/ingest/apify-twitter`
 
