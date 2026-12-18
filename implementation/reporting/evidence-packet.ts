@@ -9,7 +9,7 @@
 
 import type { R2Bucket } from '@cloudflare/workers-types';
 import { ManifestStore } from '../archive/manifest';
-import { ManifestSigner, classifyManifestSignatures, manifestSha256 } from '../archive/signing';
+import { ManifestSigner, classifyManifestSignatures } from '../archive/signing';
 import type { ManifestTrust } from '../archive/signing';
 import type { PacketSignature } from '../archive/signing';
 import { signPacketMarkdown } from './packet-signing';
@@ -283,14 +283,16 @@ export async function buildEvidencePacket(
   }
 
   const manifest = new ManifestStore({ bucket: archive, investigationId, encKey });
-  const allEntries = await manifest.list();
+  // One read: the entries, the hash and the signature check all come from it.
+  const snapshot = await manifest.snapshot();
+  const allEntries = snapshot.entries;
   const manifestExtract = allEntries.filter((e) => artifactHashes.has(e.hash));
 
   const signer = new ManifestSigner({ bucket: archive, investigationId });
-  const signatureResults = await signer.verifyAll();
+  const signatureResults = snapshot.present ? await signer.verifyAgainst(snapshot.sha256) : [];
   const sigStatus = await classifyManifestSignatures(signatureResults, {
     ...manifestTrust,
-    currentManifestHash: await manifestSha256(archive, investigationId),
+    currentManifestHash: snapshot.sha256,
     sealedManifestHash: investigation?.sealed_manifest_sha256,
   });
 
@@ -494,14 +496,16 @@ export async function buildInvestigationEvidencePacket(
   }
 
   const manifest = new ManifestStore({ bucket: archive, investigationId, encKey });
-  const allEntries = await manifest.list();
+  // One read: the entries, the hash and the signature check all come from it.
+  const snapshot = await manifest.snapshot();
+  const allEntries = snapshot.entries;
   const manifestExtract = allEntries.filter((e) => artifactHashes.has(e.hash));
 
   const signer = new ManifestSigner({ bucket: archive, investigationId });
-  const signatureResults = await signer.verifyAll();
+  const signatureResults = snapshot.present ? await signer.verifyAgainst(snapshot.sha256) : [];
   const sigStatus = await classifyManifestSignatures(signatureResults, {
     ...options.manifestTrust,
-    currentManifestHash: await manifestSha256(archive, investigationId),
+    currentManifestHash: snapshot.sha256,
     sealedManifestHash: investigation.sealed_manifest_sha256,
   });
 

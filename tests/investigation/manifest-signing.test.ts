@@ -13,6 +13,8 @@ import {
   investigationSignaturesPath,
 } from '../../implementation/archive/paths';
 import { manifestSha256 } from '../../implementation/archive/signing';
+import { ManifestSigner } from '../../implementation/archive/signing';
+import { ManifestStore } from '../../implementation/archive/manifest';
 import type { Env } from '../../implementation/workers/index';
 
 function uid(): string {
@@ -445,5 +447,103 @@ describe('manifest signing at seal', () => {
       expect((await packet(id, headers, e)).manifest_signature_status.valid_signatures).toBe(0);
       expect(await sigCount(id)).toBe(0);
     });
+  });
+});
+
+/**
+ * #514: one decision reads the manifest object once. A bucket whose manifest
+ * changes after the first read must not yield a reading that mixes the two.
+ */
+describe('single manifest read per decision (#514)', () => {
+  function flipping(real: Env['ARCHIVE'], path: string, flipped: Uint8Array) {
+    const state = { manifestReads: 0 };
+    const bucket = new Proxy(real, {
+      get(target, prop, receiver) {
+        if (prop === 'get') {
+          return async (key: string) => {
+            if (key !== path) return target.get(key);
+            state.manifestReads += 1;
+            if (state.manifestReads === 1) return target.get(key);
+            return {
+              arrayBuffer: async () => flipped.slice().buffer as ArrayBuffer,
+              text: async () => new TextDecoder().decode(flipped),
+            };
+          };
+        }
+        const v = Reflect.get(target, prop, receiver);
+        return typeof v === 'function' ? v.bind(target) : v;
+      },
+    }) as Env['ARCHIVE'];
+    return { bucket, state };
+  }
+
+  it('GET /verify reads the manifest once and never reads allValid true from a flipped second read', async () => {
+    const { privateKey } = await generateKeyPair();
+    const { id, headers } = await setup();
+    const e = { ...env, SIGNER_PRIVATE_KEY: privateKey };
+    await seal(id, headers, e);
+    expect((await verify(id, headers, e)).allValid).toBe(true);
+
+    // Sealed bytes first, other bytes after: the reading stays on the first.
+    const other = new TextEncoder().encode(line(id, 9));
+    const f = flipping(env.ARCHIVE, investigationManifestPath(id), other);
+    const v = await verify(id, headers, { ...e, ARCHIVE: f.bucket });
+    expect(f.state.manifestReads).toBe(1);
+    expect(v.allValid).toBe(true);
+
+    // Other bytes first (a real tamper), sealed bytes after: must read false.
+    const sealed = new Uint8Array(await (await env.ARCHIVE.get(investigationManifestPath(id)))!.arrayBuffer());
+    await env.ARCHIVE.put(investigationManifestPath(id), other);
+    const g = flipping(env.ARCHIVE, investigationManifestPath(id), sealed);
+    const w = await verify(id, headers, { ...e, ARCHIVE: g.bucket });
+    expect(g.state.manifestReads).toBe(1);
+    expect(w.allValid).toBe(false);
+  });
+
+  it('verifyAllWithHash returns the hash of the bytes it verified', async () => {
+    const { privateKey } = await generateKeyPair();
+    const { id, headers } = await setup();
+    await seal(id, headers, { ...env, SIGNER_PRIVATE_KEY: privateKey });
+    const path = investigationManifestPath(id);
+    const first = await manifestSha256(env.ARCHIVE, id);
+    const f = flipping(env.ARCHIVE, path, new TextEncoder().encode(line(id, 9)));
+    const out = await new ManifestSigner({ bucket: f.bucket, investigationId: id }).verifyAllWithHash();
+    expect(f.state.manifestReads).toBe(1);
+    expect(out.manifestHash).toBe(first);
+    expect(out.results.every((r) => r.valid)).toBe(true);
+  });
+
+  it('snapshot derives entries and hash from one read', async () => {
+    const { id } = await setup();
+    const path = investigationManifestPath(id);
+    const first = await manifestSha256(env.ARCHIVE, id);
+    const f = flipping(env.ARCHIVE, path, new TextEncoder().encode(line(id, 9)));
+    const snap = await new ManifestStore({ bucket: f.bucket, investigationId: id }).snapshot();
+    expect(f.state.manifestReads).toBe(1);
+    expect(snap.present).toBe(true);
+    expect(snap.sha256).toBe(first);
+    expect(snap.entries.map((x) => x.hash)).toEqual([(1).toString(16).padStart(64, '0'), (2).toString(16).padStart(64, '0')]);
+  });
+
+  it('the packet build reads the manifest once and its hash and entries agree', async () => {
+    const { id, headers } = await setup();
+    await seal(id, headers, env);
+    await testDb().prepare(
+      `INSERT INTO attribution_runs (
+         investigation_id, account_a, account_b, platform_a, platform_b,
+         model_name, model_version, reasoning_prompt_version, input_feature_count,
+         confidence_band, output_summary, output_json, started_at, completed_at, manifest_hash_at_run
+       ) VALUES (?, 'alpha_synth', 'beta_synth', 'twitter', 'twitter',
+         'test-model', 'test', 'test', 0, 'insufficient', 'Synthetic run', ?, ?, ?, 'test')`
+    ).bind(id, JSON.stringify({ claims: [] }), 'n', 'n').run();
+    const f = flipping(env.ARCHIVE, investigationManifestPath(id), new TextEncoder().encode(line(id, 9)));
+    const res = await worker.fetch(
+      new Request(`http://localhost/investigations/${id}/packet`, { headers }),
+      { ...env, ARCHIVE: f.bucket }
+    );
+    expect(res.status).toBe(200);
+    expect(f.state.manifestReads).toBe(1);
+    const body = (await res.json()) as { manifest_signature_status?: { matches_seal: boolean } };
+    expect(body.manifest_signature_status?.matches_seal).toBe(true);
   });
 });
