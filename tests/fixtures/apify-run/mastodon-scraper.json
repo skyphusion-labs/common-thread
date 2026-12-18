@@ -1,0 +1,7 @@
+[
+  {
+    "status": "paid-plan-required",
+    "chargedUsd": 0,
+    "message": "This Actor needs a paid Apify plan: runs from free Apify plans are not billed. Nothing was scraped and you were not charged. Upgrade at https://apify.com/pricing, or check out our AI, image, video & data APIs at https://lovelyrouter.com?utm_source=apify&utm_medium=actor&utm_campaign=free-plan-mastodon-scraper"
+  }
+]

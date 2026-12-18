@@ -1,6 +1,6 @@
 # Apify Actor coverage for Common Thread
 
-Catalog review, 2026-12-17. Apify MCP Store searches and Actor details supplied the input schemas, available dataset schemas, and README descriptions. Public output examples filled some schema gaps. This review did not start Actor runs. The selections are candidates for pinned-build tests.
+Catalog review, 2026-12-17. Apify MCP Store searches and Actor details supplied the input schemas, available dataset schemas, and README descriptions. Public output examples filled some schema gaps. This catalog review did not start Actor runs. The section [Pinned-build samples](#pinned-build-samples-2026-12-18) records the first live runs.
 
 ## Actor selection
 
@@ -18,6 +18,30 @@ The [ingest registry](../implementation/ingest/platform-adapters.ts) has eight p
 | TikTok | `clockworks/tiktok-profile-scraper`. Use `profiles`, `profileScrapeSections: ["videos"]`, `resultsPerPage`, and the approved date filters. The general `clockworks/tiktok-scraper` also declares this row shape. | Keep `id`, `text`, `createTimeISO` or `createTime`, `authorMeta.name` and its account ID when present, and `webVideoUrl`. Disable comments, follower sections, and media downloads. Caption text and video publish time feed the current extractors. [Profile Actor](https://apify.com/clockworks/tiktok-profile-scraper), [General Actor](https://apify.com/clockworks/tiktok-scraper) |
 | YouTube | `streamers/youtube-scraper` for uploads. Use channel `startUrls`, newest order, explicit regular video, Shorts, and live stream limits, and `oldestPostDate`. For comments, pilot `datasaurus/youtube-comments` on approved video URLs with bounded video, comment, and reply counts. | Video fields include `channelId`, `channelUsername`, `id`, `url`, `date`, `title`, and description `text`. The comment Actor's example includes `authorChannelId`, `authorChannelUrl`, `id`, `videoId`, `comment`, and `publishedAt`. Use the author channel ID as the active seed for comment import. The video uploader ID and a commenter's display name cannot establish comment authorship. Verify timestamp precision against source. Completed-run import excludes rows with no usable source timestamp. [Video Actor](https://apify.com/streamers/youtube-scraper), [Comment Actor](https://apify.com/datasaurus/youtube-comments) |
 | Facebook | `apify/facebook-posts-scraper`. Use public Page `startUrls`, `resultsLimit`, `onlyPostsNewerThan`, and `onlyPostsOlderThan`. | The schema declares `postId`, `url`, `facebookUrl`, `text`, `time` or `timestamp`, and `user` and `pageName`. Completed-run import uses the numeric public Page ID as the seed identifier and verifies the post permalink. The manual upload path also accepts page names. Test two Pages with the same display name and a shared post. Exclude personal profiles, cookies, likes, friends lists, and contact fields. [Actor](https://apify.com/apify/facebook-posts-scraper) |
+
+## Pinned-build samples (2026-12-18)
+
+Each Actor ran once on public institutional seeds, with bounded limits (common-thread#501). Each dataset went through the real completed-run projection and the same acceptance loop the import runs, in the window 2026-11-18 to 2026-12-19 UTC. "Accepted" counts rows that pass the projection, belong to a seed and fall in the window. The samples are thin; common-thread#510 tracks larger ones. The synthetic fixtures built from these rows are in [`tests/fixtures/apify-run/`](../tests/fixtures/apify-run/) and are exercised by `tests/ingest/apify-run-fixtures.test.ts`. They keep field names, types, shapes and date spread; every handle, name, ID, URL and text is a stand-in.
+
+| Actor (build) | Rows | Accepted | Attribution fields the sample provided | Notes |
+| --- | --- | --- | --- | --- |
+| `apify/instagram-post-scraper` (0.0.723) | 15 | 12 | `ownerUsername`, `ownerId`, `caption`, `timestamp`, `id`, `shortCode`, `url`, `type` on every row | 3 rows are collab posts owned by other accounts; they are rejected as not in the seeds but count against `resultsLimit`. |
+| `harshmaur/reddit-user-scraper` (0.0.737) | 21 (1 profile, 10 posts, 10 comments) | 1 (the profile) | `username`, `dataType`, `id`, `url` or `postUrl`, community, and `createdAt` (posts, profile) or `commentCreatedAt` (comments) | The other 20 rows date from 2023 to 2026-10, outside the window. Without a window all 21 pass and give 20 dated posts over 1428 days on 12 distinct days. The profile row supplies account metadata. |
+| `cryptosignals/bluesky-scraper` (1.0.18) | 30 | 29 | `authorHandle`, `authorDid`, `text`, `createdAt`, `uri`, `postUrl`, `isRepost` on every row | One repost rejected. The 29 posts span 1.1 days on 3 distinct days. |
+| `newpo/mastodon-scraper` (0.1.3) | 1 | 0 | None. The only row is `{status: "paid-plan-required", chargedUsd: 0, message}` | The Actor needs a paid Apify plan, so it scraped nothing. Statuses are untested. The import rejects the row (no author, no text). |
+| `clockworks/tiktok-profile-scraper` (0.0.546) | 10 | 8 | `authorMeta.name`, `authorMeta.id`, `text`, `createTimeISO`, `id`, `webVideoUrl` on every row | 2 rows are older than the window. 8 posts over 28.1 days. |
+| `clockworks/tiktok-scraper` (0.0.676) | 10 | 8 | Same as the profile Actor | Same numbers as the profile Actor. |
+| `streamers/youtube-scraper` (0.0.350) | 10 | 3 | `channelId`, `channelUsername`, `title`, `text`, `date`, `id`, `url` on every row | 7 rows are older than the window. Without a window: 10 posts over 64 days on 8 distinct days. |
+| `datasaurus/youtube-comments` (0.2.7) | 20 (second run) | 15 | `authorChannelId`, `authorChannelUrl`, `author`, `id`, `videoId`, `publishedAt`, `comment` | 5 rows have empty comment text and are rejected. One video thread: at most 2 comments and 37 words per author, so it proves the path, not a seed's history. |
+| `apify/facebook-posts-scraper` (0.0.441) | 10 | 9 | `user.id`, `pageName`, `postId`, `url`, `time`, `topLevelUrl`, `text` | 1 share with a `sharedPost` and no `text` rejected. 9 posts over 10.0 days. |
+
+Gaps these runs found:
+
+- **Mastodon needs a paid Apify plan.** On a free plan the Actor returns the single `paid-plan-required` row, so no Mastodon post shape has been tested.
+- **`datasaurus/youtube-comments` aborts the whole run on one video with comments disabled** (`commentsDisabled`, HTTP 403) instead of skipping it. The first sample failed this way. Check that the target video has comments on, and pass a nonzero `maxRepliesPerComment` (0 means all replies). `commentsTurnedOff` from the video Actor did not predict it.
+- **The samples are thin.** Only Instagram, Bluesky and TikTok reach more than 8 dated posts, only Bluesky exceeds 1000 words, and Bluesky's posts span 1.1 days. The coverage check "actual words per seed" is not enforced in code. See common-thread#510.
+- **`trudax/reddit-scraper-lite` is not supported.** For a user profile it logs `User profiles require a sessionToken` and returns 0 items, and Common Thread refuses logged-in runs.
+- **The extractors produced only temporal and stylometric features** (and account metadata for the Reddit profile). `background_corpus_stylometric` produced nothing on any sample.
 
 ## Enrichment that needs its own adapter work
 
