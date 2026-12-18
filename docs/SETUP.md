@@ -31,6 +31,11 @@ cp web/wrangler.toml.example web/wrangler.toml
 This installs Wrangler, TypeScript, and the Workers type definitions
 as devDependencies.
 
+The decoder build is only needed to decode images. If you skip it, `npm test`
+still loads every suite. The tests that decode a PNG or JPEG (in
+`tests/collection/image-decode.test.ts` and `tests/ingest/apify-artifacts-ingest.test.ts`)
+then fail. With `CI` set, Vitest refuses to start without the build.
+
 ## 2. Create MySQL database and Hyperdrive
 
 Create a MySQL database (example using the mysql CLI):

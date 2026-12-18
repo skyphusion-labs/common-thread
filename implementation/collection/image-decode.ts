@@ -40,6 +40,10 @@ let sharedDecoder: ImageDecoderExports | null = null;
 
 function acquireDecoder(): ImageDecoderExports {
   if (!sharedDecoder) {
+    // Only a test run without the Rust build gets here with no module (#518).
+    if (!imageDecoderModule) {
+      throw new Error('Image decoder wasm is not built. Run npm run build:image-decoder.');
+    }
     const { exports } = new WebAssembly.Instance(imageDecoderModule);
     sharedDecoder = exports as unknown as ImageDecoderExports;
   }
