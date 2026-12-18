@@ -263,9 +263,10 @@ export class ManifestStore {
    * entries it reports) must use this, not list() plus a second hash read: a
    * writer who changes the object between two reads could pair a valid
    * reading with other entries. A missing manifest hashes as empty bytes
-   * (same rule as manifestSha256) and has `present: false`.
+   * (same rule as manifestSha256) and has `present: false`. The optional
+   * filter narrows the entries only; the hash is of the whole object.
    */
-  async snapshot(): Promise<{ present: boolean; sha256: string; entries: ManifestEntry[] }> {
+  async snapshot(filter?: ManifestFilter): Promise<{ present: boolean; sha256: string; entries: ManifestEntry[] }> {
     const object = await this.options.bucket.get(this.manifestPath);
     if (!object) {
       return { present: false, sha256: await sha256(new Uint8Array(0)), entries: [] };
@@ -274,7 +275,8 @@ export class ManifestStore {
     return {
       present: true,
       sha256: await sha256(bytes),
-      entries: await this.parseText(new TextDecoder().decode(bytes)),
+      // The hash is always of the whole object; the filter only narrows entries.
+      entries: await this.parseText(new TextDecoder().decode(bytes), filter),
     };
   }
 

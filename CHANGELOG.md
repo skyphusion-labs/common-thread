@@ -9,6 +9,11 @@
   `vitest.config.mts` aliases `#image-decoder-wasm` to an inert stand-in, and
   the decoder suites fail at the first decode. CI builds the decoder first and
   refuses to start without it.
+- The account, event and response-latency extractor runners now read the
+  manifest object once (#517). The stored `manifest_hash_at_run` is the hash
+  of the bytes whose entries the run extracted, so an append between two reads
+  can no longer leave a hash that names a state the run did not read.
+  `ManifestStore.snapshot()` takes an optional entry filter.
 
 ## v0.9.0
 
