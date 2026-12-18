@@ -18,8 +18,8 @@ import { describe, expect, it } from 'vitest';
 
 const WORKFLOW = join(process.cwd(), '.github/workflows/deploy.yml');
 
-const CF_REF = /secrets\.CLOUDFLARE_|^\s*CLOUDFLARE_[A-Z0-9_]*\s*:/;
-const WHOLE_SECRETS = /toJSON\(\s*secrets\s*\)|secrets\s*\[|secrets:\s*inherit/;
+const CF_REF = /secrets\.CLOUDFLARE_|^\s*CLOUDFLARE_[A-Z0-9_]*\s*:/i;
+const WHOLE_SECRETS = /toJSON\(\s*secrets\s*\)|secrets\s*\[|secrets:\s*inherit/i;
 
 function indentOf(line: string): number {
   return line.length - line.trimStart().length;
@@ -119,6 +119,14 @@ describe('deploy.yml Cloudflare credential placement (#398)', () => {
       expect(findMisplacedCloudflareSecrets(broken).join('\n')).toMatch(/job or workflow level env/);
     });
 
+    it('a lowercase secret reference in the operator job env', () => {
+      const broken = mutate(
+        '    environment: operator\n',
+        '    environment: operator\n    env:\n      CF_TOKEN: ${{ secrets.cloudflare_operator_api_token }}\n'
+      );
+      expect(findMisplacedCloudflareSecrets(broken).join('\n')).toMatch(/job or workflow level env/);
+    });
+
     it('a workflow level env', () => {
       const broken = mutate(
         'permissions:\n  contents: read\n',
@@ -143,10 +151,10 @@ describe('deploy.yml Cloudflare credential placement (#398)', () => {
       expect(findMisplacedCloudflareSecrets(broken).join('\n')).toMatch(/not in an env block/);
     });
 
-    it('the whole secrets object', () => {
+    it.each(['toJSON', 'tojson'])('the whole secrets object via %s', (serialize) => {
       const broken = mutate(
         '          GH_REF: ${{ github.ref }}\n',
-        '          GH_REF: ${{ github.ref }}\n          ALL: ${{ toJSON(secrets) }}\n'
+        '          GH_REF: ${{ github.ref }}\n          ALL: ${{ ' + serialize + '(secrets) }}\n'
       );
       expect(findMisplacedCloudflareSecrets(broken).join('\n')).toMatch(/whole secrets object/);
     });
