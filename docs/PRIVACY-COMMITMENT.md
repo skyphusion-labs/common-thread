@@ -44,7 +44,7 @@ below survive in the code and are yours to keep or drop.
   to a real decision: the easier product fronted a shared key and metered usage, and the code
   chose the friction instead.
 - **Content encryption keyed to the access token.** The analytic payload of an investigation is
-  encrypted under a key derived from the token and never stored, so an operator cannot read it.
+  encrypted under a key derived from the token and never stored, so a copy of the database or archive cannot be read without the token. The Worker holds the key in memory while it serves a request.
   The boundary is partial and [PRIVACY.md](PRIVACY.md) section 6 says exactly where
   ([#331](https://github.com/skyphusion-labs/common-thread/issues/331) records the gap between the
   shipped boundary and the stated model).

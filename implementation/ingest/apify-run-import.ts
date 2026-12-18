@@ -3,14 +3,33 @@ import { readTextCell } from '../crypto/feature-cells';
 import type { TransactionHandle } from '../db';
 import { parseInvestigationMetadata } from '../investigations/metadata';
 import { readRequestBytes } from '../workers/request-body';
-import { apifyRunActor, normalizeApifySeed, twitterUserScope, type TwitterUserScope } from './apify-run-actors';
+import { apifyRunActor, normalizeApifySeed, type RunPlatform } from './apify-run-actors';
 import { DEFAULT_MAX_JSON_BODY_BYTES } from './collect-limit';
-import { isRecord, type DetectedPlatform } from './platform-detect';
+import { isRecord } from './platform-detect';
 
 const API_ORIGIN = 'https://api.apify.com';
-const PLATFORMS: readonly DetectedPlatform[] = ['twitter', 'instagram', 'reddit', 'bluesky', 'mastodon', 'tiktok', 'youtube', 'facebook'];
+const PLATFORMS: readonly RunPlatform[] = ['instagram', 'reddit', 'bluesky', 'mastodon', 'tiktok', 'youtube', 'facebook'];
 const PAGE_SIZE = 100;
 export const MAX_APIFY_IMPORT_ITEMS = 500;
+// X Actors the import used to accept. Refused by ID so the reason is clear. See docs/APIFY-PLATFORM-POLICY.md.
+const X_ACTOR_IDS: ReadonlySet<string> = new Set(['nfp1fpt5gUlBwPcor', 'V38PZzpEgOfeeWvZY']);
+const X_NOT_SUPPORTED = 'Common Thread does not connect to X collection because of the X terms of service; run the scrape yourself in Apify and upload the exported JSON.';
+// The run INPUT must carry no login material. The read is capped; a larger INPUT is unverifiable.
+const INPUT_BYTE_LIMIT = 64 * 1024;
+const INPUT_MAX_DEPTH = 32;
+// Declared login fields, per pinned Actor. The generic rule below also catches a rename.
+const DECLARED_LOGIN_FIELDS: Readonly<Record<string, readonly string[]>> = {
+  oAuCIx3ItNrs2okjQ: ['sessionToken'], // trudax/reddit-scraper-lite
+};
+// Exact names (after lowercasing and removing - _ and spaces) that mean login material.
+const LOGIN_KEY_EXACT: ReadonlySet<string> = new Set([
+  'cookie', 'cookies', 'session', 'sessiontoken', 'sessionid', 'login', 'password', 'passwd', 'auth',
+  'authorization', 'bearer', 'token', 'accesstoken', 'credentials', 'apikey', 'csrf', 'sid',
+]);
+// Compound names such as csrfToken, authToken, sessionCookie, userPassword, xApiKey.
+const LOGIN_KEY_PART = /cookie|password|passwd|sessionid|sessiontoken|accesstoken|authtoken|apikey|csrf|bearer|authorization|credential|authheader/;
+// Names that end in a login word: reddit_session, refreshToken, clientSecret, jwt, pwd.
+const LOGIN_KEY_SUFFIX = /(?:token|session|secret|jwt|pwd)$/;
 // Apify updates storage metadata around the end of a run; later changes are not the Actor's.
 const STORAGE_MODIFIED_GRACE_MS = 60_000;
 
@@ -43,11 +62,12 @@ export function parseApifyRunRequest(body: unknown) {
   if (digest !== undefined && (typeof digest !== 'string' || !/^[a-f0-9]{64}$/.test(digest))) {
     throw new ApifyRunImportError('invalid_preview', 400, 'Review the import preview first.');
   }
-  const platform = body.platform === undefined ? 'twitter' : body.platform;
-  if (typeof platform !== 'string' || !PLATFORMS.includes(platform as DetectedPlatform)) {
+  const platform = body.platform;
+  if (platform === 'twitter') throw new ApifyRunImportError('apify_x_not_supported', 422, X_NOT_SUPPORTED);
+  if (typeof platform !== 'string' || !PLATFORMS.includes(platform as RunPlatform)) {
     throw new ApifyRunImportError('unsupported_apify_platform', 400, 'Select a supported Apify platform.');
   }
-  return { runId: body.runId, platform: platform as DetectedPlatform, start, end, previewDigest: digest };
+  return { runId: body.runId, platform: platform as RunPlatform, start, end, previewDigest: digest };
 }
 
 export type ApifyRunSelection = ReturnType<typeof parseApifyRunRequest>;
@@ -61,10 +81,7 @@ export async function loadApifyImportScope(
   ).bind(investigationId, platform).all<{ account_identifier: string }>();
   const handles = new Set((seedRows.results ?? []).map((row) => normalizeApifySeed(platform, row.account_identifier)).filter(Boolean));
   if (!handles.size) {
-    throw new ApifyRunImportError(
-      platform === 'twitter' ? 'no_twitter_seeds' : 'no_apify_seeds', 400,
-      'Add an active seed for the selected platform before importing a run.',
-    );
+    throw new ApifyRunImportError('no_apify_seeds', 400, 'Add an active seed for the selected platform before importing a run.');
   }
 
   const row = await tx.prepare('SELECT metadata_json FROM investigations WHERE id = ?')
@@ -90,7 +107,64 @@ function isRedirect(response: Response): boolean {
   return (response.type as string) === 'opaqueredirect' || response.status === 0 || (response.status >= 300 && response.status < 400);
 }
 
-async function readApify(path: string, token: string, signal: AbortSignal, byteLimit: number) {
+function isLoginKey(name: string, declared: readonly string[]): boolean {
+  if (declared.includes(name)) return true;
+  const key = name.toLowerCase().replace(/[-_\s]/g, '');
+  return LOGIN_KEY_EXACT.has(key) || LOGIN_KEY_PART.test(key) || LOGIN_KEY_SUFFIX.test(key);
+}
+
+function hasValue(value: unknown): boolean {
+  if (typeof value === 'string') return value.trim().length > 0;
+  if (typeof value === 'number') return Number.isFinite(value) && value !== 0;
+  if (Array.isArray(value)) return value.length > 0;
+  if (isRecord(value)) return Object.keys(value).length > 0;
+  return value === true;
+}
+
+function inputUnverifiable() {
+  return new ApifyRunImportError('apify_input_unverifiable', 422,
+    'Common Thread could not read and verify the input of this run, so it cannot confirm the run did not log in.');
+}
+
+/**
+ * Return the path of the first key in a run INPUT that carries login material, or null.
+ * It matches key NAMES only, never string values. It returns key names only, never values.
+ * A key name that could itself hold a secret shows as "?". It skips the user-chosen keys under customLabels.
+ * An INPUT deeper than INPUT_MAX_DEPTH throws apify_input_unverifiable (fail closed).
+ */
+export function findLoginMaterial(actorId: string, input: unknown): string | null {
+  const declared = DECLARED_LOGIN_FIELDS[actorId] ?? [];
+  const ancestor = (name: string) => (/^[A-Za-z]{1,40}$/.test(name) && !isLoginKey(name, []) ? name : '?');
+  const leaf = (name: string) => (/^[A-Za-z_-]{1,40}$/.test(name) ? name : '?');
+  const stack: Array<{ value: unknown; path: string; depth: number }> = [{ value: input, path: '', depth: 0 }];
+  while (stack.length) {
+    const { value, path, depth } = stack.pop()!;
+    if (typeof value !== 'object' || value === null) continue;
+    if (depth > INPUT_MAX_DEPTH) throw inputUnverifiable();
+    if (Array.isArray(value)) {
+      value.forEach((item, index) => stack.push({ value: item, path: `${path}[${index}]`, depth: depth + 1 }));
+      continue;
+    }
+    for (const [name, child] of Object.entries(value)) {
+      if (isLoginKey(name, declared) && hasValue(child)) return (path ? path + '.' : '') + leaf(name);
+      const here = (path ? path + '.' : '') + ancestor(name);
+      if (name === 'customLabels') continue; // user-chosen label keys; not login fields
+      if (name === 'startUrls' && Array.isArray(child)) {
+        for (const [index, item] of child.entries()) {
+          for (const field of ['headers', 'payload']) {
+            if (isRecord(item) && hasValue(item[field])) return `${here}[${index}].${field}`;
+          }
+        }
+      }
+      stack.push({ value: child, path: here, depth: depth + 1 });
+    }
+  }
+  return null;
+}
+
+async function readApify(
+  path: string, token: string, signal: AbortSignal, byteLimit: number, unverifiable?: ApifyRunImportError,
+) {
   try {
     const response = await fetch(new URL(path, API_ORIGIN), {
       headers: {
@@ -106,6 +180,7 @@ async function readApify(path: string, token: string, signal: AbortSignal, byteL
       await response.body?.cancel().catch(() => undefined);
       throw new ApifyRunImportError('apify_unavailable', 502, 'Apify could not return this run or dataset.');
     }
+    if (unverifiable && response.status === 404) throw unverifiable;
     if ([401, 403, 404].includes(response.status)) {
       throw new ApifyRunImportError('apify_access_denied', 403, 'Apify did not grant access to this run or dataset.');
     }
@@ -114,9 +189,17 @@ async function readApify(path: string, token: string, signal: AbortSignal, byteL
     }
     const bytes = await readRequestBytes(response, byteLimit);
     if (bytes instanceof Response) {
+      if (unverifiable) throw unverifiable;
       throw new ApifyRunImportError('apify_dataset_too_large', 413, 'The Apify response exceeded the byte limit.');
     }
-    return { data: JSON.parse(new TextDecoder().decode(bytes)) as unknown, byteLength: bytes.byteLength };
+    let data: unknown;
+    try {
+      data = JSON.parse(new TextDecoder().decode(bytes));
+    } catch (error) {
+      if (unverifiable) throw unverifiable;
+      throw error;
+    }
+    return { data, byteLength: bytes.byteLength };
   } catch (error) {
     if (error instanceof ApifyRunImportError) throw error;
     throw new ApifyRunImportError('apify_unavailable', 502, 'Apify did not return a usable response.');
@@ -140,6 +223,9 @@ export async function prepareCompletedApifyRun(runId: string, token: string, sco
   const signal = AbortSignal.timeout(20_000);
   const { data: response } = await readApify(`/v2/actor-runs/${runId}`, token, signal, DEFAULT_MAX_JSON_BODY_BYTES);
   const run = isRecord(response) ? response.data : null;
+  if (isRecord(run) && typeof run.actId === 'string' && X_ACTOR_IDS.has(run.actId)) {
+    throw new ApifyRunImportError('apify_x_not_supported', 422, X_NOT_SUPPORTED);
+  }
   const actor = isRecord(run) ? apifyRunActor(run.actId) : undefined;
   if (!isRecord(run) || run.id !== runId || !actor || actor.platform !== scope.platform
       || !validId(run.actId) || !validId(run.buildId) || !validId(run.defaultDatasetId)) {
@@ -149,19 +235,19 @@ export async function prepareCompletedApifyRun(runId: string, token: string, sco
     throw new ApifyRunImportError('apify_run_incomplete', 409, 'Use a run that completed successfully in Apify.');
   }
 
-  let userScope: TwitterUserScope | undefined;
-  if (run.actId === 'V38PZzpEgOfeeWvZY') {
-    if (!validId(run.defaultKeyValueStoreId)) {
-      throw new ApifyRunImportError('unsupported_apify_run', 422, 'The X user run has no verifiable input.');
-    }
-    const { data: input } = await readApify(
-      `/v2/key-value-stores/${run.defaultKeyValueStoreId}/records/INPUT`, token, signal, 64 * 1024,
-    );
-    userScope = twitterUserScope(input, scope.handles) ?? undefined;
-    if (!userScope) {
-      throw new ApifyRunImportError('unsupported_apify_input', 422,
-        'Use one active X seed and explicitly select a profile, followers, or following run with retweeters disabled.');
-    }
+  // Refuse a logged-in run. Read the run INPUT for every Actor, and fail closed.
+  const unverifiable = inputUnverifiable();
+  // A resurrected run restarted after it finished; its INPUT may have been replaced since the first run.
+  if (isRecord(run.stats) && typeof run.stats.resurrectCount === 'number' && run.stats.resurrectCount > 0) throw unverifiable;
+  if (!validId(run.defaultKeyValueStoreId)) throw unverifiable;
+  const { data: runInput } = await readApify(
+    `/v2/key-value-stores/${run.defaultKeyValueStoreId}/records/INPUT`, token, signal, INPUT_BYTE_LIMIT, unverifiable,
+  );
+  if (!isRecord(runInput)) throw unverifiable;
+  const loginKey = findLoginMaterial(run.actId, runInput);
+  if (loginKey !== null) {
+    throw new ApifyRunImportError('apify_logged_in_run', 422,
+      `This run's input has a login field (${loginKey}). Common Thread imports only logged-out runs. Run the Actor again without login material.`);
   }
 
   // Apify lets the token holder append to a finished run's dataset and overwrite its INPUT.
@@ -172,11 +258,8 @@ export async function prepareCompletedApifyRun(runId: string, token: string, sco
   }
   const { data: datasetInfo } = await readApify(`/v2/datasets/${run.defaultDatasetId}`, token, signal, 64 * 1024);
   const datasetModifiedAt = assertUnmodifiedSinceFinish(datasetInfo, finishedAt, 'dataset');
-  let storeModifiedAt: string | undefined;
-  if (userScope) {
-    const { data: storeInfo } = await readApify(`/v2/key-value-stores/${run.defaultKeyValueStoreId}`, token, signal, 64 * 1024);
-    storeModifiedAt = assertUnmodifiedSinceFinish(storeInfo, finishedAt, 'input store');
-  }
+  const { data: storeInfo } = await readApify(`/v2/key-value-stores/${run.defaultKeyValueStoreId}`, token, signal, 64 * 1024);
+  const storeModifiedAt = assertUnmodifiedSinceFinish(storeInfo, finishedAt, 'input store');
 
   // Read one item beyond the cap to distinguish a full page from truncation.
   // The byte budget stops the read and marks partial coverage instead of failing the import.
@@ -213,7 +296,7 @@ export async function prepareCompletedApifyRun(runId: string, token: string, sco
   const seen = new Set<string>();
   for (const row of scanned) {
     if (!isRecord(row) || row.error || row.noResults) continue;
-    const post = actor.project(row, scope.handles, finishedAt, userScope);
+    const post = actor.project(row, scope.handles, finishedAt);
     if (!post || !scope.handles.has(post.account) || !(post.at >= scope.start && post.at < scope.end)
         || seen.has(post.id)) continue;
     seen.add(post.id);
@@ -224,7 +307,6 @@ export async function prepareCompletedApifyRun(runId: string, token: string, sco
     actor_id: run.actId, build_id: run.buildId, run_id: runId, dataset_id: run.defaultDatasetId,
     time_bounds: { start: new Date(scope.start).toISOString(), end: new Date(scope.end).toISOString() },
     coverage: 'partial' as const,
-    ...(userScope ? { snapshot_kind: userScope.mode } : {}),
     scanned: scanned.length, accepted: items.length, excluded: scanned.length - items.length,
     truncated: rows.length > maxItems || byteBudgetReached,
     ...(byteBudgetReached ? { truncated_reason: 'byte_budget' as const }
@@ -232,7 +314,7 @@ export async function prepareCompletedApifyRun(runId: string, token: string, sco
     // The run was unmodified after it finished, within a grace window. This does not prove the Actor's output is correct.
     run_finished_at: new Date(finishedAt).toISOString(),
     dataset_modified_at: datasetModifiedAt,
-    ...(storeModifiedAt ? { input_store_modified_at: storeModifiedAt } : {}),
+    input_store_modified_at: storeModifiedAt,
   };
   const digest = await sha256(new TextEncoder().encode(JSON.stringify({ items, provenance, scope: scope.identity })));
   return { items, provenance: { ...provenance, preview_sha256: digest }, digest };

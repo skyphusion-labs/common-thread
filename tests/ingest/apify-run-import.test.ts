@@ -1,4 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
+import { findLoginMaterial } from '../../implementation/ingest/apify-run-import';
 import worker, { type Env } from '../../implementation/workers/index';
 import { createIngestOps } from '../../implementation/ingest/workflow-ops';
 import type { IngestWorkflowParams } from '../../implementation/ingest/workflow-steps';
@@ -9,23 +10,26 @@ import { addSeedAccount, createInvestigation } from '../helpers/db';
 import { env, testDb } from '../helpers/test-env';
 
 const run = {
-  id: 'FixtureRun', actId: 'nfp1fpt5gUlBwPcor', status: 'SUCCEEDED',
+  id: 'FixtureRun', actId: 'WAJfBnZBYR9mJrk5d', status: 'SUCCEEDED',
   buildId: 'FixtureBuild', defaultDatasetId: 'FixtureDataset',
   finishedAt: '2026-12-05T12:00:00Z', defaultKeyValueStoreId: 'FixtureStore',
 };
 const token = 'fixture-scoped-apify-token';
 const input = { runId: run.id, start: '2026-12-01', end: '2026-12-08' };
 
-function post(id: string, userName = 'example', createdAt = '2026-12-03T12:00:00Z') {
+const handle = 'example.bsky.social';
+const uri = (id: string) => `at://did:plc:fixture/app.bsky.feed.post/${id}`;
+
+function post(id: string, authorHandle = handle, createdAt = '2026-12-03T12:00:00Z') {
   return {
-    type: 'tweet', id, url: `https://x.com/${userName}/status/${id}`,
-    author: { userName, privateField: 'do not archive' },
-    createdAt, text: 'Public post',
+    authorHandle, authorDid: 'did:plc:fixture', uri: uri(id), text: 'Public post', createdAt,
+    privateField: 'do not archive',
   };
 }
 
 function provide(
-  rows: unknown[], metadata: typeof run = run, datasetStatus = 200, runInput?: unknown, modifiedAt = '2026-12-05T12:00:20Z',
+  rows: unknown[], metadata: Omit<typeof run, 'defaultKeyValueStoreId'> & { defaultKeyValueStoreId?: string; stats?: unknown } = run, datasetStatus = 200, runInput: unknown = { handles: [handle] },
+  modifiedAt = '2026-12-05T12:00:20Z', storeModifiedAt = modifiedAt,
 ) {
   const fetcher = vi.fn(async (url: URL, options: RequestInit) => {
     expect(url.origin).toBe('https://api.apify.com');
@@ -33,10 +37,11 @@ function provide(
     expect(options.headers).toMatchObject({ Authorization: `Bearer ${token}` });
     expect(options.redirect).toBe('manual');
     if (url.pathname === '/v2/actor-runs/FixtureRun') return Response.json({ data: metadata });
-    if (url.pathname === '/v2/datasets/FixtureDataset' || url.pathname === '/v2/key-value-stores/FixtureStore') {
-      return Response.json({ data: { modifiedAt } });
+    if (url.pathname === '/v2/datasets/FixtureDataset') return Response.json({ data: { modifiedAt } });
+    if (url.pathname === '/v2/key-value-stores/FixtureStore') return Response.json({ data: { modifiedAt: storeModifiedAt } });
+    if (url.pathname === '/v2/key-value-stores/FixtureStore/records/INPUT') {
+      return typeof runInput === 'function' ? runInput() : Response.json(runInput);
     }
-    if (url.pathname === '/v2/key-value-stores/FixtureStore/records/INPUT') return Response.json(runInput);
     expect(url.pathname).toBe('/v2/datasets/FixtureDataset/items');
     const offset = Number(url.searchParams.get('offset'));
     const limit = Number(url.searchParams.get('limit'));
@@ -55,7 +60,7 @@ async function setup(opts: {
     id, encrypted: opts.encrypted, status: opts.status,
   });
   await addSeedAccount(db, {
-    investigationId: id, platform: opts.platform ?? 'twitter', account: opts.account ?? 'example',
+    investigationId: id, platform: opts.platform ?? 'bluesky', account: opts.account ?? (opts.platform ? 'example' : handle),
   });
   if (opts.bounded) {
     const res = await worker.fetch(new Request(`http://local/investigations/${id}/metadata`, {
@@ -74,7 +79,7 @@ async function setup(opts: {
         Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json',
         'X-Apify-Api-Token': token,
       },
-      body: JSON.stringify({ ...input, platform: opts.platform, previewDigest }),
+      body: JSON.stringify({ ...input, platform: opts.platform ?? 'bluesky', previewDigest }),
     }), { ...env, ...overrides });
   const jobs = () => db.prepare('SELECT job_id, raw_file_hashes FROM ingest_jobs WHERE investigation_id = ?')
     .bind(id).all<{ job_id: string; raw_file_hashes: string }>();
@@ -85,7 +90,7 @@ afterEach(() => vi.unstubAllGlobals());
 
 it('previews without writes, archives scoped provenance and runs one encrypted ingest under concurrent confirmation', async () => {
   const { id, encKey, dispatch, jobs } = await setup({ encrypted: true, bounded: true });
-  const fetcher = provide([post('1'), post('2', 'outsider'), post('3', 'example', '2026-12-05T12:00:00Z')]);
+  const fetcher = provide([post('1'), post('2', 'outsider.bsky.social'), post('3', handle, '2026-12-05T12:00:00Z')]);
   const preview = await dispatch();
   expect(preview.status).toBe(200);
   expect(preview.headers.get('Cache-Control')).toBe('no-store');
@@ -114,7 +119,7 @@ it('previews without writes, archives scoped provenance and runs one encrypted i
   const archived = await openArchiveStore(env.ARCHIVE, id, encKey).get(hash, 'json');
   const text = new TextDecoder().decode(archived!.bytes);
   expect(JSON.parse(text)).toMatchObject({
-    items: [{ id: '1', author: { userName: 'example' } }],
+    items: [{ uri: uri('1'), authorHandle: handle }],
     apify_run: result.provenance,
   });
   expect(text).not.toContain('privateField');
@@ -125,7 +130,7 @@ it('previews without writes, archives scoped provenance and runs one encrypted i
   const source = manifest.filter((entry) => entry.source === 'apify-completed-run');
   expect(source).toHaveLength(1);
   expect(source[0].collectionMethod.config).toMatchObject(result.provenance);
-  expect(manifest.find((entry) => entry.source.endsWith('/timeline'))?.collectionMethod.config)
+  expect(manifest.find((entry) => entry.collectionMethod.tool === 'apify-bluesky-timeline')?.collectionMethod.config)
     .toMatchObject({ coverage: 'partial' });
 });
 
@@ -150,10 +155,10 @@ it('uses the existing encrypted Workflow handoff and restores provenance from th
 
   const ops = createIngestOps(db, { ARCHIVE: env.ARCHIVE, ...overrides });
   const clock = await ops.claim(params);
-  expect(await ops.plan(params)).toEqual({ platforms: ['twitter'] });
-  const batch = { index: 0, platform: 'twitter', stepName: 'archive-twitter' };
+  expect(await ops.plan(params)).toEqual({ platforms: ['bluesky'] });
+  const batch = { index: 0, platform: 'bluesky', stepName: 'archive-bluesky' };
   const archived = await ops.archive(params, clock, batch);
-  await ops.extract(params, clock, { ...batch, stepName: 'extract-twitter' }, archived);
+  await ops.extract(params, clock, { ...batch, stepName: 'extract-bluesky' }, archived);
   await ops.finish(params, 1);
   const manifest = await new ManifestStore({ bucket: env.ARCHIVE, investigationId: id, encKey }).list();
   expect(manifest.find((entry) => entry.source === 'apify-completed-run')?.collectionMethod.config)
@@ -205,7 +210,7 @@ it('refuses a sealed investigation before contacting Apify', async () => {
 it.each([
   [{ ...run, actId: 'OtherActor' }, 200, 422, 'unsupported_apify_run', 1],
   [{ ...run, status: 'RUNNING' }, 200, 409, 'apify_run_incomplete', 1],
-  [run, 403, 403, 'apify_access_denied', 3],
+  [run, 403, 403, 'apify_access_denied', 5],
 ] as const)('refuses unusable runs or datasets (%s, dataset %s)', async (metadata, datasetStatus, status, code, calls) => {
   const { dispatch, jobs } = await setup();
   const fetcher = provide([post('1')], metadata, datasetStatus);
@@ -225,45 +230,53 @@ it.each([
     platform: 'instagram', actor: 'nH2AHrwxeTRJoN5hX', account: 'example', tool: 'apify-instagram-timeline',
     row: { ownerUsername: 'example', ownerId: '27', caption: prose, id: '21', timestamp: date, url: 'https://www.instagram.com/p/abc/' },
     excluded: { ownerUsername: 'outsider' },
+    runInput: { username: ['example'], resultsLimit: 50, onlyPostsNewerThan: '2026-12-01' },
   },
   {
     platform: 'reddit', actor: 'oAuCIx3ItNrs2okjQ', account: 'example', tool: 'apify-reddit-listing',
     row: { username: 'example', dataType: 'post', id: 't3_abc', createdAt: date, title: prose, communityName: 'r/release', url: 'https://www.reddit.com/r/release/comments/abc/test/' },
     excluded: { createdAt: undefined, scrapedAt: date },
+    runInput: { startUrls: [{ url: 'https://www.reddit.com/user/example/' }], maxItems: 50, sessionToken: '' },
   },
   {
     platform: 'bluesky', actor: 'WAJfBnZBYR9mJrk5d', account: 'example.bsky.social', tool: 'apify-bluesky-timeline',
     row: { authorHandle: 'example.bsky.social', authorDid: 'did:plc:fixture', uri: 'at://did:plc:fixture/app.bsky.feed.post/123', text: prose, createdAt: date },
     excluded: { isRepost: true },
+    runInput: { author: 'example.bsky.social', feedFilter: 'posts_no_replies', resolveAuthors: true, proxyConfiguration: { useApifyProxy: true } },
   },
   {
     platform: 'mastodon', actor: 'mm751dQreQaigh0aR', account: 'example@social.example', tool: 'apify-mastodon-timeline',
     row: { author: { acct: 'example@social.example' }, uri: 'https://social.example/users/example/statuses/10', url: 'https://social.example/@example/10', id: '10', text: prose, createdAt: date },
     excluded: { author: { acct: 'example@other.example' } },
+    runInput: { accounts: ['example@social.example'], maxPosts: 50 },
   },
   {
     platform: 'tiktok', actor: '0FXVyOXXEmdGcV88a', account: 'example', tool: 'apify-tiktok-timeline',
     row: { authorMeta: { name: 'example', id: '27' }, id: '100', text: prose, createTimeISO: date, webVideoUrl: 'https://www.tiktok.com/@example/video/100' },
     excluded: { webVideoUrl: 'https://www.tiktok.com/@outsider/video/100' },
+    runInput: { profiles: ['example'], scrapeAdditionalAuthorMeta: false, shouldDownloadAvatars: false, proxyCountryCode: 'None' },
   },
   {
     platform: 'youtube', actor: 'h7sDV53CddomktSi5', account: 'example', tool: 'apify-youtube-timeline',
     row: { channelUsername: '@example', channelId: channel, title: prose, text: 'A video description.', id: 'abcdefghijk', date, url: 'https://www.youtube.com/watch?v=abcdefghijk' },
     excluded: { channelUsername: '@outsider' },
+    runInput: { startUrls: [{ url: 'https://www.youtube.com/@example' }], maxResults: 20 },
   },
   {
     platform: 'youtube', actor: 'Dmwhbpqwqy1xWKw4t', account: channel, tool: 'apify-youtube-timeline',
     row: { authorChannelId: channel, author: '@display', channelId: 'UCunsupported', comment: prose, id: 'Uabc', videoId: 'abcdefghijk', publishedAt: date },
     excluded: { authorChannelId: 'UCabcdefghijklmnopqrstuv', channelId: channel },
+    runInput: { startUrls: [{ url: 'https://www.youtube.com/watch?v=abcdefghijk' }], maxComments: 20 },
   },
   {
     platform: 'facebook', actor: 'KoJrdxJCTtpon81KY', account: '42', tool: 'apify-facebook-timeline',
     row: { user: { id: '42', name: 'Same name' }, facebookId: '42', facebookUrl: 'https://www.facebook.com/example', topLevelUrl: 'https://www.facebook.com/42/posts/9', postId: '9', url: 'https://www.facebook.com/example/posts/pfbid123', time: date, text: prose },
     excluded: { user: { id: '55', name: 'Same name' } },
+    runInput: { startUrls: [{ url: 'https://www.facebook.com/example' }], resultsLimit: 20 },
   },
-])('imports scoped $platform rows from $actor and emits timeline features', async ({ platform, actor, account, row, excluded, tool }) => {
+])('imports scoped $platform rows from $actor and emits timeline features', async ({ platform, actor, account, row, excluded, tool, runInput }) => {
   const { id, db, dispatch, jobs } = await setup({ platform, account });
-  provide([{ ...row, ...excluded }], { ...run, actId: actor });
+  provide([{ ...row, ...excluded }], { ...run, actId: actor }, 200, runInput);
   const excludedPreview = await dispatch();
   expect(excludedPreview.status).toBe(200);
   expect(await excludedPreview.json()).toMatchObject({ provenance: { accepted: 0, excluded: 1 } });
@@ -271,14 +284,14 @@ it.each([
     { ...row, privateField: 'omit me' },
     { ...row, ...excluded },
     row,
-  ], { ...run, actId: actor });
+  ], { ...run, actId: actor }, 200, runInput);
   const preview = await dispatch();
   expect(preview.status).toBe(200);
   const { previewDigest, provenance } = await preview.json();
   expect(provenance).toMatchObject({ platform, accepted: 1, scanned: 3, excluded: 2, coverage: 'partial' });
   expect((await jobs()).results).toEqual([]);
   expect((await dispatch(previewDigest)).status).toBe(200);
-  expect(fetcher).toHaveBeenCalledTimes(6);
+  expect(fetcher).toHaveBeenCalledTimes(10);
   const [job] = (await jobs()).results!;
   const [hash] = JSON.parse(job.raw_file_hashes);
   const archived = await openArchiveStore(env.ARCHIVE, id, null).get(hash, 'json');
@@ -325,37 +338,35 @@ it('archives an encrypted Reddit profile through the same Workflow and extracts 
   expect(features.results?.map(({ feature_name }) => feature_name)).toContain('link_karma');
 });
 
-it.each(['follower', 'following', 'profile'])('imports a scoped X user %s snapshot', async (mode) => {
-  const { id, db, dispatch } = await setup();
-  provide([
-    { type: 'user', userName: mode === 'profile' ? 'example' : 'member', description: prose, followers: 80 },
-    { type: 'user', userName: 'outsider', followerOf: 'unrelated', description: 'Do not retain.' },
-  ], { ...run, actId: 'V38PZzpEgOfeeWvZY' }, 200, {
-    twitterHandles: ['example'], getRetweeters: false,
-    getFollowers: mode === 'follower', getFollowing: mode === 'following',
-  });
-  const { previewDigest, provenance } = await (await dispatch()).json();
-  expect(provenance).toMatchObject({ accepted: 1, snapshot_kind: mode });
-  expect((await dispatch(previewDigest)).status).toBe(200);
-  const manifest = await new ManifestStore({ bucket: env.ARCHIVE, investigationId: id }).list();
-  const tool = mode === 'follower' ? 'apify-twitter-followers' : 'apify-twitter-' + mode;
-  expect(manifest.find((entry) => entry.collectionMethod.tool === tool)).toMatchObject({ account: 'example' });
-  if (mode !== 'profile') {
-    const features = await db.prepare("SELECT feature_name FROM account_features WHERE investigation_id = ? AND feature_category = 'network'")
-      .bind(id).all();
-    expect(features.results).toEqual([]);
-  }
-});
+const X_ACTORS = ['nfp1fpt5gUlBwPcor', 'V38PZzpEgOfeeWvZY'];
 
-it('refuses an X user run with both directions before reading its dataset', async () => {
-  const { dispatch } = await setup();
-  const fetcher = provide([], { ...run, actId: 'V38PZzpEgOfeeWvZY' }, 200, {
-    twitterHandles: ['example'], getRetweeters: false, getFollowers: true, getFollowing: true,
-  });
+it.each(X_ACTORS)('refuses X Actor %s with a clear code before reading anything else', async (actId) => {
+  const { dispatch, jobs } = await setup();
+  const fetcher = provide([post('1')], { ...run, actId });
   const response = await dispatch();
   expect(response.status).toBe(422);
-  expect(await response.json()).toMatchObject({ code: 'unsupported_apify_input' });
-  expect(fetcher).toHaveBeenCalledTimes(2);
+  const body = await response.json();
+  expect(body).toMatchObject({ code: 'apify_x_not_supported' });
+  expect(body.error).toContain('X terms of service');
+  expect(fetcher).toHaveBeenCalledTimes(1);
+  expect((await jobs()).results).toEqual([]);
+});
+
+it('refuses the X platform and a missing platform before contacting Apify', async () => {
+  const { id, accessToken } = await setup();
+  const fetcher = provide([post('1')]);
+  const send = (platform?: string) => worker.fetch(new Request(`http://local/investigations/${id}/ingest/apify-run`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json', 'X-Apify-Api-Token': token },
+    body: JSON.stringify({ ...input, platform }),
+  }), env);
+  const x = await send('twitter');
+  expect(x.status).toBe(422);
+  expect(await x.json()).toMatchObject({ code: 'apify_x_not_supported' });
+  const missing = await send();
+  expect(missing.status).toBe(400);
+  expect(await missing.json()).toMatchObject({ code: 'unsupported_apify_platform' });
+  expect(fetcher).not.toHaveBeenCalled();
 });
 
 it('rejects a known Actor for the wrong platform before reading the dataset', async () => {
@@ -417,12 +428,146 @@ it('records the unmodified-storage check and refuses a dataset changed after the
   expect((await jobs()).results).toEqual([]);
 });
 
-it('refuses an X user run whose input store changed after the run finished', async () => {
+const secret = 'planted-secret-value-9f3a';
+const stores = (error: unknown) => JSON.stringify(error);
+
+it.each([
+  ['top-level sessionToken on the Reddit Actor', 'oAuCIx3ItNrs2okjQ', { startUrls: [], sessionToken: secret }], // gitleaks:allow synthetic planted value for the no-echo test
+  ['nested cookie header', run.actId, { handles: [handle], options: { headers: { Cookie: secret } } }],
+  ['cookies array inside startUrls', run.actId, { startUrls: [{ url: 'https://example.com', cookies: [{ name: 'a', value: secret }] }] }],
+  ['login flag', run.actId, { login: true }],
+  ['password', run.actId, { handles: [handle], credentials: { user: 'u', password: secret } }],
+] as const)('refuses a logged-in run: %s, without echoing the value', async (_label, actId, runInput) => {
+  const { dispatch, jobs } = await setup({ platform: actId === run.actId ? undefined : 'reddit' });
+  const fetcher = provide([post('1')], { ...run, actId }, 200, runInput);
+  const response = await dispatch();
+  expect(response.status).toBe(422);
+  const text = await response.text();
+  expect(JSON.parse(text)).toMatchObject({ code: 'apify_logged_in_run' });
+  expect(text).not.toContain(secret);
+  expect(fetcher.mock.calls.some(([url]) => url.pathname.endsWith('/items'))).toBe(false);
+  expect((await jobs()).results).toEqual([]);
+});
+
+it('does not refuse an empty sessionToken or a false login flag', async () => {
+  const { dispatch } = await setup({ platform: 'reddit' });
+  provide([{
+    username: 'example', dataType: 'post', id: 't3_abc', createdAt: date, title: prose,
+    communityName: 'r/release', url: 'https://www.reddit.com/r/release/comments/abc/test/',
+  }], { ...run, actId: 'oAuCIx3ItNrs2okjQ' }, 200, { sessionToken: '', login: false, cookies: [], proxyConfiguration: { useApifyProxy: true } });
+  const response = await dispatch();
+  expect(response.status).toBe(200);
+  expect((await response.json()).provenance).toMatchObject({ accepted: 1, input_store_modified_at: '2026-12-05T12:00:20.000Z' });
+});
+
+it.each([
+  ['missing INPUT', () => new Response('{}', { status: 404 }), run],
+  ['array INPUT', () => Response.json([1]), run],
+  ['string INPUT', () => Response.json('x'), run],
+  ['null INPUT', () => Response.json(null), run],
+  ['unparseable INPUT', () => new Response('not json{', { status: 200 }), run],
+  ['oversize INPUT', () => Response.json({ pad: 'x'.repeat(70 * 1024) }), run],
+  ['no key-value store id', () => Response.json({}), { ...run, defaultKeyValueStoreId: undefined }],
+] as const)('refuses a run whose input cannot be verified: %s', async (_label, runInput, metadata) => {
+  const { dispatch, jobs } = await setup();
+  const fetcher = provide([post('1')], metadata, 200, runInput);
+  const response = await dispatch();
+  expect(response.status).toBe(422);
+  expect(await response.json()).toMatchObject({ code: 'apify_input_unverifiable' });
+  expect(fetcher.mock.calls.some(([url]) => url.pathname.endsWith('/items'))).toBe(false);
+  expect((await jobs()).results).toEqual([]);
+});
+
+it('keeps an Apify 5xx on the input read as a 502', async () => {
   const { dispatch } = await setup();
-  provide([{ type: 'user', userName: 'example', description: prose, followers: 80 }], { ...run, actId: 'V38PZzpEgOfeeWvZY' }, 200, {
-    twitterHandles: ['example'], getRetweeters: false, getFollowers: false, getFollowing: false,
-  }, '2026-12-06T09:00:00Z');
+  provide([post('1')], run, 200, () => new Response('{}', { status: 503 }));
+  const response = await dispatch();
+  expect(response.status).toBe(502);
+  expect(await response.json()).toMatchObject({ code: 'apify_unavailable' });
+});
+
+it('refuses any Actor whose input store changed after the run finished', async () => {
+  const { dispatch, jobs } = await setup();
+  provide([post('1')], run, 200, undefined, '2026-12-05T12:00:20Z', '2026-12-06T09:00:00Z');
   const response = await dispatch();
   expect(response.status).toBe(409);
   expect(await response.json()).toMatchObject({ code: 'apify_storage_modified' });
+  expect((await jobs()).results).toEqual([]);
+});
+
+it('detects login material by rule and stays silent on every pinned Actor input key', () => {
+  for (const key of ['cookie', 'Cookies', 'session', 'sessionToken', 'SessionId', 'login', 'password', 'passwd', 'auth',
+    'authorization', 'Bearer', 'token', 'accessToken', 'credentials', 'apiKey', 'api_key', 'csrf', 'csrfToken', 'sid', 'x-auth-token']) {
+    expect(findLoginMaterial('OtherActor', { deep: [{ nest: { [key]: 'v' } }] }), key).not.toBeNull();
+  }
+  expect(findLoginMaterial('oAuCIx3ItNrs2okjQ', { sessionToken: 'v' })).toBe('sessionToken');
+  expect(findLoginMaterial('OtherActor', { cookies: {} })).toBeNull();
+  expect(findLoginMaterial('OtherActor', { sid: '' })).toBeNull();
+  expect(findLoginMaterial('OtherActor', { login: false })).toBeNull();
+  const harmless = {
+    wantsHelp: true, isOwner: true, isVendor: true, hasPain: true, featureRequest: 'x', willingToPay: true,
+    author: 'a', feedFilter: 'f', resolveAuthors: true, accounts: ['a@b.c'],
+    scrapeAdditionalAuthorMeta: true, shouldDownloadAvatars: true, proxyCountryCode: 'US',
+    proxyConfiguration: { useApifyProxy: true, apifyProxyGroups: ['RESIDENTIAL'], apifyProxyCountry: 'US' },
+    startUrls: [{ url: 'https://example.com', method: 'GET' }], maxItems: 5, maxTokens: 5,
+  };
+  expect(findLoginMaterial('OtherActor', harmless)).toBeNull();
+});
+
+it('refuses a resurrected run, whose INPUT may have been replaced after the first finish', async () => {
+  const { dispatch, jobs } = await setup();
+  const fetcher = provide([post('1')], { ...run, stats: { resurrectCount: 1 } });
+  const response = await dispatch();
+  expect(response.status).toBe(422);
+  expect(await response.json()).toMatchObject({ code: 'apify_input_unverifiable' });
+  expect(fetcher.mock.calls.some(([url]) => url.pathname.endsWith('/items'))).toBe(false);
+  expect((await jobs()).results).toEqual([]);
+  provide([post('1')], { ...run, stats: { resurrectCount: 0 } });
+  expect((await dispatch()).status).toBe(200);
+});
+
+it('matches compound and suffix login key names and keeps the pinned keys clean', () => {
+  for (const key of ['reddit_session', 'userSession', 'refreshToken', 'userToken', 'msToken', 'secret', 'clientSecret',
+    'jwt', 'pwd', 'authHeader', 'X-Session']) {
+    expect(findLoginMaterial('OtherActor', { [key]: 'v' }), key).toBe(key === 'X-Session' ? 'X-Session' : key);
+  }
+  for (const key of ['sessions', 'tokenizer', 'maxTokens', 'secretary', 'pwdx', 'author', 'authorHandle', 'jwtx']) {
+    expect(findLoginMaterial('OtherActor', { [key]: 'v' }), key).toBeNull();
+  }
+});
+
+it('refuses headers or payload on a startUrls item and nothing else on startUrls', () => {
+  const url = 'https://example.com';
+  expect(findLoginMaterial('OtherActor', { startUrls: [{ url }, { url, headers: { 'X-A': 'b' } }] })).toBe('startUrls[1].headers');
+  expect(findLoginMaterial('OtherActor', { startUrls: [{ url, payload: 'a=b' }] })).toBe('startUrls[0].payload');
+  expect(findLoginMaterial('OtherActor', { startUrls: [{ url, headers: {}, payload: '', method: 'GET', userData: { label: 'x' } }] })).toBeNull();
+  expect(findLoginMaterial('OtherActor', { startUrls: [{ url, userData: { cookie: 'v' } }] })).toBe('startUrls[0].userData.cookie');
+});
+
+it('counts a number or any non-empty value under a login key, but not zero or false', () => {
+  expect(findLoginMaterial('OtherActor', { sessionToken: 12345 })).toBe('sessionToken');
+  expect(findLoginMaterial('OtherActor', { sid: -1 })).toBe('sid');
+  expect(findLoginMaterial('OtherActor', { sessionToken: 0 })).toBeNull();
+  expect(findLoginMaterial('OtherActor', { sessionToken: false })).toBeNull();
+  expect(findLoginMaterial('OtherActor', { sessionToken: null })).toBeNull();
+});
+
+it('treats a too-deep INPUT as unverifiable, not as a login', async () => {
+  let deep: unknown = { x: 1 };
+  for (let i = 0; i < 40; i += 1) deep = { n: deep };
+  expect(() => findLoginMaterial('OtherActor', deep)).toThrowError(expect.objectContaining({ code: 'apify_input_unverifiable' }));
+  const { dispatch } = await setup();
+  provide([post('1')], run, 200, deep);
+  const response = await dispatch();
+  expect(response.status).toBe(422);
+  expect(await response.json()).toMatchObject({ code: 'apify_input_unverifiable' });
+});
+
+it('never echoes a secret-shaped ancestor key, and skips user-chosen customLabels keys', () => {
+  const found = findLoginMaterial('OtherActor', { 'sk_live_4242abcd': { inner: { password: 'v' } } });
+  expect(found).toBe('?.inner.password');
+  expect(findLoginMaterial('OtherActor', { options: { 'userToken9': { password: 'v' } } })).toBe('options.?.password');
+  const labels = { customLabels: [{ name: 'mentions_password_reset', keywords: ['password reset'] }], customLabels2: 1 };
+  expect(findLoginMaterial('UaMkJSpiRgiJDWVML', labels)).toBeNull();
+  expect(findLoginMaterial('UaMkJSpiRgiJDWVML', { customLabels: { password_reset: 'x', token_expired: 'y' } })).toBeNull();
 });

@@ -1,7 +1,8 @@
 # Common Thread -- PDF/A evidence-packet renderer
 
-Always-on Docker service that converts evidence-packet HTML to **PDF/A-2b**
-off the Cloudflare Worker. The Worker builds Markdown (canonical per §8.1),
+Always-on Docker service that converts evidence-packet HTML to PDF with **PDF/A-2b**
+settings (`-dPDFA=2`) off the Cloudflare Worker. Conformance is not validated
+for real packets; see `docs/PDF-A.md`. The Worker builds Markdown (canonical per §8.1),
 converts to HTML, and POSTs to this container over **Workers VPC HTTP**.
 
 ## Endpoints

@@ -17,7 +17,7 @@ is the changelog and citation index for paper cross-references.
 ## Versioning rules
 
 1. **Increment the version string** when prompt semantics change (new alternative-explanation categories, revised declination instructions, output schema changes).
-2. **Record `prompt_sha256`** on every run (already enforced by the runner). Hash covers `systemPrompt + "---" + userPrompt` per `promptSha256()` in `prompts.ts`.
+2. **Record `prompt_sha256`** on every run (the runner sets it; no test checks it). Hash covers `systemPrompt + "\n---\n" + userPrompt` per `promptSha256()` in `prompts.ts`.
 3. **Do not invalidate prior runs** when a new version ships. Earlier rows keep their recorded version; re-run attribution if comparability across time matters (§7.4.4).
 4. **Paper Appendix B** should cite this file for the version history when prompts evolve.
 

@@ -825,8 +825,8 @@ async function runAttribution() {
       // Server-creds path: a job was queued. Poll it to a terminal state.
       state.attributionJobId = data.jobId || null;
       body.textContent = JSON.stringify(data, null, 2) +
-        '\\n\\nQueued server-side. Polling for completion; you can safely leave this tab, ' +
-        'the results land under Results regardless.';
+        '\\n\\nQueued server-side. Polling for completion; you can leave this tab. ' +
+        'A completed run appears under Results.';
       if (state.attributionJobId) {
         showAlert('Attribution queued (job ' + state.attributionJobId + ').', 'success');
         await pollAttributionJob();
@@ -900,8 +900,8 @@ async function pollAttributionJob() {
     var status = job && job.status;
     if (btn) btn.textContent = status === 'running' ? 'Running…' : 'Queued…';
     body.textContent = JSON.stringify(data, null, 2) +
-      '\\n\\nPolling every ' + Math.round(interval / 1000) + 's; safe to leave this tab, ' +
-      'results land under Results.';
+      '\\n\\nPolling every ' + Math.round(interval / 1000) + 's; you can leave this tab. ' +
+      'A completed run appears under Results.';
     if (status === 'completed' || status === 'failed') {
       state.attributionJobId = null; // terminal: stop tracking this job
       if (status === 'completed') {
@@ -1253,7 +1253,7 @@ const HTML = `<!DOCTYPE html>
 
         <div class="mt-6 bg-white rounded-2xl border p-5">
           <h3 class="font-semibold mb-2">Import a completed Apify run</h3>
-          <p class="text-sm text-slate-600 mb-4">Select the platform and enter a completed run from a supported Actor. Import uses active seeds and the selected UTC dates. Use the numeric Page ID for Facebook and the channel ID for YouTube comments. Use a scoped Apify token that can read the run and dataset.</p>
+          <p class="text-sm text-slate-600 mb-4">Select the platform and enter a completed run from a supported Actor. Import uses active seeds and the selected UTC dates. Use the numeric Page ID for Facebook and the channel ID for YouTube comments. Use a scoped Apify token that can read the run and dataset. Because of the X terms of service, Common Thread does not connect to X collection. To use X data, run the scrape yourself in Apify, under your own Apify account and responsibility, then upload the exported JSON file above.</p>
           <div class="mb-4">
             <a href="/auth/apify/start" target="_blank" rel="noopener noreferrer" id="apify-connect" class="hidden px-4 py-2 border rounded-xl text-sm">Connect Apify</a>
             <button data-action="disconnectApify" id="apify-disconnect" class="hidden px-4 py-2 border rounded-xl text-sm">Disconnect Apify</button>
@@ -1268,7 +1268,6 @@ const HTML = `<!DOCTYPE html>
           <div class="grid gap-3 lg:grid-cols-2">
             <label for="apify-platform" class="text-sm">Platform
               <select id="apify-platform" class="block w-full border rounded-lg p-2">
-                <option value="twitter">X</option>
                 <option value="instagram">Instagram</option>
                 <option value="reddit">Reddit</option>
                 <option value="bluesky">Bluesky</option>

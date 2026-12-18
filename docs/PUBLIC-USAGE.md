@@ -90,8 +90,11 @@ machine.
    add a key in Setup; the host will not run it for you.
 7. **Results.** Review each run and its confidence band
    (`insufficient` / `consistent` / `strongly_consistent`), then download the
-   evidence packet as JSON, Markdown, or PDF. Packets are signed (Ed25519) and
-   reproducible from the recorded manifest hash.
+   evidence packet as JSON, Markdown, or PDF. A JSON packet carries a detached
+   Ed25519 signature only when the deployment sets `SIGNER_PRIVATE_KEY`;
+   otherwise `packet_signature` is `null` and you can sign it offline. The packet
+   records the manifest hash at run time. That hash names the archived inputs;
+   it does not make the model output reproducible.
 8. **Seal (optional).** Sealing an investigation makes it read-only: you can
    still review data and download packets, but ingest and attribution are
    disabled.

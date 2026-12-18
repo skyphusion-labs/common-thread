@@ -102,8 +102,8 @@ credentials per request (web UI or API headers):
   `X-CF-AIG-Token` (AI Gateway Run token for keyless Unified Billing)
 - **Body fields:** `aiGatewayUrl` + `anthropicApiKey` or `cfAigToken`
 
-Public hosted prod sets `PUBLIC_BYOK_ONLY=1` (fail closed without visitor
-credentials). Self-host may set server `AI_GATEWAY_URL` + `CF_AIG_TOKEN` or
+A public deployment should set `PUBLIC_BYOK_ONLY=1` (fail closed without visitor
+credentials; there is no hosted instance). Self-host may set server `AI_GATEWAY_URL` + `CF_AIG_TOKEN` or
 `ANTHROPIC_API_KEY` instead. See `docs/API.md` and the web Setup tab.
 
 ## Licensing
