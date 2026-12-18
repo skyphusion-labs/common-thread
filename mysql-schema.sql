@@ -30,6 +30,8 @@ CREATE TABLE investigations (
   crypto_version      VARCHAR(16),
   key_check           TEXT,
   archive_generation  CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NULL,
+  -- SHA-256 of the manifest at seal (migration 0025); NULL before.
+  sealed_manifest_sha256 CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NULL,
   UNIQUE KEY uniq_investigation_archive_generation (archive_generation),
   CONSTRAINT chk_investigations_status
     CHECK (status IN ('active', 'archived', 'sealed', 'purging'))
@@ -380,5 +382,5 @@ CREATE TABLE schema_metadata (
 ) ENGINE=InnoDB;
 
 INSERT INTO schema_metadata (`key`, value, updated_at) VALUES
-  ('schema_version', '0024', '1970-01-01T00:00:00.000Z'),
+  ('schema_version', '0025', '1970-01-01T00:00:00.000Z'),
   ('schema_initialized_at', '1970-01-01T00:00:00.000Z', '1970-01-01T00:00:00.000Z');

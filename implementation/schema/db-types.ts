@@ -23,6 +23,8 @@ export interface InvestigationRow {
   crypto_version: string | null;
   /** Sentinel encrypted under the derived key; verifies a presented token. */
   key_check: string | null;
+  /** SHA-256 of the manifest when it was sealed (migration 0025); null before. */
+  sealed_manifest_sha256?: string | null;
 }
 
 // ---------------------------------------------------------------------------

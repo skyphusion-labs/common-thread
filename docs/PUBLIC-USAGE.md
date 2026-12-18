@@ -97,7 +97,9 @@ machine.
    it does not make the model output reproducible.
 8. **Seal (optional).** Sealing an investigation makes it read-only: you can
    still review data and download packets, but ingest and attribution are
-   disabled.
+   disabled. If the deployment sets `SIGNER_PRIVATE_KEY`, sealing also signs the
+   manifest, and `GET /verify` then reads `allValid: true`. Seal before you give
+   a packet to an outside party; an unsealed manifest is never signed.
 
 ## Notes and limits
 

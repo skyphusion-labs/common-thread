@@ -267,6 +267,7 @@ or an append is still in flight, for longer than `MANIFEST_LOCK_BOUND_MS`
 
 ```json
 {
+  "manifest_signature": "signed",
   "investigation": {
     "id": "my-investigation-1",
     "status": "sealed",
@@ -275,6 +276,70 @@ or an append is still in flight, for longer than `MANIFEST_LOCK_BOUND_MS`
   "message": "Investigation sealed. Data remains readable with the access token; ingest and attribution are disabled."
 }
 ```
+
+`manifest_signature` says what the Worker did with the manifest (paper §3.1.3):
+
+| Value | Meaning |
+|-------|---------|
+| `signed` | The Worker appended one Ed25519 signature over the closed manifest. |
+| `already_signed` | A valid signature by the same key for this exact manifest exists. Nothing was written. |
+| `no_key` | `SIGNER_PRIVATE_KEY` is not set. Nothing was written. |
+| `no_manifest` | The investigation has no manifest, or it is empty. Nothing was written. |
+| `no_anchor` | The row was sealed before migration 0025, so no manifest hash was stored. Nothing was written. Call seal again: it stores the hash as the manifest is now, then signs. |
+| `manifest_changed` | The manifest in the bucket no longer matches the hash stored at seal. Nothing was written. The Worker never signs a changed manifest. |
+| `failed` | Signing failed, for example a malformed key. The seal still holds. Call seal again after you fix the key. |
+
+Seal stores the SHA-256 of the closed manifest in MySQL
+(`investigations.sealed_manifest_sha256`, migration 0025), outside the archive
+bucket. The Worker signs only a manifest whose hash equals that value. A
+repeat seal or a packet build for a sealed investigation signs, if no valid
+signature by the deployment key covers the manifest, so you can set the key
+after the first seal and call seal again.
+
+The signature covers the SHA-256 of the stored manifest bytes. For an
+encrypted investigation those are the ciphertext lines (see
+`docs/ENCRYPTION-AT-REST.md`). The signature record holds the public key, the
+manifest hash, the time and `SIGNER_ID`. It never holds the private key.
+
+What the signature shows, and what it does not:
+
+- **Who.** The key is the deployment's key. `SIGNER_ID` names the operator, not
+  the investigator. Every token holder can cause a signature over a manifest
+  whose content that holder chose. The signature shows that this deployment
+  held these bytes at `signedAt`. It does not show that the named signer
+  collected or approved them. On a self-host deployment the operator and the
+  investigator are usually one person; on a shared deployment they are not.
+- **When.** `signedAt` is the Worker clock when it signed. That can be long
+  after the seal (a key added later, a packet build). It is not the seal time.
+- **Operator.** An in-Worker key cannot show tampering by the operator, who
+  holds the key and the database. For that, sign offline with a key the
+  operator never holds (`ManifestSigner`, `implementation/archive/signing.ts`).
+- **Encrypted manifests.** The signature covers ciphertext. Only a party that
+  can read the stored bytes can check the hash. `GET /manifest` returns
+  decrypted entries, so an outside party cannot check the signature from that
+  alone. They rely on `GET /verify` or on a copy of the bucket. To tie the
+  signature to the content, a reader needs the access token, because the
+  manifest key comes from it.
+- **Legacy rows.** A row sealed before migration 0025 has no stored hash. The
+  first repeat seal stores the manifest as it is then (trust on first use).
+  Nothing earlier can be shown.
+- **Key rotation.** Old records still verify against the key inside them. With
+  a new `SIGNER_PRIVATE_KEY`, `GET /verify` reports them as untrusted and
+  `allValid` is `false`, because no record by the new key exists yet. A repeat
+  seal adds one. Then `allValid` is `true`: the old-key record stays in
+  `untrustedSignatures` and does not fail it. A record that does not verify
+  does fail it. Read both public keys from `GET /signatures`.
+- **Late append.** Only a sealed manifest is signed. An active manifest can
+  still grow, so a signature over it would stop verifying at the next append.
+  Without `MANIFEST_COORDINATOR`, an append in flight at the seal can land
+  after the stored hash was taken. The Worker then reports `manifest_changed`
+  and `GET /verify` has no valid record for the final bytes. There is no route
+  that re-anchors a sealed row. The sealed record is then the bytes that were
+  hashed at seal. Bind `MANIFEST_COORDINATOR` to avoid this.
+- **Concurrent signs.** The sidecar write is not conditional. Two simultaneous
+  first signs can each append a valid record for the same hash (or one can be
+  lost and re-signed by the next call). Each manifest state needs one sign, so
+  the effect is bounded.
 
 ### `DELETE /investigations/:id`
 
@@ -829,6 +894,12 @@ The hosted container tier is suspended, so `format=pdf` on the hosted API is not
 The `markdown` field is the canonical form of the packet; PDF is a derived view.
 Pair and investigation packets list cited signals whose rows could not be
 loaded in `missing_signal_ids` and in the Markdown appendix.
+`manifest_signature_status` follows the same rule as `GET /verify`:
+`valid_signatures` counts only records that verify, match the manifest hash
+stored at seal (`matches_seal`) and are by the trusted key.
+`untrusted_signatures` counts valid records by any other key, `key_checked` says
+whether a trusted key was known, and `key_error` reports a malformed key.
+
 Per §8.1.3, when a signing key (`SIGNER_PRIVATE_KEY`) is configured the default
 JSON packet also carries a **detached Ed25519 signature** over that canonical
 Markdown in `packet_signature` (`{ algorithm, publicKey, packetSha256, signedAt,
@@ -857,10 +928,10 @@ List manifest entries for one investigation. Requires capability token.
 ### `GET /signatures`
 
 List manifest signature records for one investigation. Requires capability token.
-
-The Worker has no route that signs a manifest. Records exist only if an operator
-wrote them with `ManifestSigner` (`implementation/archive/signing.ts`). Without
-any, the list is empty.
+The Worker writes a record when an investigation is sealed (or when a packet is
+built for a sealed investigation) and `SIGNER_PRIVATE_KEY` is set. Without that
+key, or when the manifest changed after seal, the list is empty unless an operator signed the manifest with
+`ManifestSigner` (`implementation/archive/signing.ts`).
 
 | Query | Description |
 |-------|-------------|
@@ -870,9 +941,34 @@ any, the list is empty.
 
 Verify manifest signatures for one investigation. Requires capability token.
 
-Each signature is checked against the manifest as it is now. `allValid` is
-`false` when there are no signatures, which is the normal state because the
-Worker never writes one. It does not check the archived artifact bytes.
+Each signature is checked against the manifest as it is now. A record counts
+(`validSignatures`) only when all of these hold:
+
+1. It verifies against the current manifest bytes.
+2. The current manifest hash equals the hash stored at seal
+   (`investigations.sealed_manifest_sha256`, in MySQL, outside the bucket).
+   `matchesSeal` reports this. A row with no stored hash (sealed before
+   migration 0025, or not sealed) counts nothing; a repeat seal stores it. This
+   stops a bucket writer from copying another investigation's manifest and
+   sidecar over this one.
+3. When a trusted key is known, it is by that key.
+
+The trusted key is the public key of `SIGNER_PRIVATE_KEY`; with no usable
+private key it is `SIGNER_PUBLIC_KEY`. `keyChecked` is `true` when one is
+known. A valid record by another key is `untrustedSignatures` (for example one
+a bucket writer added). With neither key set, `keyChecked` is `false`: nothing
+is compared, any self-consistent record that matches the seal counts, and you
+must compare `publicKey` in `GET /signatures` to the signer's published key
+yourself. A key that is set but malformed is reported as `keyError: true`; it
+is never read as "no key". `reasons` lists each record and why it does not
+count.
+
+`allValid` is `true` when `matchesSeal` is true, at least one record counts,
+and every other record verifies but is by another key (old-key records after a
+rotation). It is `false` when there are no signatures, which is the state of an
+active investigation and of a sealed one on a deployment with no
+`SIGNER_PRIVATE_KEY`, and when the manifest changed after seal or a record does
+not verify. It does not check the archived artifact bytes.
 
 | Query | Description |
 |-------|-------------|
@@ -938,9 +1034,9 @@ See `containers/pdf-worker/README.md`.
 | `ANTHROPIC_API_KEY` | Attribution (secret; optional if users BYOK) |
 | `WORKFLOW_HANDOFF_SECRET` | Wraps the investigation key in Workflow params (secret; encrypted ingest and attribution) |
 | `PDF_SECRET` | PDF container auth (secret; required for `?format=pdf`) |
-| `SIGNER_PUBLIC_KEY` | Manifest verification |
-| `SIGNER_PRIVATE_KEY` | In-Worker Ed25519 evidence-packet signing (secret; optional, §8.1.3). When unset, packets export unsigned |
-| `SIGNER_ID` | Optional signer identity recorded in packet signatures (var) |
+| `SIGNER_PUBLIC_KEY` | The trusted public key for `GET /verify` and packets when there is no usable `SIGNER_PRIVATE_KEY`. Without either key, any self-consistent record counts |
+| `SIGNER_PRIVATE_KEY` | In-Worker Ed25519 signing (secret; optional): evidence packets (§8.1.3) and the manifest of a sealed investigation (§3.1.3). `GET /verify` trusts only records by its public key (and only those matching the manifest hash stored at seal). When unset, packets export unsigned, no manifest signature is written, and `GET /verify` does not check the key |
+| `SIGNER_ID` | Optional signer identity recorded in packet and manifest signatures (var) |
 
 Vars: `PDF_WORKER_URL`, `TRIAGE_MODEL`, `REASONING_MODEL`,
 `CORS_ALLOWED_ORIGINS`.

@@ -9,7 +9,8 @@
 
 import type { R2Bucket } from '@cloudflare/workers-types';
 import { ManifestStore } from '../archive/manifest';
-import { ManifestSigner } from '../archive/signing';
+import { ManifestSigner, classifyManifestSignatures, manifestSha256 } from '../archive/signing';
+import type { ManifestTrust } from '../archive/signing';
 import type { PacketSignature } from '../archive/signing';
 import { signPacketMarkdown } from './packet-signing';
 import { parseAttributionMetadata } from '../investigations/attribution-metadata';
@@ -236,7 +237,8 @@ export async function buildEvidencePacket(
   packetSigner?: { privateKey: string; signerId?: string },
   // Encryption at rest (§3.5): decrypts the attribution output for an encrypted
   // investigation. Null for a legacy plaintext investigation.
-  encKey: CryptoKey | null = null
+  encKey: CryptoKey | null = null,
+  manifestTrust: ManifestTrust = {}
 ): Promise<EvidencePacket | null> {
   const run = await getAttributionRun(db, investigationId, runId, encKey);
   if (!run) return null;
@@ -286,6 +288,11 @@ export async function buildEvidencePacket(
 
   const signer = new ManifestSigner({ bucket: archive, investigationId });
   const signatureResults = await signer.verifyAll();
+  const sigStatus = await classifyManifestSignatures(signatureResults, {
+    ...manifestTrust,
+    currentManifestHash: await manifestSha256(archive, investigationId),
+    sealedManifestHash: investigation?.sealed_manifest_sha256,
+  });
 
   const narrative = {
     claims: run.output.claims ?? [],
@@ -337,12 +344,16 @@ export async function buildEvidencePacket(
     manifest_extract: manifestExtract,
     manifest_signature_status: {
       total_signatures: signatureResults.length,
-      valid_signatures: signatureResults.filter((r) => r.valid).length,
-      signatures: signatureResults.map((r) => ({
+      valid_signatures: sigStatus.trustedCount,
+      key_checked: sigStatus.keyChecked,
+      key_error: sigStatus.keyError,
+      matches_seal: sigStatus.matchesSeal,
+      untrusted_signatures: sigStatus.untrustedCount,
+      signatures: signatureResults.map((r, i) => ({
         signer_id: r.signature.signerId,
         signed_at: r.signature.signedAt,
-        valid: r.valid,
-        reason: r.reason,
+        valid: sigStatus.trusted[i],
+        reason: sigStatus.reasons[i],
       })),
     },
     methodology_metadata: methodologyMetadata,
@@ -372,6 +383,8 @@ export interface BuildInvestigationPacketOptions {
   practitionerIdentity?: string;
   redaction?: RedactionOptions;
   packetSigner?: { privateKey: string; signerId?: string };
+  /** Keys that decide which manifest signature records count (see classifyManifestSignatures). */
+  manifestTrust?: ManifestTrust;
 }
 
 /**
@@ -486,6 +499,11 @@ export async function buildInvestigationEvidencePacket(
 
   const signer = new ManifestSigner({ bucket: archive, investigationId });
   const signatureResults = await signer.verifyAll();
+  const sigStatus = await classifyManifestSignatures(signatureResults, {
+    ...options.manifestTrust,
+    currentManifestHash: await manifestSha256(archive, investigationId),
+    sealedManifestHash: investigation.sealed_manifest_sha256,
+  });
 
   const bandSummary = countBands(runSummaries.map((r) => r.confidence_band));
 
@@ -529,12 +547,16 @@ export async function buildInvestigationEvidencePacket(
     manifest_extract: manifestExtract,
     manifest_signature_status: {
       total_signatures: signatureResults.length,
-      valid_signatures: signatureResults.filter((r) => r.valid).length,
-      signatures: signatureResults.map((r) => ({
+      valid_signatures: sigStatus.trustedCount,
+      key_checked: sigStatus.keyChecked,
+      key_error: sigStatus.keyError,
+      matches_seal: sigStatus.matchesSeal,
+      untrusted_signatures: sigStatus.untrustedCount,
+      signatures: signatureResults.map((r, i) => ({
         signer_id: r.signature.signerId,
         signed_at: r.signature.signedAt,
-        valid: r.valid,
-        reason: r.reason,
+        valid: sigStatus.trusted[i],
+        reason: sigStatus.reasons[i],
       })),
     },
     methodology_metadata: methodologyMetadata,

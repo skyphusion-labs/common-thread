@@ -6,7 +6,8 @@
  * optional signer identity, preventing replay of an old signature
  * against a different manifest or a different time.
  *
- * Deployment model:
+ * Deployment model (the Worker also signs a sealed manifest when
+ * SIGNER_PRIVATE_KEY is set; see signCurrent and handleSeal):
  *
  *   1. Practitioner generates an Ed25519 keypair offline using
  *      `generateKeyPair()`. The private key is held in a password
@@ -237,7 +238,7 @@ export async function verifyBytes(
 // Helper: derive public key from private key seed
 // ---------------------------------------------------------------------------
 
-async function derivePublicKey(privateKeyB64: string): Promise<string> {
+export async function derivePublicKey(privateKeyB64: string): Promise<string> {
   const seed = base64ToBytes(privateKeyB64);
   if (seed.length !== 32) {
     throw new Error(`Ed25519 private key must be 32 bytes, got ${seed.length}`);
@@ -426,6 +427,19 @@ export async function verifyPacketSignature(
 // ManifestSigner
 // ---------------------------------------------------------------------------
 
+/**
+ * SHA-256 (lowercase hex) of the stored manifest bytes of one investigation.
+ * A missing manifest hashes as empty bytes. Seal stores this value in MySQL.
+ */
+export async function manifestSha256(
+  bucket: R2BucketLike,
+  investigationId: string
+): Promise<string> {
+  const object = await bucket.get(investigationManifestPath(investigationId));
+  const bytes = object ? new Uint8Array(await object.arrayBuffer()) : new Uint8Array(0);
+  return bytesToHex(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)));
+}
+
 export interface ManifestSignerOptions {
   bucket: R2BucketLike;
   /** Scope signing to one investigation's manifest. */
@@ -482,6 +496,57 @@ export class ManifestSigner {
     return signature;
   }
 
+  /**
+   * Sign the manifest as it is now, once per manifest state (paper 3.1.3).
+   *
+   * The signature covers the SHA-256 of the stored manifest bytes (the
+   * ciphertext lines when the investigation is encrypted). If a record for the
+   * same manifest hash and the same public key already verifies, no second
+   * record is written. A missing or empty manifest has nothing to sign.
+   *
+   * With `expectedManifestHash` (the hash recorded at seal, outside the
+   * bucket), a manifest with another hash is not signed and the outcome is
+   * `manifest_changed`.
+   *
+   * Limit: the read-check-append is not atomic. Two concurrent calls can each
+   * append one record for the same hash. Both verify; `allValid` stays true.
+   */
+  async signCurrent(
+    privateKeyB64: string,
+    options: { signerId?: string; note?: string } = {},
+    expectedManifestHash?: string
+  ): Promise<{
+    outcome: 'signed' | 'already_signed' | 'no_manifest' | 'manifest_changed';
+    signature?: ManifestSignature;
+  }> {
+    const manifest = await this.options.bucket.get(this.manifestPath);
+    const manifestBytes = manifest
+      ? new Uint8Array(await manifest.arrayBuffer())
+      : new Uint8Array(0);
+
+    const hashBuffer = await crypto.subtle.digest('SHA-256', manifestBytes);
+    const manifestHash = bytesToHex(new Uint8Array(hashBuffer));
+    // The hash stored outside the bucket at seal. A manifest that no longer
+    // matches is never signed: a bucket-only attacker must not get the key to
+    // sign changed bytes.
+    if (expectedManifestHash !== undefined && manifestHash !== expectedManifestHash) {
+      return { outcome: 'manifest_changed' };
+    }
+    if (manifestBytes.length === 0) return { outcome: 'no_manifest' };
+    const publicKey = await derivePublicKey(privateKeyB64);
+
+    for (const existing of await this.listSignatures()) {
+      if (existing.manifestHash === manifestHash && existing.publicKey === publicKey) {
+        const check = await verifyManifestSignature(existing, manifestHash);
+        if (check.valid) return { outcome: 'already_signed', signature: existing };
+      }
+    }
+
+    const signature = await signManifest(privateKeyB64, manifestHash, options);
+    await this.appendSignature(signature);
+    return { outcome: 'signed', signature };
+  }
+
   async listSignatures(): Promise<ManifestSignature[]> {
     const object = await this.options.bucket.get(this.signaturesPath);
     if (!object) return [];
@@ -529,4 +594,101 @@ export class ManifestSigner {
       httpMetadata: { contentType: 'application/x-ndjson' },
     });
   }
+}
+
+export interface ManifestTrust {
+  /** SIGNER_PRIVATE_KEY. Its public key is the trusted key when it is usable. */
+  privateKey?: string;
+  /** SIGNER_PUBLIC_KEY. The trusted key when there is no usable private key. */
+  publicKey?: string;
+}
+
+export interface ManifestSignatureClassification {
+  /** A trusted key was compared. False only with no usable key at all. */
+  keyChecked: boolean;
+  /** A key was set but is malformed. It is not silently treated as unset. */
+  keyError: boolean;
+  /** A manifest hash was stored at seal for this investigation. */
+  sealStored: boolean;
+  /** The current manifest hash equals the stored seal hash. */
+  matchesSeal: boolean;
+  trustedCount: number;
+  /** Valid records by a key other than the trusted key. */
+  untrustedCount: number;
+  /** Per record: valid, matches the seal, and by the trusted key (if any). */
+  trusted: boolean[];
+  /** Per record: why it does not count, if it does not. */
+  reasons: Array<string | undefined>;
+  /** At least one trusted record, and every other record is valid but by another key. */
+  allValid: boolean;
+}
+
+function usablePublicKey(b64: string): string | null {
+  try {
+    return base64ToBytes(b64).length === 32 ? b64 : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Decide which manifest signature records count. Used by GET /verify and by
+ * both evidence-packet builders.
+ *
+ * A record counts only when all hold: it verifies; the current manifest hash
+ * equals the hash stored at seal (outside the bucket, so a bucket writer cannot
+ * change it); and, when a trusted key is known, it is by that key. The trusted
+ * key is the public key of SIGNER_PRIVATE_KEY, else SIGNER_PUBLIC_KEY. With
+ * neither, no key is compared (`keyChecked` false). A row with no stored hash
+ * counts nothing.
+ *
+ * `allValid` stays true after a key rotation: old-key records that still verify
+ * are untrusted, and they do not fail it. A record that does not verify does.
+ */
+export async function classifyManifestSignatures(
+  results: VerificationResult[],
+  input: ManifestTrust & { currentManifestHash: string; sealedManifestHash?: string | null }
+): Promise<ManifestSignatureClassification> {
+  let trustedKey: string | null = null;
+  let keyError = false;
+  if (input.privateKey) {
+    try {
+      trustedKey = await derivePublicKey(input.privateKey);
+    } catch {
+      keyError = true;
+    }
+  }
+  if (trustedKey === null && input.publicKey) {
+    trustedKey = usablePublicKey(input.publicKey);
+    if (trustedKey === null) keyError = true;
+  }
+
+  const sealStored = !!input.sealedManifestHash;
+  const matchesSeal = sealStored && input.currentManifestHash === input.sealedManifestHash;
+  const otherKey = results.map(
+    (r) => trustedKey !== null && r.signature.publicKey !== trustedKey
+  );
+  const trusted = results.map((r, i) => r.valid && matchesSeal && !otherKey[i]);
+  const reasons = results.map((r, i) => {
+    if (trusted[i]) return undefined;
+    if (!r.valid) return r.reason;
+    if (!sealStored) return 'No manifest hash was stored at seal';
+    if (!matchesSeal) return 'Manifest differs from the hash stored at seal';
+    return 'Signed by a key other than the trusted key';
+  });
+  const trustedCount = trusted.filter(Boolean).length;
+  return {
+    keyChecked: trustedKey !== null,
+    keyError,
+    sealStored,
+    matchesSeal,
+    trustedCount,
+    untrustedCount: results.filter((r, i) => r.valid && otherKey[i]).length,
+    trusted,
+    reasons,
+    allValid:
+      matchesSeal &&
+      trustedCount > 0 &&
+      results.every((r, i) => trusted[i] || (r.valid && otherKey[i])),
+  };
 }

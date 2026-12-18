@@ -26,7 +26,7 @@ export { ManifestCoordinator } from '../archive/manifest-coordinator';
 export { AttributionWorkflow } from '../attribution/workflow';
 // Workflow that runs ingest (#379). Same export rule.
 export { IngestWorkflow } from '../ingest/workflow';
-import { ManifestSigner } from '../archive/signing';
+import { ManifestSigner, classifyManifestSignatures, manifestSha256 } from '../archive/signing';
 import { execute, query, queryOne, readCommittedRow, resolveDatabase } from '../db';
 import type { InvestigationRow } from '../schema/db-types';
 import {
@@ -175,11 +175,13 @@ export interface Env {
   HOSTED_MAINTENANCE?: string | number | boolean;
   SIGNER_PUBLIC_KEY?: string;
   /** In-Worker Ed25519 signing key (base64 seed) for detached evidence-packet
-   * signing (§8.1.3). Optional: when unset, packets export unsigned. Provide
+   * signing (§8.1.3) and for the manifest signature written when an
+   * investigation is sealed (§3.1.3). Optional: when unset, packets export
+   * unsigned and no manifest signature is written. Provide
    * via `wrangler secret put SIGNER_PRIVATE_KEY`, never a tracked file. */
   SIGNER_PRIVATE_KEY?: string;
-  /** Optional signer identity recorded in packet signatures (the named
-   * practitioner, §8.1.3). */
+  /** Optional signer identity recorded in packet and manifest signatures. It
+   * names the deployment operator, not whoever collected the evidence. */
   SIGNER_ID?: string;
   INVESTIGATION_NAMESPACE?: string;
   /** Comma-separated browser origins permitted to call the API (empty = browser blocked). */
@@ -709,6 +711,43 @@ async function handlePatchInvestigationMetadata(ctx: RouteContext): Promise<Resp
   }
 }
 
+/**
+ * Sign the manifest of a sealed investigation with the Worker's own key
+ * (paper 3.1.3). No key set: nothing is written. Never throws and never logs
+ * the key: a failure is reported as a status and the seal or packet goes on.
+ */
+export type ManifestSigningStatus =
+  | 'signed'
+  | 'already_signed'
+  | 'no_manifest'
+  | 'no_key'
+  | 'no_anchor'
+  | 'manifest_changed'
+  | 'failed';
+
+async function signSealedManifest(
+  env: Env,
+  investigationId: string,
+  anchor: string | null | undefined
+): Promise<ManifestSigningStatus> {
+  if (!env.SIGNER_PRIVATE_KEY) return 'no_key';
+  // No hash stored at seal (a row sealed before migration 0025): sign nothing
+  // here. A repeat seal stores the hash and signs.
+  if (!anchor) return 'no_anchor';
+  try {
+    const result = await new ManifestSigner({ bucket: env.ARCHIVE, investigationId }).signCurrent(
+      env.SIGNER_PRIVATE_KEY,
+      { signerId: env.SIGNER_ID },
+      anchor
+    );
+    return result.outcome;
+  } catch (err) {
+    // Name only: an error message could echo input.
+    console.error('manifest signing failed', err instanceof Error ? err.name : 'error');
+    return 'failed';
+  }
+}
+
 async function handleSeal(ctx: RouteContext): Promise<Response> {
   const { env } = ctx;
   const auth = ctx.auth!;
@@ -726,6 +765,7 @@ async function handleSeal(ctx: RouteContext): Promise<Response> {
     outcome = await sealInvestigation(env.DB, investigationId, auth.access_token_hash, now, {
       coordinator: env.MANIFEST_COORDINATOR,
       lockBoundMs: lockBoundMs(env),
+      archive: env.ARCHIVE,
     });
   } catch (err) {
     if (err instanceof InvestigationAccessError) {
@@ -739,7 +779,10 @@ async function handleSeal(ctx: RouteContext): Promise<Response> {
 
   if (!outcome.sealed) {
     if (outcome.status !== 'sealed') return readOnlyResponse();
+    // A repeat seal signs too: it covers a key added after the first seal.
+    const manifestSignature = await signSealedManifest(env, investigationId, outcome.manifestSha256);
     return jsonResponse({
+      manifest_signature: manifestSignature,
       investigation: {
         ...publicInvestigationView(auth),
         status: outcome.status as InvestigationRow['status'],
@@ -749,7 +792,9 @@ async function handleSeal(ctx: RouteContext): Promise<Response> {
     });
   }
 
+  const manifestSignature = await signSealedManifest(env, investigationId, outcome.manifestSha256);
   return jsonResponse({
+    manifest_signature: manifestSignature,
     investigation: {
       ...publicInvestigationView(auth),
       status: 'sealed',
@@ -855,13 +900,27 @@ async function handleVerify(ctx: RouteContext): Promise<Response> {
     bucket: env.ARCHIVE,
     investigationId,
   }).verifyAll();
-  const validCount = results.filter((r) => r.valid).length;
+
+  // A record counts only if the current manifest hash equals the hash stored
+  // at seal (MySQL, outside the bucket) and, when a key is known, it is by that
+  // key (SIGNER_PRIVATE_KEY, else SIGNER_PUBLIC_KEY). See classifyManifestSignatures.
+  const status = await classifyManifestSignatures(results, {
+    privateKey: env.SIGNER_PRIVATE_KEY,
+    publicKey: env.SIGNER_PUBLIC_KEY,
+    currentManifestHash: await manifestSha256(env.ARCHIVE, investigationId),
+    sealedManifestHash: ctx.auth?.sealed_manifest_sha256,
+  });
 
   return jsonResponse({
     investigationId,
+    keyChecked: status.keyChecked,
+    keyError: status.keyError,
+    matchesSeal: status.matchesSeal,
     totalSignatures: results.length,
-    validSignatures: validCount,
-    allValid: results.length > 0 && validCount === results.length,
+    validSignatures: status.trustedCount,
+    untrustedSignatures: status.untrustedCount,
+    allValid: status.allValid,
+    reasons: results.map((r, i) => ({ signerId: r.signature.signerId, valid: status.trusted[i], reason: status.reasons[i] })),
   });
 }
 
@@ -1320,6 +1379,7 @@ async function handleInvestigationPacket(ctx: RouteContext): Promise<Response> {
     .map((v) => v.trim())
     .filter(Boolean);
 
+  if (auth.status === 'sealed') await signSealedManifest(env, investigationId, auth.sealed_manifest_sha256);
   const encKey = await resolveEncKey(request, url, auth, investigationId);
   const packet = await buildInvestigationEvidencePacket(
     env.DB,
@@ -1335,6 +1395,7 @@ async function handleInvestigationPacket(ctx: RouteContext): Promise<Response> {
       packetSigner: env.SIGNER_PRIVATE_KEY
         ? { privateKey: env.SIGNER_PRIVATE_KEY, signerId: env.SIGNER_ID }
         : undefined,
+      manifestTrust: { privateKey: env.SIGNER_PRIVATE_KEY, publicKey: env.SIGNER_PUBLIC_KEY },
     },
     encKey
   );
@@ -1368,6 +1429,7 @@ async function handlePacket(ctx: RouteContext): Promise<Response> {
   const auth = await authorizeOrRespond(env, request, url, investigationId);
   if (auth instanceof Response) return auth;
 
+  if (auth.status === 'sealed') await signSealedManifest(env, investigationId, auth.sealed_manifest_sha256);
   const encKey = await resolveEncKey(request, url, auth, investigationId);
   const packet = await buildEvidencePacket(
     env.DB,
@@ -1377,7 +1439,8 @@ async function handlePacket(ctx: RouteContext): Promise<Response> {
     env.SIGNER_PRIVATE_KEY
       ? { privateKey: env.SIGNER_PRIVATE_KEY, signerId: env.SIGNER_ID }
       : undefined,
-    encKey
+    encKey,
+    { privateKey: env.SIGNER_PRIVATE_KEY, publicKey: env.SIGNER_PUBLIC_KEY }
   );
   if (!packet) {
     return jsonResponse({ error: `Attribution run not found: ${runId}` }, 404);

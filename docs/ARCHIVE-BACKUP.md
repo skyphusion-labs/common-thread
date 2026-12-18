@@ -72,9 +72,18 @@ not queryable.
 rclone check r2:common-thread-archive s3:common-thread-archive-backup
 ```
 
-Manifest signatures exist only if an operator wrote them with `ManifestSigner`
-(`implementation/archive/signing.ts`); the Worker never writes one. This repo
-has no command-line tool for them. `rclone check` compares bytes, not signatures.
+A sealed investigation carries a manifest signature when the Worker had
+`SIGNER_PRIVATE_KEY` at seal time (`GET /signatures`, `GET /verify`). It is a
+sidecar object beside the manifest, so `rclone` copies it with the manifest.
+`rclone check` compares bytes, not signatures. After a restore, call
+`GET /verify` for the investigation. A record counts only when the manifest
+hash equals the hash stored at seal in MySQL (`matchesSeal`), so a manifest or
+sidecar copied from another investigation reads `allValid: false`. It also
+must be by the trusted key: `SIGNER_PRIVATE_KEY`, else `SIGNER_PUBLIC_KEY`.
+With neither set, `GET /verify` does not check who
+signed (`keyChecked: false`): compare `publicKey` in `GET /signatures` to your
+published key. The seal-time manifest hash is in MySQL, not in R2; back up
+MySQL too. An in-Worker key cannot show tampering by whoever holds that key.
 
 ### 4. Restore drill
 
