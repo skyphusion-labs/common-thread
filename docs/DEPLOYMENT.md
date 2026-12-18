@@ -5,6 +5,36 @@
 Deploy the **backend Worker** (API, extractors, reasoner) and **web Worker**
 (browser UI). Each has its own `wrangler.toml`.
 
+## Connect Apify on the Web Worker
+
+**Connect Apify** lets users authorize a completed-run import in Apify. Users
+can always select **Use an API token** and enter a scoped token. OAuth uses the
+Web Worker's configured backend service binding or HTTPS API URL.
+
+In the Web Worker environment you deploy, set `APIFY_OAUTH_ORIGIN` to its
+public HTTPS origin without a trailing slash. Set the Web Worker secret
+`APIFY_OAUTH_SESSION_SECRET` to a random 32-byte key encoded as 64 hex
+characters. Keep request URL logging disabled for the OAuth callback, including
+any external log exporters. In Wrangler, set
+`observability.logs.invocation_logs = false` in the effective configuration.
+
+Apify can read the public client metadata at
+`<origin>/auth/apify/client.json`. If the origin requires authentication,
+allow access to this exact document or set `APIFY_OAUTH_CLIENT_ID` to an
+Apify-registered client. Register `<origin>/auth/apify/callback` as its
+exact redirect URI. For a registered client that uses client-secret
+authentication, set `APIFY_OAUTH_CLIENT_SECRET` as a Web Worker secret.
+Use a client that supports the authorization code grant with S256 PKCE
+and `client_secret_post` when a secret is required.
+[Apify authorization server metadata](https://api.apify.com/.well-known/oauth-authorization-server)
+
+Apify requests `full_api_access`. Common Thread uses it to read the requested
+run and its dataset or input record. The access token is encrypted in an
+HttpOnly cookie for up to one hour. It is absent from the evidence archive and
+Workflow inputs. **Disconnect Apify** clears the connection from this browser.
+To revoke the grant at Apify, use Apify's account settings.
+[Apify OAuth example](https://docs.apify.com/integrations/power-automate#authenticate-with-oauth-20)
+
 ## Prerequisites
 
 - Node.js 18+

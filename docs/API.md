@@ -458,6 +458,73 @@ Auto-detects Twitter, Instagram, Reddit, Bluesky, Mastodon, TikTok, YouTube, and
 Archives raw JSON and runs the matching extractor pipeline (as a Workflow instance
 when `INGEST_WORKFLOW` is bound; inline otherwise).
 
+### `POST /investigations/:id/ingest/apify-run`
+
+Requires an active investigation, its capability token, and an Apify
+credential in the `X-Apify-Api-Token` header. Use a scoped credential that can
+read the run and dataset. The credential stays in request memory. This route
+imports a successful, completed run from an Actor in the table below.
+The browser can supply this credential through **Connect Apify** on a configured
+Web Worker. Direct API callers use the header.
+
+Send a run ID and UTC dates to preview an import:
+
+```json
+{"platform":"instagram","runId":"ExampleRunId","start":"2026-12-01","end":"2026-12-08"}
+```
+
+The start is inclusive. The end is exclusive. Omit `platform` for an X run.
+The preview intersects the dates with the investigation's bounds. It accepts
+rows for active seeds on the selected platform and deduplicates source IDs.
+A profile or list snapshot uses the run's finish time for the date check.
+It reads up to 500 dataset rows, or the operator's ingest item limit if lower,
+plus one row to check for truncation. Dataset reads have an 8 MiB total byte
+limit and share a 20-second timeout with the run metadata request. If a read
+reaches either limit, the import keeps the rows read so far and records
+`truncated: true` with `truncated_reason` set to `item_cap` or `byte_budget`.
+The response includes the Actor build, coverage counts and `previewDigest`.
+A preview makes no evidence writes.
+
+To confirm, add `previewDigest` to the same request. If the reviewed
+projection or scope changed, the API returns `409 stale_apify_preview`.
+The archive keeps the projected source fields needed for evidence.
+The manifest records the platform, Actor, build, run, dataset, window,
+preview hash and counts. Imported timelines are partial collections.
+
+Provenance limit. The Actor, build and run IDs come from Apify run metadata.
+Apify lets the token holder append to a finished run's dataset and overwrite
+its `INPUT` record, so those IDs do not prove the Actor produced every row.
+The import compares the dataset's `modifiedAt` (and, for an X user run, the
+input store's) with the run's `finishedAt`. It refuses with
+`409 apify_storage_modified` if storage changed more than 60 seconds after the
+run finished, and with `422 apify_provenance_unverifiable` if Apify omits a
+time. The manifest records `run_finished_at` and `dataset_modified_at`. This
+check cannot detect a change made inside that 60-second window or before the
+run finished. It does not verify the Actor's output.
+
+Confirmation returns an ingest `jobId`. Repeating the request for the same
+run in the same investigation returns the existing queued, running or
+completed job. A failed job does not block a retry: confirming again starts a
+new job and keeps the failed one as a record. Check it with [ingest job status](#get-investigationsidingest-jobsjob_id).
+
+| `platform` | Allowed Actor | Seed identifier |
+| --- | --- | --- |
+| `twitter` | `apidojo/twitter-scraper-lite`, `apidojo/twitter-user-scraper` | X handle |
+| `instagram` | `apify/instagram-post-scraper` | Instagram handle |
+| `reddit` | `trudax/reddit-scraper-lite`, `harshmaur/reddit-user-scraper` | Reddit username |
+| `bluesky` | `cryptosignals/bluesky-scraper` | Full Bluesky handle |
+| `mastodon` | `newpo/mastodon-scraper` | Full `user@instance` |
+| `tiktok` | `clockworks/tiktok-profile-scraper`, `clockworks/tiktok-scraper` | TikTok handle |
+| `youtube` | `streamers/youtube-scraper`, `datasaurus/youtube-comments` | Channel ID, or handle for uploads. Comments require the author channel ID and an absolute timestamp. |
+| `facebook` | `apify/facebook-posts-scraper` | Numeric ID of a public Page |
+
+Use a single active `twitterHandles` seed for an X user run. Set `getFollowers`,
+`getFollowing`, and `getRetweeters` explicitly. Disable retweeters and choose
+at most one relationship direction. The scoped credential must be able to
+read the run's `INPUT` record to verify ownership and direction. Imported list
+samples stay in the archive as partial observations. They do not feed
+full-set overlap features.
+
 ### `POST /investigations/:id/ingest/apify-twitter`
 
 Requires capability token. Requires `status: active`.

@@ -47,6 +47,8 @@ export class TwitterNetworkExtractor implements AccountFeatureExtractor {
   extract(input: ExtractorInput): ExtractedFeature[] {
     const entry = input.entry;
 
+    // §4.4.1/§6.4.1: a sample of unknown coverage cannot represent the full set.
+    if (entry.collectionMethod.config?.coverage === 'partial') return [];
     const direction = detectDirection(entry);
     if (!direction) return [];
 

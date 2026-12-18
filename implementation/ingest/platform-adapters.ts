@@ -7,7 +7,7 @@ import type { PairFeatureExtractor } from '../extractors/pair-types';
 import { readTextCell } from '../crypto/feature-cells';
 import { parseInvestigationMetadata } from '../investigations/metadata';
 import { archiveAccountTimelines } from './apify-timeline';
-import { manifestStoreFor } from './manifest-env';
+import { ingestArchiveStoreFor, manifestStoreFor } from './manifest-env';
 import { registerIngestSeeds } from './register-seeds';
 import { completeIngestJob } from './jobs';
 import {
@@ -20,7 +20,6 @@ import {
   type RunTwitterIngestPipelineContext,
   type TwitterIngestPipelineResult,
 } from './pipeline';
-import { extractAllHandlesFromApifyTwitter } from './apify-twitter-parser';
 import { aggregateInstagramPostsByAccount, extractInstagramHandles } from './instagram-parser';
 import { aggregateRedditByAccount, extractRedditHandles } from './reddit-parser';
 import { aggregateBlueskyByAccount, extractBlueskyHandles } from './bluesky-parser';
@@ -29,12 +28,15 @@ import { aggregateTikTokByAccount, extractTikTokHandles } from './tiktok-parser'
 import { aggregateYouTubeByAccount, extractYouTubeHandles } from './youtube-parser';
 import { aggregateFacebookByAccount, extractFacebookHandles } from './facebook-parser';
 import * as extractors from './platform-extractors';
-import type { DetectedPlatform, SplitApifyPayload } from './platform-detect';
+import { flattenPayloadItems, isRecord, type DetectedPlatform, type SplitApifyPayload } from './platform-detect';
+import { putOnce } from './put-once';
+import type { ApifyImportProvenance } from './apify-run-import';
+import { apifyTwitterIngestHandles } from './apify-profile';
 
 type IngestContext = Omit<RunTwitterIngestPipelineContext, 'parsedTweets' | 'handles'>;
 
 export interface PlatformAdapter {
-  handles(payload: unknown): string[];
+  handles(payload: unknown, apifyRun?: ApifyImportProvenance): string[];
   /** Archive half: manifest entries, artifacts, seeds. The ingest Workflow runs it as one step (#379). */
   archive(env: IngestPipelineEnv, ctx: IngestContext): Promise<IngestArchivePhase>;
   /** Extract half: the extractor runs. A second Workflow step. */
@@ -64,9 +66,9 @@ function timelineAdapter<Post>(
   spec: TimelineSpec<Post>
 ): PlatformAdapter {
   return {
-    handles: spec.handles,
+    handles: (payload, run) => timelineHandles(payload, spec, platform === 'reddit' && Boolean(run)),
     archive: (env, ctx) => archiveTimelineIngest(env, ctx, platform, spec),
-    extract: (env, ctx) => extractTimelineIngest(env, ctx, spec),
+    extract: (env, ctx) => extractTimelineIngest(env, ctx, spec, platform),
     run: (env, ctx) => runTimelineIngest(env, ctx, platform, spec),
   };
 }
@@ -82,7 +84,7 @@ function mastodonSource(account: string): string {
 // Order matches the existing mixed-upload pipeline order.
 export const APIFY_PLATFORM_ADAPTERS: Record<DetectedPlatform, PlatformAdapter> = {
   twitter: {
-    handles: extractAllHandlesFromApifyTwitter,
+    handles: (payload, run) => apifyTwitterIngestHandles(payload, Boolean(run)),
     archive: archiveTwitterIngest,
     extract: extractTwitterIngest,
     run: runTwitterIngestPipeline,
@@ -148,7 +150,8 @@ export const APIFY_PLATFORM_ADAPTERS: Record<DetectedPlatform, PlatformAdapter> 
     handles: extractYouTubeHandles,
     listings: aggregateYouTubeByAccount,
     timestamp: (post) => post.createdAt ? parseTimestamp(post.createdAt) : 'undated',
-    sourceFor: (account) => `https://www.youtube.com/@${account}`,
+    sourceFor: (account) => /^UC[\w-]{22}$/.test(account)
+      ? `https://www.youtube.com/channel/${account}` : `https://www.youtube.com/@${account}`,
     accountExtractors: extractors.YOUTUBE_ACCOUNT_EXTRACTORS,
     pairExtractors: extractors.YOUTUBE_PAIR_EXTRACTORS,
   }),
@@ -179,7 +182,7 @@ async function runTimelineIngest<Post>(
   spec: TimelineSpec<Post>
 ): Promise<TwitterIngestPipelineResult> {
   const archived = await archiveTimelineIngest(env, ctx, platform, spec);
-  const extracted = await extractTimelineIngest(env, ctx, spec);
+  const extracted = await extractTimelineIngest(env, ctx, spec, platform);
   if (!ctx.skipComplete) {
     await completeIngestJob(env.db, ctx.jobId, archived.manifestHashes, ctx.requireRunningJob ?? false);
   }
@@ -202,7 +205,7 @@ async function archiveTimelineIngest<Post>(
   spec: TimelineSpec<Post>
 ): Promise<IngestArchivePhase> {
   const now = ctx.now ?? new Date().toISOString();
-  const handles = spec.handles(ctx.payload);
+  const handles = timelineHandles(ctx.payload, spec, platform === 'reddit' && Boolean(ctx.apifyRun));
   const archiveEnv = {
     ARCHIVE: env.archive as R2Bucket,
     manifestDatabase: env.db,
@@ -215,10 +218,12 @@ async function archiveTimelineIngest<Post>(
   const manifest = manifestStoreFor(archiveEnv, ctx.investigationId, encKey);
   await manifest.append({
     hash: ctx.rawHash,
-    source: `apify-${platform}`,
+    source: ctx.apifyRun ? 'apify-completed-run' : `apify-${platform}`,
     collectedAt: now,
     investigationId: ctx.investigationId,
-    collectionMethod: { tool: 'apify', version: '1', platform },
+    collectionMethod: ctx.apifyRun
+      ? { tool: 'apify-run-import', version: '1', platform, config: { ...ctx.apifyRun, retrieved_at: now } }
+      : { tool: 'apify', version: '1', platform },
     mimeType: 'application/json',
     status: 'present',
   });
@@ -230,7 +235,7 @@ async function archiveTimelineIngest<Post>(
     investigationId: ctx.investigationId,
     column: 'investigations.metadata_json',
   });
-  const timeBounds = parseInvestigationMetadata(metadataPlain).time_bounds;
+  const timeBounds = ctx.apifyRun?.time_bounds ?? parseInvestigationMetadata(metadataPlain).time_bounds;
   const startMs = Date.parse(timeBounds?.start ?? '');
   const endMs = Date.parse(timeBounds?.end ?? '');
   let listings = spec.listings(ctx.payload);
@@ -254,8 +259,26 @@ async function archiveTimelineIngest<Post>(
     platform,
     sourceFor: spec.sourceFor,
     itemCountKey: spec.itemCountKey ?? 'post_count',
+    partial: Boolean(ctx.apifyRun),
   });
-  const seedsRegistered = await registerIngestSeeds(env.db, handles, {
+  const profileHashes: string[] = [];
+  if (platform === 'reddit' && ctx.apifyRun) {
+    const archive = ingestArchiveStoreFor(env.archive as R2Bucket, ctx.investigationId, encKey,
+      env.db, ctx.expectedAccessTokenHash, archiveEnv.runningIngestJobId);
+    for (const { account, profile } of redditProfiles(ctx.payload)) {
+      const tool = 'apify-reddit-profile';
+      const source = `https://www.reddit.com/user/${account}/`;
+      const mimeType = 'application/json';
+      const hash = await putOnce(archive, manifest, { tool, source },
+        new TextEncoder().encode(JSON.stringify(profile)), { mimeType, extension: 'json' });
+      await manifest.append({
+        hash, account, source, mimeType, status: 'present', collectedAt: now,
+        investigationId: ctx.investigationId, collectionMethod: { tool, platform, version: '1' },
+      });
+      profileHashes.push(hash);
+    }
+  }
+  const seedsRegistered = ctx.apifyRun ? 0 : await registerIngestSeeds(env.db, handles, {
     investigationId: ctx.investigationId,
     platform,
     basisStatement: `Uploaded via Apify ${spec.label} ingest`,
@@ -265,14 +288,14 @@ async function archiveTimelineIngest<Post>(
     runningIngestJobId: archiveEnv.runningIngestJobId,
   });
   const applied = await manifest.appliedHashes();
-  const manifestHashes = applied ? applied.filter((hash) => hash !== ctx.rawHash) : timelineArchive.manifestHashes;
+  const manifestHashes = applied ? applied.filter((hash) => hash !== ctx.rawHash) : [...timelineArchive.manifestHashes, ...profileHashes];
   await env.db.prepare('UPDATE ingest_jobs SET manifest_hashes = ? WHERE job_id = ?')
     .bind(JSON.stringify(manifestHashes), ctx.jobId).run();
 
   return {
     tweetsProcessed: listings.reduce((count, { posts }) => count + posts.length, 0),
     uniqueAccounts: handles.length,
-    artifactsCreated: timelineArchive.artifactsCreated,
+    artifactsCreated: timelineArchive.artifactsCreated + profileHashes.length,
     seedsRegistered,
     manifestHashes,
   };
@@ -281,9 +304,10 @@ async function archiveTimelineIngest<Post>(
 async function extractTimelineIngest<Post>(
   env: IngestPipelineEnv,
   ctx: IngestContext,
-  spec: TimelineSpec<Post>
+  spec: TimelineSpec<Post>,
+  platform: DetectedPlatform,
 ): Promise<IngestExtractPhase> {
-  const handles = spec.handles(ctx.payload);
+  const handles = timelineHandles(ctx.payload, spec, platform === 'reddit' && Boolean(ctx.apifyRun));
   const encKey = ctx.encKey ?? null;
   const runnerEnv = { DB: env.db, ARCHIVE: env.archive as R2Bucket };
   const accountRuns = await runAccountExtractors(runnerEnv, {
@@ -312,4 +336,17 @@ async function extractTimelineIngest<Post>(
       ? `Pair extractors require at least 2 accounts; got ${handles.length}`
       : undefined,
   };
+}
+
+function redditProfiles(payload: unknown) {
+  return flattenPayloadItems(payload).flatMap((row) =>
+    isRecord(row) && typeof row.account === 'string' && isRecord(row.importedRedditProfile)
+      ? [{ account: row.account, profile: row.importedRedditProfile }] : []);
+}
+
+function timelineHandles<Post>(payload: unknown, spec: TimelineSpec<Post>, includeProfiles: boolean) {
+  const handles = spec.handles(payload);
+  return includeProfiles
+    ? [...new Set([...handles, ...redditProfiles(payload).map(({ account }) => account)])].sort()
+    : handles;
 }

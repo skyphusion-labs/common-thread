@@ -160,6 +160,7 @@ export async function archiveNetworkLists(
     encKey?: CryptoKey | null;
     lists: NetworkListArtifact[];
     collectedAt: string;
+    partial?: boolean;
   }
 ): Promise<ArchiveNetworkListsResult> {
   const archive = ingestArchiveStoreFor(
@@ -192,7 +193,7 @@ export async function archiveNetworkLists(
       collectedAt: options.collectedAt,
       investigationId: options.investigationId,
       account: list.account,
-      collectionMethod: { tool, version: '1' },
+      collectionMethod: { tool, version: '1', ...(options.partial ? { config: { coverage: 'partial' } } : {}) },
       mimeType: NETWORK_LIST_MIME,
       status: 'present',
     });
