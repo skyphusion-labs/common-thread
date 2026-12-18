@@ -29,6 +29,7 @@ cover running and deploying the code.
 | [TERMS.md](TERMS.md) | Hosted-instance terms of service (DRAFT for review, NOT in force, #318) |
 | [PRIVACY.md](PRIVACY.md) | Hosted-instance privacy disclosure (DRAFT revision for review, #318) |
 | [ACCEPTABLE-USE.md](ACCEPTABLE-USE.md) | Hosted-instance acceptable use / audience limits (active policy) |
+| [APIFY-PLATFORM-POLICY.md](APIFY-PLATFORM-POLICY.md) | Platform terms, policy ruling per platform, and what Apify keeps, for completed-run import (#502; research, not legal advice) |
 | [LICENSE-POSTURE.md](LICENSE-POSTURE.md) | npm MIT packages vs AGPL implementation; NOTICE clarity (DRAFT) |
 | [API-OPENNESS-DECISION.md](API-OPENNESS-DECISION.md) | UI-public vs API-public decision note (DRAFT, pending) |
 
