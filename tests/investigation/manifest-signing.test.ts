@@ -1,0 +1,217 @@
+/**
+ * The Worker signs the manifest of a sealed investigation (paper 3.1.3) when
+ * SIGNER_PRIVATE_KEY is set, so GET /verify can read allValid true. Synthetic
+ * data only.
+ */
+import { describe, expect, it, vi } from 'vitest';
+import worker from '../../implementation/workers/index';
+import { env, testDb } from '../helpers/test-env';
+import { createInvestigation } from '../helpers/db';
+import { generateKeyPair } from '../../implementation/archive/signing';
+import {
+  investigationManifestPath,
+  investigationSignaturesPath,
+} from '../../implementation/archive/paths';
+import type { Env } from '../../implementation/workers/index';
+
+function uid(): string {
+  return `sig-${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
+}
+
+function line(id: string, n: number): string {
+  return JSON.stringify({
+    hash: n.toString(16).padStart(64, '0'),
+    source: 'synthetic',
+    collectedAt: new Date(1700000000000 + n * 1000).toISOString(),
+    investigationId: id,
+    collectionMethod: { tool: 'test', version: '1' },
+    status: 'present',
+  }) + '\n';
+}
+
+async function setup(withManifest = true) {
+  const id = uid();
+  const { accessToken } = await createInvestigation(testDb(), { id, status: 'active' });
+  if (withManifest) {
+    await env.ARCHIVE.put(
+      investigationManifestPath(id),
+      new TextEncoder().encode(line(id, 1) + line(id, 2))
+    );
+  }
+  return { id, headers: { 'X-Investigation-Token': accessToken } };
+}
+
+async function seal(id: string, headers: Record<string, string>, e: Env) {
+  const res = await worker.fetch(
+    new Request(`http://localhost/investigations/${id}/seal`, { method: 'POST', headers }),
+    e
+  );
+  return { res, body: (await res.json()) as Record<string, any> };
+}
+
+async function verify(id: string, headers: Record<string, string>) {
+  const res = await worker.fetch(
+    new Request(`http://localhost/verify?investigation=${id}`, { headers }),
+    env
+  );
+  return (await res.json()) as Record<string, any>;
+}
+
+async function sigCount(id: string): Promise<number> {
+  const res = await worker.fetch(
+    new Request(`http://localhost/signatures?investigation=${id}`, {
+      headers: (await setupHeaders.get(id)) ?? {},
+    }),
+    env
+  );
+  return ((await res.json()) as { count: number }).count;
+}
+const setupHeaders = new Map<string, Record<string, string>>();
+
+describe('manifest signing at seal', () => {
+  it('signs on seal, and GET /verify reads allValid true', async () => {
+    const { privateKey, publicKey } = await generateKeyPair();
+    const { id, headers } = await setup();
+    setupHeaders.set(id, headers);
+    const e = { ...env, SIGNER_PRIVATE_KEY: privateKey, SIGNER_ID: 'practitioner-a' };
+
+    const { res, body } = await seal(id, headers, e);
+    expect(res.status).toBe(200);
+    expect(body.manifest_signature).toBe('signed');
+    expect(JSON.stringify(body)).not.toContain(privateKey);
+
+    const v = await verify(id, headers);
+    expect(v).toMatchObject({ totalSignatures: 1, validSignatures: 1, allValid: true });
+
+    const listed = await worker.fetch(
+      new Request(`http://localhost/signatures?investigation=${id}`, { headers }),
+      env
+    );
+    const sigs = ((await listed.json()) as { signatures: Array<Record<string, string>> }).signatures;
+    expect(sigs[0].publicKey).toBe(publicKey);
+    expect(sigs[0].signerId).toBe('practitioner-a');
+    expect(JSON.stringify(sigs)).not.toContain(privateKey);
+  });
+
+  it('writes one signature per manifest state: a repeat seal adds none', async () => {
+    const { privateKey } = await generateKeyPair();
+    const { id, headers } = await setup();
+    setupHeaders.set(id, headers);
+    const e = { ...env, SIGNER_PRIVATE_KEY: privateKey };
+
+    expect((await seal(id, headers, e)).body.manifest_signature).toBe('signed');
+    const again = await seal(id, headers, e);
+    expect(again.body.manifest_signature).toBe('already_signed');
+    expect(await sigCount(id)).toBe(1);
+  });
+
+  it('a repeat seal after the key is added signs the sealed manifest', async () => {
+    const { privateKey } = await generateKeyPair();
+    const { id, headers } = await setup();
+    setupHeaders.set(id, headers);
+
+    expect((await seal(id, headers, env)).body.manifest_signature).toBe('no_key');
+    expect((await verify(id, headers)).allValid).toBe(false);
+
+    const e = { ...env, SIGNER_PRIVATE_KEY: privateKey };
+    expect((await seal(id, headers, e)).body.manifest_signature).toBe('signed');
+    expect((await verify(id, headers)).allValid).toBe(true);
+  });
+
+  it('a tampered manifest line makes GET /verify read allValid false', async () => {
+    const { privateKey } = await generateKeyPair();
+    const { id, headers } = await setup();
+    const e = { ...env, SIGNER_PRIVATE_KEY: privateKey };
+    await seal(id, headers, e);
+    expect((await verify(id, headers)).allValid).toBe(true);
+
+    await env.ARCHIVE.put(
+      investigationManifestPath(id),
+      new TextEncoder().encode(line(id, 1) + line(id, 3))
+    );
+    const v = await verify(id, headers);
+    expect(v).toMatchObject({ totalSignatures: 1, validSignatures: 0, allValid: false });
+  });
+
+  it('writes nothing without a key: no signature, allValid false', async () => {
+    const { id, headers } = await setup();
+    const { res, body } = await seal(id, headers, env);
+    expect(res.status).toBe(200);
+    expect(body.manifest_signature).toBe('no_key');
+    expect(await env.ARCHIVE.head(investigationSignaturesPath(id))).toBeNull();
+    expect(await verify(id, headers)).toMatchObject({ totalSignatures: 0, allValid: false });
+  });
+
+  it('writes nothing for a sealed investigation with no manifest', async () => {
+    const { privateKey } = await generateKeyPair();
+    const { id, headers } = await setup(false);
+    const { res, body } = await seal(id, headers, { ...env, SIGNER_PRIVATE_KEY: privateKey });
+    expect(res.status).toBe(200);
+    expect(body.manifest_signature).toBe('no_manifest');
+    expect(await env.ARCHIVE.head(investigationSignaturesPath(id))).toBeNull();
+  });
+
+  it('a bad key reports failed, still seals, and never logs the key', async () => {
+    const { id, headers } = await setup();
+    const badKey = 'c2hvcnQ='; // 5 bytes, not a 32 byte seed
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const { res, body } = await seal(id, headers, { ...env, SIGNER_PRIVATE_KEY: badKey });
+      expect(res.status).toBe(200);
+      expect(body.investigation.status).toBe('sealed');
+      expect(body.manifest_signature).toBe('failed');
+      expect(spy).toHaveBeenCalled();
+      expect(JSON.stringify(spy.mock.calls)).not.toContain(badKey);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  describe('packet build', () => {
+    async function addRun(id: string) {
+      const now = new Date().toISOString();
+      await testDb().prepare(
+        `INSERT INTO attribution_runs (
+           investigation_id, account_a, account_b, platform_a, platform_b,
+           model_name, model_version, reasoning_prompt_version, input_feature_count,
+           confidence_band, output_summary, output_json, started_at, completed_at, manifest_hash_at_run
+         ) VALUES (?, 'alpha_synth', 'beta_synth', 'twitter', 'twitter',
+           'test-model', 'test', 'test', 0, 'insufficient', 'Synthetic run', ?, ?, ?, 'test')`
+      ).bind(id, JSON.stringify({ claims: [] }), now, now).run();
+    }
+
+    async function packet(id: string, headers: Record<string, string>, e: Env) {
+      const res = await worker.fetch(
+        new Request(`http://localhost/investigations/${id}/packet`, { headers }),
+        e
+      );
+      expect(res.status).toBe(200);
+      return (await res.json()) as { manifest_signature_status: { valid_signatures: number } };
+    }
+
+    it('signs a sealed investigation that has no signature yet, once', async () => {
+      const { privateKey } = await generateKeyPair();
+      const { id, headers } = await setup();
+      setupHeaders.set(id, headers);
+      await addRun(id);
+      await seal(id, headers, env);
+      expect(await sigCount(id)).toBe(0);
+
+      const e = { ...env, SIGNER_PRIVATE_KEY: privateKey };
+      expect((await packet(id, headers, e)).manifest_signature_status.valid_signatures).toBe(1);
+      await packet(id, headers, e);
+      expect(await sigCount(id)).toBe(1);
+      expect((await verify(id, headers)).allValid).toBe(true);
+    });
+
+    it('does not sign the open manifest of an active investigation', async () => {
+      const { privateKey } = await generateKeyPair();
+      const { id, headers } = await setup();
+      setupHeaders.set(id, headers);
+      await addRun(id);
+      const e = { ...env, SIGNER_PRIVATE_KEY: privateKey };
+      expect((await packet(id, headers, e)).manifest_signature_status.valid_signatures).toBe(0);
+      expect(await sigCount(id)).toBe(0);
+    });
+  });
+});

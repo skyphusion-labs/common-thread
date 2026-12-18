@@ -6,7 +6,8 @@
  * optional signer identity, preventing replay of an old signature
  * against a different manifest or a different time.
  *
- * Deployment model:
+ * Deployment model (the Worker also signs a sealed manifest when
+ * SIGNER_PRIVATE_KEY is set; see signCurrent and handleSeal):
  *
  *   1. Practitioner generates an Ed25519 keypair offline using
  *      `generateKeyPair()`. The private key is held in a password
@@ -237,7 +238,7 @@ export async function verifyBytes(
 // Helper: derive public key from private key seed
 // ---------------------------------------------------------------------------
 
-async function derivePublicKey(privateKeyB64: string): Promise<string> {
+export async function derivePublicKey(privateKeyB64: string): Promise<string> {
   const seed = base64ToBytes(privateKeyB64);
   if (seed.length !== 32) {
     throw new Error(`Ed25519 private key must be 32 bytes, got ${seed.length}`);
@@ -480,6 +481,42 @@ export class ManifestSigner {
     await this.appendSignature(signature);
 
     return signature;
+  }
+
+  /**
+   * Sign the manifest as it is now, once per manifest state (paper 3.1.3).
+   *
+   * The signature covers the SHA-256 of the stored manifest bytes (the
+   * ciphertext lines when the investigation is encrypted). If a record for the
+   * same manifest hash and the same public key already verifies, no second
+   * record is written. A missing or empty manifest has nothing to sign.
+   *
+   * Limit: the read-check-append is not atomic. Two concurrent calls can each
+   * append one record for the same hash. Both verify; `allValid` stays true.
+   */
+  async signCurrent(
+    privateKeyB64: string,
+    options: { signerId?: string; note?: string } = {}
+  ): Promise<{ outcome: 'signed' | 'already_signed' | 'no_manifest'; signature?: ManifestSignature }> {
+    const manifest = await this.options.bucket.get(this.manifestPath);
+    if (!manifest) return { outcome: 'no_manifest' };
+    const manifestBytes = new Uint8Array(await manifest.arrayBuffer());
+    if (manifestBytes.length === 0) return { outcome: 'no_manifest' };
+
+    const hashBuffer = await crypto.subtle.digest('SHA-256', manifestBytes);
+    const manifestHash = bytesToHex(new Uint8Array(hashBuffer));
+    const publicKey = await derivePublicKey(privateKeyB64);
+
+    for (const existing of await this.listSignatures()) {
+      if (existing.manifestHash === manifestHash && existing.publicKey === publicKey) {
+        const check = await verifyManifestSignature(existing, manifestHash);
+        if (check.valid) return { outcome: 'already_signed', signature: existing };
+      }
+    }
+
+    const signature = await signManifest(privateKeyB64, manifestHash, options);
+    await this.appendSignature(signature);
+    return { outcome: 'signed', signature };
   }
 
   async listSignatures(): Promise<ManifestSignature[]> {

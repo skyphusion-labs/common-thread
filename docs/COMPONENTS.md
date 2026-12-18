@@ -59,7 +59,7 @@ AGPL-3.0. Deploy from git + wrangler; not npm libraries.
 | Web UI | `web/` | Vanilla JS/HTML/CSS planner; BYOK attribution (visitor-supplied Anthropic key / AI Gateway). |
 | Deterministic extractors | `implementation/extractors/` | Stylometric, temporal, network, visual, metadata-leakage, cross-platform, account-metadata. No LLM. |
 | Attribution reasoner | `implementation/reasoner/` | §7 triage + reasoning; citation-required; declines rather than guesses. |
-| Archive / signing | `implementation/archive/` | Content-addressed R2 store; append-only manifest; Ed25519 packet signing in the Worker when `SIGNER_PRIVATE_KEY` is set. `ManifestSigner` can sign and verify a manifest, but no Worker route signs one. |
+| Archive / signing | `implementation/archive/` | Content-addressed R2 store; append-only manifest; Ed25519 packet signing and, at seal, manifest signing in the Worker when `SIGNER_PRIVATE_KEY` is set. |
 | MySQL schema | `mysql-schema.sql`, `mysql-migrations/` | Applied via `npm run db:migrate`. |
 
 ## Containers (deploy-from-git, GHCR)

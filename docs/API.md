@@ -267,6 +267,7 @@ or an append is still in flight, for longer than `MANIFEST_LOCK_BOUND_MS`
 
 ```json
 {
+  "manifest_signature": "signed",
   "investigation": {
     "id": "my-investigation-1",
     "status": "sealed",
@@ -275,6 +276,28 @@ or an append is still in flight, for longer than `MANIFEST_LOCK_BOUND_MS`
   "message": "Investigation sealed. Data remains readable with the access token; ingest and attribution are disabled."
 }
 ```
+
+`manifest_signature` says what the Worker did with the manifest (paper §3.1.3):
+
+| Value | Meaning |
+|-------|---------|
+| `signed` | The Worker appended one Ed25519 signature over the closed manifest. |
+| `already_signed` | A valid signature by the same key for this exact manifest exists. Nothing was written. |
+| `no_key` | `SIGNER_PRIVATE_KEY` is not set. Nothing was written. |
+| `no_manifest` | The investigation has no manifest, or it is empty. Nothing was written. |
+| `failed` | Signing failed, for example a malformed key. The seal still holds. Call seal again after you fix the key. |
+
+The signature covers the SHA-256 of the stored manifest bytes. For an
+encrypted investigation those are the ciphertext lines (see
+`docs/ENCRYPTION-AT-REST.md`). The signature record holds the public key, the
+manifest hash, the time and `SIGNER_ID`. It never holds the private key. A
+repeat seal signs again only if no valid signature by that key covers the
+manifest, so you can set the key after the first seal and call seal again.
+
+Limit: the Worker signs only a sealed manifest. An active manifest can still
+grow, so a signature over it would stop verifying at the next append. Without
+`MANIFEST_COORDINATOR` the manifest may still change at the moment of seal;
+see the order note above.
 
 ### `DELETE /investigations/:id`
 
@@ -854,10 +877,10 @@ List manifest entries for one investigation. Requires capability token.
 ### `GET /signatures`
 
 List manifest signature records for one investigation. Requires capability token.
-
-The Worker has no route that signs a manifest. Records exist only if an operator
-wrote them with `ManifestSigner` (`implementation/archive/signing.ts`). Without
-any, the list is empty.
+The Worker writes a record when an investigation is sealed (or when a packet is
+built for a sealed investigation) and `SIGNER_PRIVATE_KEY` is set. Without that
+key the list is empty unless an operator signed the manifest with
+`ManifestSigner` (`implementation/archive/signing.ts`).
 
 | Query | Description |
 |-------|-------------|
@@ -868,8 +891,13 @@ any, the list is empty.
 Verify manifest signatures for one investigation. Requires capability token.
 
 Each signature is checked against the manifest as it is now. `allValid` is
-`false` when there are no signatures, which is the normal state because the
-Worker never writes one. It does not check the archived artifact bytes.
+`true` only when at least one signature exists and every signature verifies.
+It is `false` when there are no signatures. That is the state of an active
+investigation, of a sealed one on a deployment with no `SIGNER_PRIVATE_KEY`,
+and of any investigation whose manifest changed after it was signed.
+`allValid` shows the manifest matches a signature. It does not show who holds
+the key: compare `publicKey` in `GET /signatures` to the signer's published key.
+It does not check the archived artifact bytes.
 
 | Query | Description |
 |-------|-------------|
@@ -935,9 +963,9 @@ See `containers/pdf-worker/README.md`.
 | `ANTHROPIC_API_KEY` | Attribution (secret; optional if users BYOK) |
 | `WORKFLOW_HANDOFF_SECRET` | Wraps the investigation key in Workflow params (secret; encrypted ingest and attribution) |
 | `PDF_SECRET` | PDF container auth (secret; required for `?format=pdf`) |
-| `SIGNER_PUBLIC_KEY` | Manifest verification |
-| `SIGNER_PRIVATE_KEY` | In-Worker Ed25519 evidence-packet signing (secret; optional, §8.1.3). When unset, packets export unsigned |
-| `SIGNER_ID` | Optional signer identity recorded in packet signatures (var) |
+| `SIGNER_PUBLIC_KEY` | Documents the signer's public key. The Worker verifies with the key inside each signature record |
+| `SIGNER_PRIVATE_KEY` | In-Worker Ed25519 signing (secret; optional): evidence packets (§8.1.3) and the manifest of a sealed investigation (§3.1.3). When unset, packets export unsigned and no manifest signature is written |
+| `SIGNER_ID` | Optional signer identity recorded in packet and manifest signatures (var) |
 
 Vars: `PDF_WORKER_URL`, `TRIAGE_MODEL`, `REASONING_MODEL`,
 `CORS_ALLOWED_ORIGINS`.

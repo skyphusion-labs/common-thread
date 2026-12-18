@@ -97,6 +97,8 @@ const nodeSuites = [
   'tests/investigation/seed-uniqueness.test.ts',
   // Seal enforced at write time against a stale-active cache read (§3.1).
   'tests/investigation/seal-enforcement.test.ts',
+  // Worker signs the manifest at seal (paper 3.1.3).
+  'tests/investigation/manifest-signing.test.ts',
   'tests/investigation/delete-investigation.test.ts',
   // Order of manifest append, seal and purge across MySQL, R2 and the coordinator (#376).
   'tests/investigation/manifest-ordering.test.ts',

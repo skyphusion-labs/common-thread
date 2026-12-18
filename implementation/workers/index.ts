@@ -175,7 +175,9 @@ export interface Env {
   HOSTED_MAINTENANCE?: string | number | boolean;
   SIGNER_PUBLIC_KEY?: string;
   /** In-Worker Ed25519 signing key (base64 seed) for detached evidence-packet
-   * signing (§8.1.3). Optional: when unset, packets export unsigned. Provide
+   * signing (§8.1.3) and for the manifest signature written when an
+   * investigation is sealed (§3.1.3). Optional: when unset, packets export
+   * unsigned and no manifest signature is written. Provide
    * via `wrangler secret put SIGNER_PRIVATE_KEY`, never a tracked file. */
   SIGNER_PRIVATE_KEY?: string;
   /** Optional signer identity recorded in packet signatures (the named
@@ -709,6 +711,28 @@ async function handlePatchInvestigationMetadata(ctx: RouteContext): Promise<Resp
   }
 }
 
+/**
+ * Sign the manifest of a sealed investigation with the Worker's own key
+ * (paper 3.1.3). No key set: nothing is written. Never throws and never logs
+ * the key: a failure is reported as a status and the seal or packet goes on.
+ */
+export type ManifestSigningStatus = 'signed' | 'already_signed' | 'no_manifest' | 'no_key' | 'failed';
+
+async function signSealedManifest(env: Env, investigationId: string): Promise<ManifestSigningStatus> {
+  if (!env.SIGNER_PRIVATE_KEY) return 'no_key';
+  try {
+    const result = await new ManifestSigner({ bucket: env.ARCHIVE, investigationId }).signCurrent(
+      env.SIGNER_PRIVATE_KEY,
+      { signerId: env.SIGNER_ID }
+    );
+    return result.outcome;
+  } catch (err) {
+    // Name only: an error message could echo input.
+    console.error('manifest signing failed', err instanceof Error ? err.name : 'error');
+    return 'failed';
+  }
+}
+
 async function handleSeal(ctx: RouteContext): Promise<Response> {
   const { env } = ctx;
   const auth = ctx.auth!;
@@ -739,7 +763,10 @@ async function handleSeal(ctx: RouteContext): Promise<Response> {
 
   if (!outcome.sealed) {
     if (outcome.status !== 'sealed') return readOnlyResponse();
+    // A repeat seal signs too: it covers a key added after the first seal.
+    const manifestSignature = await signSealedManifest(env, investigationId);
     return jsonResponse({
+      manifest_signature: manifestSignature,
       investigation: {
         ...publicInvestigationView(auth),
         status: outcome.status as InvestigationRow['status'],
@@ -749,7 +776,9 @@ async function handleSeal(ctx: RouteContext): Promise<Response> {
     });
   }
 
+  const manifestSignature = await signSealedManifest(env, investigationId);
   return jsonResponse({
+    manifest_signature: manifestSignature,
     investigation: {
       ...publicInvestigationView(auth),
       status: 'sealed',
@@ -1320,6 +1349,7 @@ async function handleInvestigationPacket(ctx: RouteContext): Promise<Response> {
     .map((v) => v.trim())
     .filter(Boolean);
 
+  if (auth.status === 'sealed') await signSealedManifest(env, investigationId);
   const encKey = await resolveEncKey(request, url, auth, investigationId);
   const packet = await buildInvestigationEvidencePacket(
     env.DB,
@@ -1368,6 +1398,7 @@ async function handlePacket(ctx: RouteContext): Promise<Response> {
   const auth = await authorizeOrRespond(env, request, url, investigationId);
   if (auth instanceof Response) return auth;
 
+  if (auth.status === 'sealed') await signSealedManifest(env, investigationId);
   const encKey = await resolveEncKey(request, url, auth, investigationId);
   const packet = await buildEvidencePacket(
     env.DB,

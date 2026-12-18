@@ -72,9 +72,12 @@ not queryable.
 rclone check r2:common-thread-archive s3:common-thread-archive-backup
 ```
 
-Manifest signatures exist only if an operator wrote them with `ManifestSigner`
-(`implementation/archive/signing.ts`); the Worker never writes one. This repo
-has no command-line tool for them. `rclone check` compares bytes, not signatures.
+A sealed investigation carries a manifest signature when the Worker had
+`SIGNER_PRIVATE_KEY` at seal time (`GET /signatures`, `GET /verify`). It is a
+sidecar object beside the manifest, so `rclone` copies it with the manifest.
+`rclone check` compares bytes, not signatures. After a restore, call
+`GET /verify` for the investigation. A manifest that differs from the signed
+one reads `allValid: false`.
 
 ### 4. Restore drill
 

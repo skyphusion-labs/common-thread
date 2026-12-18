@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Sign the manifest when an investigation is sealed, with `SIGNER_PRIVATE_KEY`
+  and `SIGNER_ID` (#511). A repeat seal, or a packet built for a sealed
+  investigation, signs if no valid signature by that key covers the manifest.
+  `GET /verify` then reads `allValid: true`. With no key set, nothing is
+  written and `allValid` stays `false`. The seal response carries
+  `manifest_signature`.
 - Read numeric `HOSTED_MAINTENANCE` values in the API Worker the same way as in
   the web Worker (#468). Since v0.8.0, self-host deployments that set
   `ENVIRONMENT = "production"` must set `HOSTED_MAINTENANCE = "0"` on both

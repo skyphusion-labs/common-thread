@@ -148,7 +148,8 @@ Save the private key in your password manager or hardware token.
 
 For **in-Worker evidence-packet signing** (§8.1.3), set the private key as the
 `SIGNER_PRIVATE_KEY` secret (see step 10); the packet export route then attaches
-a detached Ed25519 signature over the canonical Markdown. Leaving it unset
+a detached Ed25519 signature over the canonical Markdown. The same key signs the
+manifest when an investigation is sealed (§3.1.3). Leaving it unset
 exports packets unsigned; sign such a packet offline instead with `npm run
 sign:packet -- --key key.txt packet.json`, which reads the private key from a
 file (or `SIGNER_PRIVATE_KEY`), never prints it, and populates `packet_signature`

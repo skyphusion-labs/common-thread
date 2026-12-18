@@ -117,7 +117,7 @@ browser API use).
 | Secret | When |
 |--------|------|
 | `SIGNER_PUBLIC_KEY` | Manifest signing (recommended) |
-| `SIGNER_PRIVATE_KEY` | In-Worker evidence-packet signing (optional, §8.1.3); unset = packets unsigned |
+| `SIGNER_PRIVATE_KEY` | In-Worker signing (optional): evidence packets (§8.1.3) and the manifest at seal (§3.1.3); unset = packets unsigned, manifest unsigned |
 | `AI_GATEWAY_URL` | Server-side attribution (optional if users BYOK) |
 | `ANTHROPIC_API_KEY` | Server-side attribution (optional if users BYOK) |
 | `PDF_SECRET` | VPC PDF container (required for `?format=pdf`) |
@@ -125,7 +125,7 @@ browser API use).
 
 ```bash
 wrangler secret put SIGNER_PUBLIC_KEY
-# Optional: enable in-Worker packet signing (else packets export unsigned):
+# Optional: enable in-Worker packet and manifest signing (else both stay unsigned):
 # wrangler secret put SIGNER_PRIVATE_KEY --env production
 wrangler secret put PDF_SECRET --env production
 # Generate with `openssl rand -base64 48`; distinct from every other secret:
