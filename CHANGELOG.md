@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v0.9.0
+
 - Store stylometric and temporal feature confidence by sample size (#510).
   Before, only `post_count` and `token_count` were downgraded for a small
   sample, so 54 of 57 rows from a 3 post, 252 word sample read `sufficient`.
@@ -41,6 +43,25 @@
   the web Worker (#468). Since v0.8.0, self-host deployments that set
   `ENVIRONMENT = "production"` must set `HOSTED_MAINTENANCE = "0"` on both
   Workers to enable investigation creation. An unset flag blocks creation.
+- Import a completed Apify run beside JSON upload (#493). The supported Actors
+  are in `docs/APIFY-ACTOR-COVERAGE.md`. The X Actors are not supported:
+  import refuses them with `apify_x_not_supported` (#509). Import refuses a run
+  whose input has login material (`apify_logged_in_run`) or whose input it
+  cannot read (`apify_input_unverifiable`) (#509). `trudax/reddit-scraper-lite`
+  is removed, because it needs a session token for user profiles (#513).
+- Add the platform terms and policy notes for Apify import in
+  `docs/APIFY-PLATFORM-POLICY.md` (#502, #508). They are not legal advice.
+- Offer Claude and OpenAI for attribution (#497). `npm run dev:web` starts the
+  Web Worker and the API Worker together.
+- Decode Twitter ingest images with the bounded Wasm decoder by default (#491).
+  Image pHash values are now fixed point and have a `v2:` prefix.
+- `web/wrangler.toml.example` sets `invocation_logs = false`, so OAuth callback
+  codes stay out of invocation logs. Copy this line into your web config.
+- Deploy jobs run `npm ci --ignore-scripts` (#490). One parsed policy test now
+  checks `deploy.yml` (#504, #507).
+- Docs and two UI strings now claim only what the code enforces (#503, #506).
+- Migration 0025. Apply it before you deploy the Worker. See
+  `docs/DEPLOYMENT.md` ("Manifest hash at seal").
 
 ## v0.8.1
 
