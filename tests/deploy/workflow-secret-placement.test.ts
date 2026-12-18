@@ -87,6 +87,14 @@ export function findMisplacedCloudflareSecrets(yml: string): string[] {
 describe('deploy.yml Cloudflare credential placement (#398)', () => {
   const real = readFileSync(WORKFLOW, 'utf8');
 
+  it('skips npm lifecycle scripts in both deploy jobs (#486)', () => {
+    const [, production, operator] = real.split(/^  (?:production|operator):$/m);
+    for (const job of [production, operator]) {
+      const installs = job.match(/^\s*- run: npm ci(?: .*)?$/gm) ?? [];
+      expect(installs.map((line) => line.trim())).toEqual(['- run: npm ci --ignore-scripts']);
+    }
+  });
+
   it('finds the credentials it is meant to police in the real workflow', () => {
     // Guards the walker against a vacuous pass: four deploy steps carry two each.
     const count = real.split('\n').filter((l) => CF_REF.test(l) && !/^\s*#/.test(l)).length;
@@ -137,16 +145,16 @@ describe('deploy.yml Cloudflare credential placement (#398)', () => {
 
     it('the env of a step that does not deploy', () => {
       const broken = mutate(
-        '      - run: npm ci\n\n      - name: Deploy backend',
-        '      - run: npm ci\n        env:\n          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}\n\n      - name: Deploy backend'
+        '      - run: npm ci --ignore-scripts\n\n      - name: Deploy backend',
+        '      - run: npm ci --ignore-scripts\n        env:\n          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}\n\n      - name: Deploy backend'
       );
       expect(findMisplacedCloudflareSecrets(broken).join('\n')).toMatch(/does not run wrangler deploy/);
     });
 
     it('a credential passed as a with input', () => {
       const broken = mutate(
-        "          node-version: '22'\n          cache: npm\n      - run: npm ci\n\n      - name: Deploy backend",
-        "          node-version: '22'\n          cache: npm\n          token: ${{ secrets.CLOUDFLARE_API_TOKEN }}\n      - run: npm ci\n\n      - name: Deploy backend"
+        "          node-version: '22'\n          cache: npm\n      - run: npm ci --ignore-scripts\n\n      - name: Deploy backend",
+        "          node-version: '22'\n          cache: npm\n          token: ${{ secrets.CLOUDFLARE_API_TOKEN }}\n      - run: npm ci --ignore-scripts\n\n      - name: Deploy backend"
       );
       expect(findMisplacedCloudflareSecrets(broken).join('\n')).toMatch(/not in an env block/);
     });
