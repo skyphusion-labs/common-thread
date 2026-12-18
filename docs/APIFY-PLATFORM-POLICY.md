@@ -93,11 +93,20 @@ key-value store at Apify.
 - **Login material is refused.** The import answers `422 apify_logged_in_run` and stores nothing
   if the input holds login material. Login material is:
   - the `sessionToken` input of `trudax/reddit-scraper-lite`, with a value that is not empty;
-  - a key at any depth whose name contains `cookie`, `session`, `login`, `token`, `password` or
-    `auth`, with a value that is not empty.
-- **A run that cannot be checked is refused.** If the run has no input record, or the import
-  cannot read it, the import answers `422 apify_input_unverifiable`. The import does not assume
-  that a run with no readable input was a public run.
+  - a key at any depth with a login name and a value that is set. A login name is one of
+    `cookie`, `cookies`, `session`, `sessionToken`, `sessionId`, `login`, `password`, `passwd`,
+    `auth`, `authorization`, `bearer`, `token`, `accessToken`, `credentials`, `apiKey`, `csrf`
+    and `sid`. It is also a name that contains `cookie`, `password`, `passwd`, `sessionId`,
+    `sessionToken`, `accessToken`, `authToken`, `apiKey`, `csrf`, `bearer`, `authorization` or
+    `credential`. Case, `-`, `_` and spaces do not count. A value is set if it is a string, a
+    list or an object that is not empty, or `true`. [API.md](API.md#logged-in-runs-are-refused)
+    holds the rule that the code applies. If this list and API.md differ, API.md is correct.
+- **A run that cannot be checked is refused.** The import answers
+  `422 apify_input_unverifiable` if the run has no input record, if the record is larger than
+  64 KiB, or if the record is not a JSON object. The import does not assume that a run with no
+  readable input was a public run.
+- **An X run is refused.** The import answers `422 apify_x_not_supported` for a run of an X
+  Actor and for a request that selects X. See [X](#x).
 
 Limits of this check:
 
@@ -106,14 +115,19 @@ Limits of this check:
   Actor input with no such field.
 - **It cannot see inside the Actor.** An Actor developer can use accounts of its own. The input
   record does not show that.
-- **It reads the record that Apify holds.** Apify lets the account holder overwrite the input
-  record of a finished run. [API.md](API.md#post-investigationsidingestapify-run) states how the
-  import treats storage that changed after the run finished.
+- **It reads the record that Apify holds now, not the input that the Actor read.** Apify keeps
+  no fixed copy of a run's input. A person who holds the Apify token can overwrite the input
+  record. The import refuses a run if the input store changed more than 60 seconds after the run
+  finished ([API.md](API.md#post-investigationsidingestapify-run)). It cannot refuse a change
+  that was made while the run was in progress, or in those 60 seconds. A person can start a run
+  with a login, replace the input record before the run finishes, and the import will accept
+  the run. So the check finds an honest mistake. It does not stop a person who holds the token
+  and hides a login.
 - **It covers completed-run import only.** A JSON file that you upload has no run record to read.
   For an uploaded file, rule 1 depends on the investigator.
 
-The check stops a mistake. It does not prove that a collection was public. The duty in rule 1
-stays with the investigator.
+The check stops a mistake. It does not prove that a collection was public, and it does not stop
+a person who gives false input on purpose. The duty in rule 1 stays with the investigator.
 
 ## Rulings
 
@@ -146,7 +160,8 @@ the investigator's own account on that platform and a claim by the platform.
 - **Ruling.** Not supported. Because of X's terms of service, Common Thread does not connect to X
   collection. Completed-run import has no X Actor. The two X Actors that it had,
   `apidojo/twitter-scraper-lite` (`nfp1fpt5gUlBwPcor`) and `apidojo/twitter-user-scraper`
-  (`V38PZzpEgOfeeWvZY`), are removed. The import refuses a run from either Actor.
+  (`V38PZzpEgOfeeWvZY`), are removed. The import refuses a run from either Actor, and a request
+  that selects X, with `422 apify_x_not_supported`.
 - **If you want X data.** Run the collection yourself, directly in
   [Apify](https://apify.com/store), under your own Apify account and on your own responsibility.
   Common Thread does not start that run, read it from Apify, or check it. Read the X terms and
