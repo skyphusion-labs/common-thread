@@ -64,7 +64,8 @@
 # the string body could hide a fake header or KEY line from this reader), and an
 # array-of-tables header [[env.<env>.vars]] (wrangler binds that as an array
 # entry, never as the vars table, so it can never be the target), a header line
-# with a backslash or without a closing bracket, and a parent array-of-tables
+# with a backslash (including in a trailing comment) or without a closing
+# bracket, and a parent array-of-tables
 # ([[env]] or [[env.<env>]]).
 
 set -euo pipefail

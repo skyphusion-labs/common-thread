@@ -100,7 +100,6 @@ export async function enrichPostedImageCorpora(
   let fetchAttempts = 0;
   let skippedByCap = 0;
   let downloaded = 0;
-  let decoderUnavailable = 0;
   let decodeFailed = 0;
   let dhashMissing = 0;
   let phashMissing = 0;
@@ -130,7 +129,6 @@ export async function enrichPostedImageCorpora(
       if (!features) continue;
 
       downloaded++;
-      if (features.decodeStatus === 'unavailable') decoderUnavailable++;
       if (features.decodeStatus === 'failed') decodeFailed++;
       if (!features.dhash) dhashMissing++;
       if (!features.phash) phashMissing++;
@@ -191,7 +189,7 @@ export async function enrichPostedImageCorpora(
       fetch_attempts: fetchAttempts,
       skipped_by_cap: skippedByCap,
       downloaded,
-      decoder_unavailable: decoderUnavailable,
+      decoder_unavailable: 0, // Retain the coverage field for older readers.
       decode_failed: decodeFailed,
       dhash_null_rate: downloaded ? dhashMissing / downloaded : null,
       phash_null_rate: downloaded ? phashMissing / downloaded : null,

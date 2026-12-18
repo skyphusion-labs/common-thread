@@ -75,9 +75,10 @@ import type {
 } from '../pair-types';
 import type { ExtractedFeature } from '../types';
 import { dhashFromHex, hammingDistance } from './dhash';
+import { FIXED_POINT_PHASH_PREFIX } from './fixed-point-phash';
 
 const NAME = 'posted_image_overlap_visual';
-const VERSION = '1.1.0';
+const VERSION = '1.2.0';
 
 const MATCH_THRESHOLD = 8;
 
@@ -99,8 +100,12 @@ export class PostedImageOverlapExtractor implements PairFeatureExtractor {
   ): ExtractedFeature[] {
     const setA = parseHashSet(featuresA, 'posted_image_dhash_set');
     const setB = parseHashSet(featuresB, 'posted_image_dhash_set');
-    const phashA = parseHashSet(featuresA, 'posted_image_phash_set');
-    const phashB = parseHashSet(featuresB, 'posted_image_phash_set');
+    const phashFeatureName = 'posted_image_phash_set';
+    const fixedPointA = parseHashSet(featuresA, phashFeatureName, FIXED_POINT_PHASH_PREFIX);
+    const fixedPointB = parseHashSet(featuresB, phashFeatureName, FIXED_POINT_PHASH_PREFIX);
+    const useFixedPoint = Boolean(fixedPointA?.hexes.size || fixedPointB?.hexes.size);
+    const phashA = useFixedPoint ? fixedPointA : parseHashSet(featuresA, phashFeatureName);
+    const phashB = useFixedPoint ? fixedPointB : parseHashSet(featuresB, phashFeatureName);
     const urlsA = parseUrlSet(featuresA);
     const urlsB = parseUrlSet(featuresB);
     if ((!setA && !urlsA) || (!setB && !urlsB)) return [];
@@ -186,7 +191,7 @@ export class PostedImageOverlapExtractor implements PairFeatureExtractor {
       },
     ];
 
-    if (phashA && phashB) {
+    if (phashA && phashB && (!useFixedPoint || (phashA.hexes.size && phashB.hexes.size))) {
       const pExact = exactOverlap(phashA.hexes, phashB.hexes);
       const pFuzzy =
         phashA.bigints.length > 0 && phashB.bigints.length > 0
@@ -230,7 +235,8 @@ interface HashSet {
 
 function parseHashSet(
   features: AccountFeatureMap,
-  featureName: string
+  featureName: string,
+  prefix = ''
 ): HashSet | null {
   const v = features.get(featureName);
   if (!v || v.kind !== 'json') return null;
@@ -240,7 +246,9 @@ function parseHashSet(
   const bigints: bigint[] = [];
   for (const item of v.value) {
     if (typeof item !== 'string') continue;
-    const normalized = item.toLowerCase();
+    const text = item.toLowerCase();
+    if (!text.startsWith(prefix)) continue;
+    const normalized = text.slice(prefix.length);
     if (!/^[0-9a-f]{16}$/.test(normalized)) continue;
     if (hexes.has(normalized)) continue;
     try {

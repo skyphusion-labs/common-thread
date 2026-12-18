@@ -63,9 +63,10 @@ import {
   dhashSimilarity,
   dhashMatchBand,
 } from './dhash';
+import { parseVersionedPhash } from './phash';
 
 const NAME = 'profile_image_overlap_visual';
-const VERSION = '1.1.0';
+const VERSION = '1.2.0';
 
 export class ProfileImageOverlapExtractor implements PairFeatureExtractor {
   readonly name = NAME;
@@ -124,33 +125,27 @@ export class ProfileImageOverlapExtractor implements PairFeatureExtractor {
     }
 
     // pHash comparison (§6.2.5 second family).
-    const phashHexA = getText(featuresA, 'profile_image_phash');
-    const phashHexB = getText(featuresB, 'profile_image_phash');
-    if (phashHexA && phashHexB) {
-      try {
-        const hashA = dhashFromHex(phashHexA);
-        const hashB = dhashFromHex(phashHexB);
-        const dist = hammingDistance(hashA, hashB);
-        features.push(
-          {
-            category: 'visual',
-            name: 'profile_image_phash_hamming_distance',
-            value: { kind: 'numeric', value: dist },
-          },
-          {
-            category: 'visual',
-            name: 'profile_image_phash_similarity',
-            value: { kind: 'numeric', value: dhashSimilarity(dist) },
-          },
-          {
-            category: 'visual',
-            name: 'profile_image_phash_match_band',
-            value: { kind: 'text', value: dhashMatchBand(dist) },
-          }
-        );
-      } catch {
-        // Malformed phash hex; suppress.
-      }
+    const phashA = parseVersionedPhash(getText(featuresA, 'profile_image_phash'));
+    const phashB = parseVersionedPhash(getText(featuresB, 'profile_image_phash'));
+    if (phashA && phashB && phashA.version === phashB.version) {
+      const dist = hammingDistance(phashA.hash, phashB.hash);
+      features.push(
+        {
+          category: 'visual',
+          name: 'profile_image_phash_hamming_distance',
+          value: { kind: 'numeric', value: dist },
+        },
+        {
+          category: 'visual',
+          name: 'profile_image_phash_similarity',
+          value: { kind: 'numeric', value: dhashSimilarity(dist) },
+        },
+        {
+          category: 'visual',
+          name: 'profile_image_phash_match_band',
+          value: { kind: 'text', value: dhashMatchBand(dist) },
+        }
+      );
     }
 
     return features;

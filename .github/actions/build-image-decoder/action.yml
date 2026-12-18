@@ -1,0 +1,9 @@
+name: Build the image decoder
+description: Build the bounded PNG and JPEG decoder for Node and Workers
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        rustup toolchain install 1.92.0 --profile minimal --target wasm32-unknown-unknown
+        npm run build:image-decoder

@@ -17,6 +17,8 @@
  * Determinism: pure arithmetic. Satisfies §6.1.
  */
 
+import { FIXED_POINT_PHASH_PREFIX } from './fixed-point-phash';
+
 const PHASH_SIZE = 32;
 const PHASH_LOW = 8;
 
@@ -82,6 +84,16 @@ export function phashFromHex(hex: string): bigint {
     throw new Error(`phash: invalid hex string ${JSON.stringify(hex)}`);
   }
   return BigInt('0x' + hex);
+}
+
+/** Unprefixed evidence uses the original floating-point hash (paper §6.2.5). */
+export function parseVersionedPhash(value: string | null): { hash: bigint; version: 1 | 2 } | null {
+  if (value === null) return null;
+  const normalized = value.toLowerCase();
+  const fixedPoint = normalized.startsWith(FIXED_POINT_PHASH_PREFIX);
+  const hex = fixedPoint ? normalized.slice(FIXED_POINT_PHASH_PREFIX.length) : normalized;
+  if (!/^[0-9a-f]{16}$/.test(hex)) return null;
+  return { hash: phashFromHex(hex), version: fixedPoint ? 2 : 1 };
 }
 
 /** Same bands as dHash for operator-facing labels. */

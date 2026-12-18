@@ -161,7 +161,7 @@ export interface Env {
    * anonymous caller. Credential-less attribution then returns 400 byok_required.
    */
   PUBLIC_BYOK_ONLY?: string;
-  HOSTED_MAINTENANCE?: string;
+  HOSTED_MAINTENANCE?: string | number | boolean;
   SIGNER_PUBLIC_KEY?: string;
   /** In-Worker Ed25519 signing key (base64 seed) for detached evidence-packet
    * signing (§8.1.3). Optional: when unset, packets export unsigned. Provide
@@ -1729,9 +1729,9 @@ async function parseJsonBody<T>(request: Request, maxBytes?: number): Promise<T 
   }
 }
 
-/** Parse a wrangler string var as a boolean flag ("true"/"1", case-insensitive). */
-function isTruthyFlag(value: string | undefined): boolean {
-  const flag = (value ?? '').trim().toLowerCase();
+/** Parse a Wrangler var as a boolean flag ("true"/"1", case-insensitive). */
+function isTruthyFlag(value: string | number | boolean | undefined): boolean {
+  const flag = String(value ?? '').trim().toLowerCase();
   return flag === 'true' || flag === '1';
 }
 
@@ -1744,7 +1744,7 @@ function isTruthyFlag(value: string | undefined): boolean {
  */
 function isHostedCreationClosed(env: Pick<Env, 'ENVIRONMENT' | 'HOSTED_MAINTENANCE'>): boolean {
   if (env.ENVIRONMENT === 'production') {
-    return (env.HOSTED_MAINTENANCE ?? '').trim() !== '0';
+    return String(env.HOSTED_MAINTENANCE ?? '').trim() !== '0';
   }
   return isTruthyFlag(env.HOSTED_MAINTENANCE);
 }

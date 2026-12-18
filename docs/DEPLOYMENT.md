@@ -38,6 +38,7 @@ To revoke the grant at Apify, use Apify's account settings.
 ## Prerequisites
 
 - Node.js 18+
+- Rustup for the backend image decoder build
 - Cloudflare account (Workers, R2, Hyperdrive)
 - MySQL 8+ database
 - `wrangler login`
@@ -46,6 +47,8 @@ To revoke the grant at Apify, use Apify's account settings.
 git clone https://github.com/skyphusion-labs/common-thread
 cd common-thread
 npm install
+rustup toolchain install 1.92.0 --profile minimal --target wasm32-unknown-unknown
+npm run build:image-decoder
 ```
 
 ## 1. Configuration files
@@ -444,15 +447,19 @@ Limit: this grant reaches every Worker script on the account, not only the two
 common-thread scripts. A holder of the token can replace the code of any Worker
 on the account. That code then runs with that Worker's bindings and secrets, so
 the reach is the account's Worker data (databases, buckets, secrets), not only
-scripts. The per-script containment of #398 does not hold for this token. The
-production deploy job also runs `npm ci` and the build next to the token, so
-every dependency in that job has the same reach. Remaining guards:
+scripts. The per-script containment of #398 does not hold for this token. A
+Cloudflare account dedicated to Common Thread would limit this grant to the
+Workers and data in that account. Remaining guards:
 
 - The required reviewers on both production environments: every tag deploy
   needs an approval.
 - The deploy secrets exist only in the two production environments.
-- The organization tag ruleset limits who can create a `v*` tag. Its bypass
-  list is tracked in #486.
+- The `aviation-grade-release-tags-org` ruleset restricts creation of `v*`
+  tags in this repository. The GitHub organization ruleset API listed only
+  organization admins as bypass actors on 2026-12-13 (#486).
+- The production and operator jobs install dependencies with
+  `npm ci --ignore-scripts`. The deploy steps expose the token to Wrangler and
+  the code it runs.
 - The check that the tag commit is on `main` runs in the workflow file AT THE
   TAG, so a tag on a changed workflow can skip it. Before you approve a
   deploy, confirm that the tag commit is on `main`
