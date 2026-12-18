@@ -18,9 +18,9 @@ const X_NOT_SUPPORTED = 'Common Thread does not connect to X collection because 
 const INPUT_BYTE_LIMIT = 64 * 1024;
 const INPUT_MAX_DEPTH = 32;
 // Declared login fields, per pinned Actor. The generic rule below also catches a rename.
-const DECLARED_LOGIN_FIELDS: Readonly<Record<string, readonly string[]>> = {
-  oAuCIx3ItNrs2okjQ: ['sessionToken'], // trudax/reddit-scraper-lite
-};
+// No pinned Actor needs an entry now: trudax/reddit-scraper-lite was dropped because it needs a
+// sessionToken to read a user profile (measured 2026-12-18, common-thread#501).
+const DECLARED_LOGIN_FIELDS: Readonly<Record<string, readonly string[]>> = {};
 // Exact names (after lowercasing and removing - _ and spaces) that mean login material.
 const LOGIN_KEY_EXACT: ReadonlySet<string> = new Set([
   'cookie', 'cookies', 'session', 'sessiontoken', 'sessionid', 'login', 'password', 'passwd', 'auth',

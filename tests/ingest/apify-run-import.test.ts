@@ -221,6 +221,19 @@ it.each([
   expect((await jobs()).results).toEqual([]);
 });
 
+it('refuses a trudax/reddit-scraper-lite run: it cannot read user profiles without a login', async () => {
+  const { dispatch, jobs } = await setup({ platform: 'reddit' });
+  const fetcher = provide([{
+    username: 'example', dataType: 'post', id: 't3_abc', createdAt: date, title: prose,
+    communityName: 'r/release', url: 'https://www.reddit.com/r/release/comments/abc/test/',
+  }], { ...run, actId: 'oAuCIx3ItNrs2okjQ' }, 200, { startUrls: [{ url: 'https://www.reddit.com/user/example/' }], maxItems: 50 });
+  const response = await dispatch();
+  expect(response.status).toBe(422);
+  expect(await response.json()).toMatchObject({ code: 'unsupported_apify_run' });
+  expect(fetcher.mock.calls.some(([url]) => url.pathname.endsWith('/items'))).toBe(false);
+  expect((await jobs()).results).toEqual([]);
+});
+
 const date = '2026-12-03T12:00:00Z';
 const prose = 'This is a public note about the same release. It contains text for our archive fixture.';
 const channel = 'UC1234567890123456789012';
@@ -233,10 +246,10 @@ it.each([
     runInput: { username: ['example'], resultsLimit: 50, onlyPostsNewerThan: '2026-12-01' },
   },
   {
-    platform: 'reddit', actor: 'oAuCIx3ItNrs2okjQ', account: 'example', tool: 'apify-reddit-listing',
+    platform: 'reddit', actor: 'UaMkJSpiRgiJDWVML', account: 'example', tool: 'apify-reddit-listing',
     row: { username: 'example', dataType: 'post', id: 't3_abc', createdAt: date, title: prose, communityName: 'r/release', url: 'https://www.reddit.com/r/release/comments/abc/test/' },
     excluded: { createdAt: undefined, scrapedAt: date },
-    runInput: { startUrls: [{ url: 'https://www.reddit.com/user/example/' }], maxItems: 50, sessionToken: '' },
+    runInput: { startUrls: [{ url: 'https://www.reddit.com/user/example/' }], maxItems: 50 },
   },
   {
     platform: 'bluesky', actor: 'WAJfBnZBYR9mJrk5d', account: 'example.bsky.social', tool: 'apify-bluesky-timeline',
@@ -432,7 +445,7 @@ const secret = 'planted-secret-value-9f3a';
 const stores = (error: unknown) => JSON.stringify(error);
 
 it.each([
-  ['top-level sessionToken on the Reddit Actor', 'oAuCIx3ItNrs2okjQ', { startUrls: [], sessionToken: secret }], // gitleaks:allow synthetic planted value for the no-echo test
+  ['top-level sessionToken', run.actId, { startUrls: [], sessionToken: secret }], // gitleaks:allow synthetic planted value for the no-echo test
   ['nested cookie header', run.actId, { handles: [handle], options: { headers: { Cookie: secret } } }],
   ['cookies array inside startUrls', run.actId, { startUrls: [{ url: 'https://example.com', cookies: [{ name: 'a', value: secret }] }] }],
   ['login flag', run.actId, { login: true }],
@@ -454,7 +467,7 @@ it('does not refuse an empty sessionToken or a false login flag', async () => {
   provide([{
     username: 'example', dataType: 'post', id: 't3_abc', createdAt: date, title: prose,
     communityName: 'r/release', url: 'https://www.reddit.com/r/release/comments/abc/test/',
-  }], { ...run, actId: 'oAuCIx3ItNrs2okjQ' }, 200, { sessionToken: '', login: false, cookies: [], proxyConfiguration: { useApifyProxy: true } });
+  }], { ...run, actId: 'UaMkJSpiRgiJDWVML' }, 200, { sessionToken: '', login: false, cookies: [], proxyConfiguration: { useApifyProxy: true } });
   const response = await dispatch();
   expect(response.status).toBe(200);
   expect((await response.json()).provenance).toMatchObject({ accepted: 1, input_store_modified_at: '2026-12-05T12:00:20.000Z' });
@@ -500,7 +513,7 @@ it('detects login material by rule and stays silent on every pinned Actor input 
     'authorization', 'Bearer', 'token', 'accessToken', 'credentials', 'apiKey', 'api_key', 'csrf', 'csrfToken', 'sid', 'x-auth-token']) {
     expect(findLoginMaterial('OtherActor', { deep: [{ nest: { [key]: 'v' } }] }), key).not.toBeNull();
   }
-  expect(findLoginMaterial('oAuCIx3ItNrs2okjQ', { sessionToken: 'v' })).toBe('sessionToken');
+  expect(findLoginMaterial('OtherActor', { sessionToken: 'v' })).toBe('sessionToken');
   expect(findLoginMaterial('OtherActor', { cookies: {} })).toBeNull();
   expect(findLoginMaterial('OtherActor', { sid: '' })).toBeNull();
   expect(findLoginMaterial('OtherActor', { login: false })).toBeNull();

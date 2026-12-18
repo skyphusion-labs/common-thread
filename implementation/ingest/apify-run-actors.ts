@@ -10,7 +10,6 @@ export type RunPlatform = Exclude<DetectedPlatform, 'twitter'>;
 
 const APIFY_RUN_ACTORS = {
   nH2AHrwxeTRJoN5hX: { platform: 'instagram', project: instagramPost }, // apify/instagram-post-scraper
-  oAuCIx3ItNrs2okjQ: { platform: 'reddit', project: redditActivity }, // trudax/reddit-scraper-lite
   UaMkJSpiRgiJDWVML: { platform: 'reddit', project: redditActivity }, // harshmaur/reddit-user-scraper
   WAJfBnZBYR9mJrk5d: { platform: 'bluesky', project: blueskyPost }, // cryptosignals/bluesky-scraper
   mm751dQreQaigh0aR: { platform: 'mastodon', project: mastodonPost }, // newpo/mastodon-scraper
