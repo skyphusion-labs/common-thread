@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Test suites that never decode an image now load without the Rust image
+  decoder build (#518). Before, any suite that reached `image-decode.ts`
+  (the signing suite, through the Worker entrypoint) failed to load on a seat
+  with no `target/` wasm. When the build is absent and `CI` is unset,
+  `vitest.config.mts` aliases `#image-decoder-wasm` to an inert stand-in, and
+  the decoder suites fail at the first decode. CI builds the decoder first and
+  refuses to start without it.
 - The account, event and response-latency extractor runners now read the
   manifest object once (#517). The stored `manifest_hash_at_run` is the hash
   of the bytes whose entries the run extracted, so an append between two reads

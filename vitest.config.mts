@@ -31,6 +31,32 @@ import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vitest/config';
 import { cloudflareTest } from '@cloudflare/vitest-plugin';
 
+// The image decoder is a Rust build (npm run build:image-decoder). A file that
+// never decodes an image should not need it to LOAD (#518). Only when the build
+// is absent do the projects below resolve `#image-decoder-wasm` to an inert
+// stand-in, so non-decoder suites load and decoder suites fail at the first
+// decode with a clear error. CI always builds the decoder first and must never
+// run against the stand-in, so it refuses to start without the build.
+const imageDecoderWasm = fileURLToPath(
+  new URL(
+    './implementation/collection/image-decoder/target/wasm32-unknown-unknown/release/ct_image_decoder.wasm',
+    import.meta.url,
+  ),
+);
+const imageDecoderBuilt = existsSync(imageDecoderWasm);
+if (!imageDecoderBuilt && process.env.CI) {
+  throw new Error(`Image decoder wasm not built (CI requires it): ${imageDecoderWasm}`);
+}
+const imageDecoderResolve = imageDecoderBuilt
+  ? {}
+  : {
+      resolve: {
+        alias: {
+          '#image-decoder-wasm': fileURLToPath(new URL('./tests/helpers/image-decoder-unbuilt.ts', import.meta.url)),
+        },
+      },
+    };
+
 const testMysqlUrl =
   process.env.TEST_MYSQL_URL ?? 'mysql://root@127.0.0.1:3306/common_thread_test';
 
@@ -201,6 +227,7 @@ export default defineConfig({
     projects: [
       // --- Pure Workers-runtime suites (no mysql2, no node:fs, no DB env) ---
       {
+        ...imageDecoderResolve,
         plugins: [
           cloudflareTest({
             wrangler: { configPath: './wrangler.toml' },
@@ -222,6 +249,7 @@ export default defineConfig({
         },
       },
       {
+        ...imageDecoderResolve,
         plugins: [cloudflareTest({ wrangler: { configPath: './tests/workflows/wrangler.test.toml' } })],
         test: {
           name: 'workflows-proof',
@@ -231,6 +259,7 @@ export default defineConfig({
       },
       // --- Node suites (real MySQL via mysql2; fake R2 + undici MockAgent) ---
       {
+        ...imageDecoderResolve,
         plugins: [cloudflareTest({ wrangler: { configPath: './tests/workflows/attribution/wrangler.test.toml' } })],
         test: {
           name: 'workflows-attribution',
@@ -239,6 +268,7 @@ export default defineConfig({
         },
       },
       {
+        ...imageDecoderResolve,
         plugins: [cloudflareTest({ wrangler: { configPath: './tests/workflows/ingest/wrangler.test.toml' } })],
         test: {
           name: 'workflows-ingest',
@@ -251,6 +281,7 @@ export default defineConfig({
         // workerd-only modules; the node project gets inert stand-ins.
         resolve: {
           alias: {
+            ...imageDecoderResolve.resolve?.alias,
             'cloudflare:workers': fileURLToPath(new URL('./tests/helpers/cloudflare-runtime-stub.ts', import.meta.url)),
             'cloudflare:workflows': fileURLToPath(new URL('./tests/helpers/cloudflare-runtime-stub.ts', import.meta.url)),
           },

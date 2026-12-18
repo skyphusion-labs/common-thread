@@ -53,6 +53,8 @@ npm run keygen
 ```
 
 `npm test` runs Vitest.
+Without the decoder build, every suite still loads, and only the tests that decode an image fail.
+With `CI` set, Vitest refuses to start without the build.
 One project uses the Workers pool.
 One project uses MySQL.
 `npm run typecheck` is not part of the test run.
