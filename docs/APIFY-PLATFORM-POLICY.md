@@ -92,7 +92,6 @@ key-value store at Apify.
 
 - **Login material is refused.** The import answers `422 apify_logged_in_run` and stores nothing
   if the input holds login material. Login material is:
-  - the `sessionToken` input of `trudax/reddit-scraper-lite`, with a value that is not empty;
   - a key at any depth with a login name and a value that is set. A login name is one of
     `cookie`, `cookies`, `session`, `sessionToken`, `sessionId`, `login`, `password`, `passwd`,
     `auth`, `authorization`, `bearer`, `token`, `accessToken`, `credentials`, `apiKey`, `csrf`
@@ -146,7 +145,7 @@ a person who gives false input on purpose. The duty in rule 1 stays with the inv
 | --- | --- | --- |
 | X | Not supported | The X terms prohibit scraping without written consent. Common Thread does not connect to X collection. |
 | Instagram | Supported with a warning | The terms prohibit automated collection without permission. The research tool is limited to qualifying research organizations. |
-| Reddit | Supported with a warning. A run that used `sessionToken` is not supported, and the import refuses it. | The terms prohibit scraping without written consent and reach a person who causes a collection. One pinned Actor accepts a login cookie. |
+| Reddit | Supported with a warning. A run that used `sessionToken` is not supported, and the import refuses it. | The terms prohibit scraping without written consent and reach a person who causes a collection. An Actor that took a login cookie (trudax/reddit-scraper-lite) is no longer accepted. |
 | Bluesky | Supported | The terms that this review read hold no ban on automated collection. The public API serves author feeds with no login. |
 | Mastodon | Supported with a warning | There is no single set of terms. Each instance sets its own. The public API serves public posts with no login. |
 | TikTok | Supported with a warning | The terms prohibit all automated extraction. The research API is limited to qualifying researchers. Many users are minors. |
@@ -220,10 +219,13 @@ the investigator's own account on that platform and a claim by the platform.
   README states that the Actor gets data "using authenticated session cookies". Its input text
   asks for "the value of your 'reddit_session' cookie from a dedicated Reddit account". A run with
   that input is a logged-in collection from an account that accepted the terms, and it gives a
-  Reddit credential to a third party. **Not supported.** Omit `sessionToken`.
-  `harshmaur/reddit-user-scraper` states "no login or cookies".
-- **Enforced by the import.** The import reads the Reddit run's input record. It refuses a run
-  whose `sessionToken` is not empty with `422 apify_logged_in_run`. See
+  Reddit credential to a third party. **Not supported.** Measured 2026-12-18 (build 6.4.3): for a
+  user profile the Actor logs "User profiles require a sessionToken" and returns 0 items, so it
+  cannot supply a user's history without a login. Completed-run import no longer accepts it; a run
+  of it returns `422 unsupported_apify_run`. `harshmaur/reddit-user-scraper` states "no login or
+  cookies".
+- **Enforced by the import.** The import refuses the Actor itself. Its general input check still
+  refuses any run whose input holds login material with `422 apify_logged_in_run`. See
   [How the import refuses a logged-in run](#how-the-import-refuses-a-logged-in-run) for the
   limits of that check.
 - **API alternative.** The Reddit Data API (terms last revised 2026-07-20) has rate limits. Its
