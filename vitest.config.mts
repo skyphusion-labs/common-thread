@@ -148,8 +148,8 @@ const nodeSuites = [
   'tests/deploy/is-release-tag.test.ts',
   // No redirect: 'error' in server-side Worker code (#499): reads sources with node:fs.
   'tests/guards/no-redirect-error.test.ts',
-  // Cloudflare credential placement in deploy.yml (#398): reads the workflow with node:fs.
-  'tests/deploy/workflow-secret-placement.test.ts',
+  // deploy.yml policy on the parsed YAML (#398, #504): reads the workflow with node:fs.
+  'tests/deploy/workflow-policy.test.ts',
   // Pure stylometric unit suites (no Workers runtime / wrangler bindings).
   'tests/extractors/jsd-distributions.test.ts',
   'tests/extractors/code-switching.test.ts',
