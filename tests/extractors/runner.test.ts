@@ -23,7 +23,10 @@ import { runResponseLatencyExtraction } from '../../implementation/extractors/te
 import { TwitterEngagementEventExtractor } from '../../implementation/extractors/network/engagement-events';
 import { CoEngagementTimingExtractor } from '../../implementation/extractors/network/co-engagement-timing';
 import { dhash, dhashToHex } from '../../implementation/extractors/visual/dhash';
-import { phash, phashToHex } from '../../implementation/extractors/visual/phash';
+import {
+  FIXED_POINT_PHASH_PREFIX,
+  fixedPointPhash,
+} from '../../implementation/extractors/visual/fixed-point-phash';
 import {
   addSeedAccount,
   createInvestigation,
@@ -331,7 +334,7 @@ describe('runAccountExtractors', () => {
     const height = 8;
     const rgba = rgba9x8();
     const expectedDhash = dhashToHex(dhash(rgba, width, height));
-    const expectedPhash = phashToHex(phash(rgba, width, height));
+    const expectedPhash = FIXED_POINT_PHASH_PREFIX + fixedPointPhash(rgba, width, height);
 
     const entry = await collectArtifact(env, rgba, {
       source: 'https://twitter.com/alice/profile_images/avatar.png',

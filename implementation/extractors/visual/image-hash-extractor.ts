@@ -57,7 +57,7 @@
  *                         artifact is application/x-rgba8 with
  *                         dimensions sufficient to compute a
  *                         meaningful hash)
- *   ${type}_image_phash  (text, hex 16-char; §6.2.5 second family)
+ *   ${type}_image_phash  (text, "v2:" + hex 16-char fixed-point; §6.2.5 second family)
  *   ${type}_image_width  (numeric)
  *   ${type}_image_height (numeric)
  *   ${type}_image_source_class (text; §4.5.4; only when the collection
@@ -74,7 +74,7 @@ import type {
 } from '../types';
 import type { ManifestEntry } from '../../archive/types';
 import { dhash, dhashToHex } from './dhash';
-import { phash, phashToHex } from './phash';
+import { FIXED_POINT_PHASH_PREFIX, fixedPointPhash } from './fixed-point-phash';
 import { readManifestSourceClass } from './source-class';
 
 const NAME = 'image_hash';
@@ -173,11 +173,13 @@ export class ImageHashExtractor implements AccountFeatureExtractor {
           // Defensive: suppress dhash only
         }
         try {
-          const hash = phash(input.bytes, width, height);
+          // Fixed-point so Node and workerd agree and the value compares with
+          // the corpus extractor, which writes the same v2: feature names.
+          const hash = fixedPointPhash(input.bytes, width, height);
           features.push({
             category: 'visual',
             name: `${imageType}_image_phash`,
-            value: { kind: 'text', value: phashToHex(hash) },
+            value: { kind: 'text', value: FIXED_POINT_PHASH_PREFIX + hash },
           });
         } catch {
           // Defensive: suppress phash only

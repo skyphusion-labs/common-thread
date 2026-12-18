@@ -1,7 +1,8 @@
 import { sha256 } from '../../implementation/archive/hash.ts';
 import { extractDownloadedImageFeatures } from '../../implementation/collection/image-decode.ts';
 import { checkImagePixelCount, readImageDimensions } from '../../implementation/collection/image-dimensions.ts';
-import { fixedPointPhash } from './fixed-point-phash.mjs';
+import { FIXED_POINT_PHASH_PREFIX } from '../../implementation/extractors/visual/fixed-point-phash.ts';
+import { phash, phashToHex } from '../../implementation/extractors/visual/phash.ts';
 
 function decode(module, bytes) {
   const start = performance.now();
@@ -33,7 +34,7 @@ export async function probeImageFeatures(module, bytes) {
   const start = performance.now();
   let decoded = null;
   const dimensions = readImageDimensions(bytes);
-  const { paletteHist, ...features } = await extractDownloadedImageFeatures(bytes, async (input) => {
+  const { paletteHist, ...features } = await extractDownloadedImageFeatures(bytes, (input) => {
     if (!dimensions) throw new Error('Unsupported image dimensions');
     checkImagePixelCount(dimensions);
     decoded = decode(module, input);
@@ -46,15 +47,16 @@ export async function probeImageFeatures(module, bytes) {
 
   // The comparison hashes are probe diagnostics. Exclude them from feature timing.
   let rgbaSha256 = null;
-  let integerPhash = null;
+  let previousPhash = null;
   if (features.decodeStatus === 'decoded') {
     rgbaSha256 = await sha256(decoded.rgba);
-    integerPhash = fixedPointPhash(decoded.rgba, dimensions.width, dimensions.height);
+    previousPhash = phashToHex(phash(decoded.rgba, dimensions.width, dimensions.height));
   }
   return {
     ...features,
     rgbaSha256,
-    integerPhash,
+    phash: previousPhash,
+    integerPhash: features.phash?.slice(FIXED_POINT_PHASH_PREFIX.length) ?? null,
     paletteColors: paletteHist?.size ?? 0,
     featureElapsedMs,
     decodeElapsedMs: decoded?.elapsedMs ?? null,

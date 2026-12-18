@@ -17,7 +17,7 @@ const fixtures = {
   'rocket.jpg': 'c2dd0de7c538df8d111e479619b129464d0269d0ae5fd18ca91d33a7fdfea95c',
 };
 const module = await WebAssembly.compile(await readFile(
-  new URL('target/wasm32-unknown-unknown/release/ct_image_probe.wasm', import.meta.url),
+  new URL('../../implementation/collection/image-decoder/target/wasm32-unknown-unknown/release/ct_image_decoder.wasm', import.meta.url),
 ));
 
 function convert(bytes, ...options) {

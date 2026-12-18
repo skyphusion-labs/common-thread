@@ -254,7 +254,7 @@ export default defineConfig({
         test: {
           name: 'node-db',
           environment: 'node',
-          include: nodeSuites,
+          include: [...nodeSuites, 'tests/collection/image-decode.test.ts'],
           globalSetup: ['./tests/global-setup.ts'],
         },
       },

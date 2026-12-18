@@ -67,10 +67,11 @@ import type {
   ExtractorInput,
   ExtractedFeature,
 } from '../types';
+import { parseVersionedPhash } from './phash';
 import type { ManifestEntry } from '../../archive/types';
 
 export const POSTED_IMAGE_CORPUS_EXTRACTOR_NAME = 'posted_image_corpus';
-const VERSION = '1.1.0';
+const VERSION = '1.2.0';
 
 const CORPUS_MIME = 'application/x-image-hash-corpus';
 
@@ -129,11 +130,8 @@ export class PostedImageCorpusExtractor implements AccountFeatureExtractor {
         }
       }
       const rawP = entry.phash;
-      if (typeof rawP === 'string') {
-        const normalized = rawP.toLowerCase();
-        if (/^[0-9a-f]{16}$/.test(normalized)) {
-          allPhashes.push(normalized);
-        }
+      if (typeof rawP === 'string' && parseVersionedPhash(rawP)) {
+        allPhashes.push(rawP.toLowerCase());
       }
       const rawUrl = entry.url;
       if (typeof rawUrl === 'string' && rawUrl.length > 0) {
@@ -233,7 +231,7 @@ function pushScalarImageFeatures(
   }
 
   const phashHex = readCorpusScalar(first, 'phash');
-  if (phashHex && /^[0-9a-f]{16}$/.test(phashHex)) {
+  if (phashHex && parseVersionedPhash(phashHex)) {
     features.push({
       category: 'visual',
       name: `${imageType}_image_phash`,

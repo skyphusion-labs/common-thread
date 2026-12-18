@@ -8,6 +8,7 @@ Deploy the **backend Worker** (API, extractors, reasoner) and **web Worker**
 ## Prerequisites
 
 - Node.js 18+
+- Rustup for the backend image decoder build
 - Cloudflare account (Workers, R2, Hyperdrive)
 - MySQL 8+ database
 - `wrangler login`
@@ -16,6 +17,8 @@ Deploy the **backend Worker** (API, extractors, reasoner) and **web Worker**
 git clone https://github.com/skyphusion-labs/common-thread
 cd common-thread
 npm install
+rustup toolchain install 1.92.0 --profile minimal --target wasm32-unknown-unknown
+npm run build:image-decoder
 ```
 
 ## 1. Configuration files

@@ -462,21 +462,20 @@ when `INGEST_WORKFLOW` is bound; inline otherwise).
 
 Requires capability token. Requires `status: active`.
 
-Default Twitter ingest in Workers and Node can download image bytes and
-compute SHA-256. Each download has a 15-second limit for headers and body.
-A download that times out contributes no image fingerprint. Default ingest
-does not decode images for dHash, pHash, or palettes. Where the
-runtime provides an image decoder, it decodes only static PNG and JPEG images
-within the four-million-pixel limit. Other formats, including WebP, GIF, and
-animated PNG, keep their SHA-256 byte hash.
+Default Twitter ingest in Workers and Node downloads images with a 15-second
+limit for headers and body and an 8 MiB encoded byte limit. A download that
+times out or exceeds the byte limit contributes no fingerprint. Ingest
+computes SHA-256 for a complete download within these limits.
 
-The selected decoder is the bounded zune build in `bench/image-decoder`. It is
-not part of default ingest yet. It ran on Node 26.14 and on local workerd
-(Wrangler 4.169) with matching decoded bytes. Its limits are 8 MiB of encoded
-input, 4,000,000 pixels, 8,192 pixels on a side, and 48 MiB of WebAssembly
-memory per image. It checks them before it allocates pixels. It accepts only
-8-bit PNG and JPEG that it emits as RGBA. A decline keeps the SHA-256 and
-counts as `decode_failed`. See
+The bounded zune decoder computes dHash, fixed-point pHash, and color palettes
+for static PNG and JPEG with supported pixel layouts. It allows up to 4,000,000
+pixels, 8,192 pixels on each side, 32 JPEG scans, and 48 MiB of WebAssembly
+memory per image. JPEG must end at its end-of-image marker. If the decoder
+declines an image, such as a damaged file or a WebP, GIF, or animated PNG,
+ingest keeps the SHA-256 and counts a `decode_failed`.
+
+New corpus pHash values have a `v2:` prefix. Earlier values are unprefixed.
+Pair extractors compare pHash values only within the same version. See
 [IMAGE-DECODER-EVALUATION.md](IMAGE-DECODER-EVALUATION.md).
 
 The `posted_image_corpus` run records collection coverage in
