@@ -97,22 +97,33 @@ key-value store at Apify.
     `cookie`, `cookies`, `session`, `sessionToken`, `sessionId`, `login`, `password`, `passwd`,
     `auth`, `authorization`, `bearer`, `token`, `accessToken`, `credentials`, `apiKey`, `csrf`
     and `sid`. It is also a name that contains `cookie`, `password`, `passwd`, `sessionId`,
-    `sessionToken`, `accessToken`, `authToken`, `apiKey`, `csrf`, `bearer`, `authorization` or
-    `credential`. Case, `-`, `_` and spaces do not count. A value is set if it is a string, a
-    list or an object that is not empty, or `true`. [API.md](API.md#logged-in-runs-are-refused)
-    holds the rule that the code applies. If this list and API.md differ, API.md is correct.
+    `sessionToken`, `accessToken`, `authToken`, `apiKey`, `csrf`, `bearer`, `authorization`,
+    `authHeader` or `credential`. It is also a name that ends with `token`, `session`, `secret`,
+    `jwt` or `pwd`. Case, `-`, `_` and spaces do not count. A value is set if it is a string, a
+    list or an object that is not empty, a number that is not zero, or `true`.
+  - a `headers` or `payload` field that is set on an item of a `startUrls` list, for every
+    Actor. A public run does not need these fields.
+
+  [API.md](API.md#logged-in-runs-are-refused) holds the rule that the code applies. If this list
+  and API.md differ, API.md is correct.
 - **A run that cannot be checked is refused.** The import answers
   `422 apify_input_unverifiable` if the run has no input record, if the record is larger than
-  64 KiB, or if the record is not a JSON object. The import does not assume that a run with no
-  readable input was a public run.
+  64 KiB, if the record is not a JSON object, or if the record is nested deeper than 32 levels.
+  It gives the same answer for a run that Apify resurrected (`stats.resurrectCount` above 0),
+  because the input of a resurrected run can be replaced before the restart. The import does not
+  assume that a run with no readable input was a public run.
+- **The answer shows key names only.** The import never repeats an input value. A key name that
+  can hold a secret shows as `?`.
 - **An X run is refused.** The import answers `422 apify_x_not_supported` for a run of an X
   Actor and for a request that selects X. See [X](#x).
 
 Limits of this check:
 
-- **It reads key names.** It does not know what an Actor does with a field. A login field with a
-  name that is not in the list passes. A harmless field with a name in the list is refused. Use an
-  Actor input with no such field.
+- **It reads key names.** It does not know what an Actor does with a field, and it does not read
+  string values. A login field with a name that is not in the list passes. A harmless field with
+  a name in the list is refused. Use an Actor input with no such field.
+- **It does not look inside `customLabels`.** The user chooses the key names in that field, so
+  the import skips them. A login that is hidden there is not found.
 - **It cannot see inside the Actor.** An Actor developer can use accounts of its own. The input
   record does not show that.
 - **It reads the record that Apify holds now, not the input that the Actor read.** Apify keeps
