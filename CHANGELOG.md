@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- Store stylometric and temporal feature confidence by sample size (#510).
+  Before, only `post_count` and `token_count` were downgraded for a small
+  sample, so 54 of 57 rows from a 3 post, 252 word sample read `sufficient`.
+  Now a stylometric feature is `sufficient` at 3000 tokens or more, `marginal`
+  from 1000, and `insufficient` below that. A temporal feature is `sufficient`
+  at 24 posts and a 14 day span, `marginal` at 12 posts and 7 days, and
+  `insufficient` below either. Pair features in those two categories take the
+  lowest flag of the account features they read. The paper (section 6.4.1)
+  gives no exact numbers, only "thousands of words" and "dozens to hundreds of
+  posts across weeks"; the floors are a conservative reading of those words
+  (`implementation/extractors/confidence.ts`). The reasoner reads `marginal` and
+  `insufficient` as `degraded`, so a thin sample now reads as degraded. The
+  cap is applied when flags are read (the reasoner, `GET` features, and the
+  evidence packet appendix), from the account's stored `token_count`,
+  `post_count` and `active_span_days`, so it covers every extractor and rows
+  stored before this change, with no re-run. A stylometric or temporal feature
+  of an account with no stored sample size reads `marginal`, not `sufficient`.
 - `GET /verify` and both evidence-packet builders now read the manifest
   object once per decision (#514). The hash, the signature check, the seal
   match and the packet entries all come from that one read, so a writer who

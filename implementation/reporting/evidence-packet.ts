@@ -16,6 +16,7 @@ import { signPacketMarkdown } from './packet-signing';
 import { parseAttributionMetadata } from '../investigations/attribution-metadata';
 import { listAttributionRuns, getAttributionRun } from '../attribution/query';
 import { query, queryOne, resolveDatabase } from '../db';
+import { effectiveConfidence, loadAccountSamples, type AccountSamples } from '../features/sample-cap';
 import { readFeatureValue } from '../schema/db-types';
 import type { InvestigationRow } from '../schema/db-types';
 import { parseSignalId } from '../reasoner/types';
@@ -60,7 +61,8 @@ async function loadProvenanceForFeature(
 async function loadSignalAppendixRow(
   db: ReturnType<typeof resolveDatabase>,
   investigationId: string,
-  signalId: string
+  signalId: string,
+  samples: AccountSamples
 ): Promise<SignalAppendixRow | null> {
   const parsed = parseSignalId(signalId);
   if (!parsed) return null;
@@ -103,7 +105,13 @@ async function loadSignalAppendixRow(
       feature_category: row.feature_category,
       feature_name: row.feature_name,
       value: readFeatureValue(row),
-      confidence_flag: row.confidence_flag,
+      confidence_flag: effectiveConfidence(
+        row.feature_category,
+        row.feature_name,
+        row.confidence_flag,
+        samples,
+        [{ platform: row.platform, account: row.account_identifier }]
+      ),
       extractor_name: row.extractor_name,
       extractor_version: row.extractor_version,
       extracted_at: row.extracted_at,
@@ -152,7 +160,16 @@ async function loadSignalAppendixRow(
       feature_category: row.feature_category,
       feature_name: row.feature_name,
       value: readFeatureValue(row),
-      confidence_flag: row.confidence_flag,
+      confidence_flag: effectiveConfidence(
+        row.feature_category,
+        row.feature_name,
+        row.confidence_flag,
+        samples,
+        [
+          { platform: row.platform_a, account: row.account_a },
+          { platform: row.platform_b, account: row.account_b },
+        ]
+      ),
       extractor_name: row.extractor_name,
       extractor_version: row.extractor_version,
       extracted_at: row.extracted_at,
@@ -217,12 +234,14 @@ async function loadSignalAppendixRow(
 async function loadSignalAppendix(
   db: ReturnType<typeof resolveDatabase>,
   investigationId: string,
-  citedIds: Set<string>
+  citedIds: Set<string>,
+  encKey: CryptoKey | null = null
 ): Promise<{ signalAppendix: SignalAppendixRow[]; missingSignalIds: string[] }> {
   const signalAppendix: SignalAppendixRow[] = [];
   const missingSignalIds: string[] = [];
+  const samples = await loadAccountSamples(db, investigationId, encKey);
   for (const signalId of [...citedIds].sort()) {
-    const row = await loadSignalAppendixRow(db, investigationId, signalId);
+    const row = await loadSignalAppendixRow(db, investigationId, signalId, samples);
     if (row) signalAppendix.push(row);
     else missingSignalIds.push(signalId);
   }
@@ -273,7 +292,7 @@ export async function buildEvidencePacket(
   const generatedAt = new Date().toISOString();
   const citedIds = collectCitedSignalIds(run.output);
   const client = resolveDatabase(db);
-  const { signalAppendix, missingSignalIds } = await loadSignalAppendix(client, investigationId, citedIds);
+  const { signalAppendix, missingSignalIds } = await loadSignalAppendix(client, investigationId, citedIds, encKey);
 
   const artifactHashes = new Set<string>();
   for (const row of signalAppendix) {
@@ -486,7 +505,7 @@ export async function buildInvestigationEvidencePacket(
     });
   }
 
-  const { signalAppendix, missingSignalIds } = await loadSignalAppendix(client, investigationId, citedIds);
+  const { signalAppendix, missingSignalIds } = await loadSignalAppendix(client, investigationId, citedIds, encKey);
 
   const artifactHashes = new Set<string>();
   for (const row of signalAppendix) {

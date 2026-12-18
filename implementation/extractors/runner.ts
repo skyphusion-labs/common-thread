@@ -18,7 +18,7 @@ import { withDatabaseConnection, type DatabaseClient } from '../db';
 import { packFeatureCell } from '../crypto/feature-cells';
 import { inferPlatform } from './platform';
 import type { AccountFeatureExtractor, ExtractedFeature } from './types';
-import { deriveStoredConfidence } from './confidence';
+import { storedConfidencesForAccountBatch } from './confidence';
 import type { FeatureWritePolicyOptions } from './feature-write-policy';
 import { writeAccountFeatureBatch, type FeatureBatchRow } from './feature-batch';
 import { selectManifestEntriesForExtraction } from '../ingest/recollection';
@@ -274,7 +274,9 @@ async function writeAccountFeatures(
   } & FeatureWritePolicyOptions
 ): Promise<number> {
   const rows: FeatureBatchRow[] = [];
-  for (const feature of params.features) {
+  // Sample size caps every stylometric and temporal flag (section 6.4.1; #510).
+  const flags = storedConfidencesForAccountBatch(params.features);
+  for (const [i, feature] of params.features.entries()) {
     rows.push({
       identity: [params.platform, params.account, feature.category, feature.name],
       packed: await packFeatureCell(feature.value, {
@@ -282,8 +284,7 @@ async function writeAccountFeatures(
         investigationId: params.investigationId,
         column: 'account_features.value',
       }),
-      confidenceFlag:
-        feature.confidence ?? deriveStoredConfidence(feature.category, feature.name, feature.value),
+      confidenceFlag: flags[i],
       provenance: [{
         artifact_hash: params.artifactHash,
         manifest_entry_hash: params.manifestEntryHash ?? null,
