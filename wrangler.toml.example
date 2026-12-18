@@ -276,7 +276,8 @@ enabled = true
 # =============================================================================
 # AI_GATEWAY_URL      — optional if users BYOK via web UI
 # ANTHROPIC_API_KEY   — optional if users BYOK via web UI
-# SIGNER_PUBLIC_KEY   — manifest verification
+# SIGNER_PUBLIC_KEY   -- trusted key for manifest signature checks when
+#                        SIGNER_PRIVATE_KEY is unset
 # SIGNER_PRIVATE_KEY  -- in-Worker Ed25519 evidence-packet signing (optional, 8.1.3);
 #                        when unset, packets export unsigned. Never commit.
 # SIGNER_ID           -- optional signer identity recorded in packet signatures

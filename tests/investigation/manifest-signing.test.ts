@@ -278,13 +278,71 @@ describe('manifest signing at seal', () => {
       expect((await verify(id, headers)).keyChecked).toBe(false);
     });
 
-    it('a rotated deployment key makes the old record untrusted', async () => {
+    it('a rotated key: old record untrusted, and allValid reads true after the repeat seal', async () => {
       const oldKey = await generateKeyPair();
       const newKey = await generateKeyPair();
       const { id, headers } = await setup();
       await seal(id, headers, { ...env, SIGNER_PRIVATE_KEY: oldKey.privateKey });
-      const v = await verify(id, headers, { ...env, SIGNER_PRIVATE_KEY: newKey.privateKey });
-      expect(v).toMatchObject({ untrustedSignatures: 1, allValid: false });
+      const e = { ...env, SIGNER_PRIVATE_KEY: newKey.privateKey };
+      expect(await verify(id, headers, e)).toMatchObject({ untrustedSignatures: 1, validSignatures: 0, allValid: false });
+
+      expect((await seal(id, headers, e)).body.manifest_signature).toBe('signed');
+      expect(await verify(id, headers, e)).toMatchObject({
+        totalSignatures: 2,
+        validSignatures: 1,
+        untrustedSignatures: 1,
+        allValid: true,
+      });
+    });
+
+    it('swapping sealed B manifest and sidecar over A does not read valid for A', async () => {
+      const dep = await generateKeyPair();
+      const e = { ...env, SIGNER_PRIVATE_KEY: dep.privateKey };
+      const a = await setup();
+      const b = await setup();
+      await env.ARCHIVE.put(investigationManifestPath(b.id), new TextEncoder().encode(line(b.id, 5)));
+      await seal(a.id, a.headers, e);
+      await seal(b.id, b.headers, e);
+      expect((await verify(a.id, a.headers, e)).allValid).toBe(true);
+
+      for (const path of [investigationManifestPath(b.id), investigationSignaturesPath(b.id)]) {
+        const bytes = new Uint8Array(await (await env.ARCHIVE.get(path))!.arrayBuffer());
+        await env.ARCHIVE.put(path.replace(b.id, a.id), bytes);
+      }
+      expect(await verify(a.id, a.headers, e)).toMatchObject({
+        matchesSeal: false,
+        validSignatures: 0,
+        allValid: false,
+      });
+    });
+
+    it('with no private key, SIGNER_PUBLIC_KEY is the trusted key', async () => {
+      const dep = await generateKeyPair();
+      const attacker = await generateKeyPair();
+      const { id, headers } = await setup();
+      await seal(id, headers, { ...env, SIGNER_PRIVATE_KEY: dep.privateKey });
+      const pub = { ...env, SIGNER_PUBLIC_KEY: dep.publicKey };
+      expect(await verify(id, headers, pub)).toMatchObject({ keyChecked: true, allValid: true });
+      const other = { ...env, SIGNER_PUBLIC_KEY: attacker.publicKey };
+      expect(await verify(id, headers, other)).toMatchObject({
+        keyChecked: true,
+        untrustedSignatures: 1,
+        allValid: false,
+      });
+    });
+
+    it('a malformed key is reported, not read as no key', async () => {
+      const dep = await generateKeyPair();
+      const { id, headers } = await setup();
+      await seal(id, headers, { ...env, SIGNER_PRIVATE_KEY: dep.privateKey });
+      const bad = await verify(id, headers, { ...env, SIGNER_PRIVATE_KEY: 'c2hvcnQ=' });
+      expect(bad).toMatchObject({ keyError: true, keyChecked: false });
+      const fallback = await verify(id, headers, {
+        ...env,
+        SIGNER_PRIVATE_KEY: 'c2hvcnQ=',
+        SIGNER_PUBLIC_KEY: dep.publicKey,
+      });
+      expect(fallback).toMatchObject({ keyError: true, keyChecked: true, allValid: true });
     });
   });
 
@@ -356,6 +414,26 @@ describe('manifest signing at seal', () => {
         });
         expect(await get(path, env)).toMatchObject({ key_checked: false });
       }
+    });
+
+    it('a packet for A does not count B swapped manifest and sidecar', async () => {
+      const dep = await generateKeyPair();
+      const e = { ...env, SIGNER_PRIVATE_KEY: dep.privateKey };
+      const a = await setup();
+      const b = await setup();
+      await env.ARCHIVE.put(investigationManifestPath(b.id), new TextEncoder().encode(line(b.id, 5)));
+      await addRun(a.id);
+      await seal(a.id, a.headers, e);
+      await seal(b.id, b.headers, e);
+      for (const path of [investigationManifestPath(b.id), investigationSignaturesPath(b.id)]) {
+        const bytes = new Uint8Array(await (await env.ARCHIVE.get(path))!.arrayBuffer());
+        await env.ARCHIVE.put(path.replace(b.id, a.id), bytes);
+      }
+      const status = (await packet(a.id, a.headers, e)).manifest_signature_status as unknown as {
+        valid_signatures: number;
+        matches_seal: boolean;
+      };
+      expect(status).toMatchObject({ valid_signatures: 0, matches_seal: false });
     });
 
     it('does not sign the open manifest of an active investigation', async () => {

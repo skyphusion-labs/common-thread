@@ -26,7 +26,7 @@ export { ManifestCoordinator } from '../archive/manifest-coordinator';
 export { AttributionWorkflow } from '../attribution/workflow';
 // Workflow that runs ingest (#379). Same export rule.
 export { IngestWorkflow } from '../ingest/workflow';
-import { ManifestSigner, classifyManifestSignatures } from '../archive/signing';
+import { ManifestSigner, classifyManifestSignatures, manifestSha256 } from '../archive/signing';
 import { execute, query, queryOne, readCommittedRow, resolveDatabase } from '../db';
 import type { InvestigationRow } from '../schema/db-types';
 import {
@@ -901,18 +901,26 @@ async function handleVerify(ctx: RouteContext): Promise<Response> {
     investigationId,
   }).verifyAll();
 
-  // With a deployment key, only a record by that key counts. A valid record by
-  // another key is reported as untrusted: a bucket write can add one. With no
-  // key the Worker has nothing to compare to, and says so (keyChecked false).
-  const status = await classifyManifestSignatures(results, env.SIGNER_PRIVATE_KEY);
+  // A record counts only if the current manifest hash equals the hash stored
+  // at seal (MySQL, outside the bucket) and, when a key is known, it is by that
+  // key (SIGNER_PRIVATE_KEY, else SIGNER_PUBLIC_KEY). See classifyManifestSignatures.
+  const status = await classifyManifestSignatures(results, {
+    privateKey: env.SIGNER_PRIVATE_KEY,
+    publicKey: env.SIGNER_PUBLIC_KEY,
+    currentManifestHash: await manifestSha256(env.ARCHIVE, investigationId),
+    sealedManifestHash: ctx.auth?.sealed_manifest_sha256,
+  });
 
   return jsonResponse({
     investigationId,
     keyChecked: status.keyChecked,
+    keyError: status.keyError,
+    matchesSeal: status.matchesSeal,
     totalSignatures: results.length,
     validSignatures: status.trustedCount,
     untrustedSignatures: status.untrustedCount,
-    allValid: results.length > 0 && status.trustedCount === results.length,
+    allValid: status.allValid,
+    reasons: results.map((r, i) => ({ signerId: r.signature.signerId, valid: status.trusted[i], reason: status.reasons[i] })),
   });
 }
 
@@ -1387,6 +1395,7 @@ async function handleInvestigationPacket(ctx: RouteContext): Promise<Response> {
       packetSigner: env.SIGNER_PRIVATE_KEY
         ? { privateKey: env.SIGNER_PRIVATE_KEY, signerId: env.SIGNER_ID }
         : undefined,
+      manifestTrust: { privateKey: env.SIGNER_PRIVATE_KEY, publicKey: env.SIGNER_PUBLIC_KEY },
     },
     encKey
   );
@@ -1430,7 +1439,8 @@ async function handlePacket(ctx: RouteContext): Promise<Response> {
     env.SIGNER_PRIVATE_KEY
       ? { privateKey: env.SIGNER_PRIVATE_KEY, signerId: env.SIGNER_ID }
       : undefined,
-    encKey
+    encKey,
+    { privateKey: env.SIGNER_PRIVATE_KEY, publicKey: env.SIGNER_PUBLIC_KEY }
   );
   if (!packet) {
     return jsonResponse({ error: `Attribution run not found: ${runId}` }, 404);

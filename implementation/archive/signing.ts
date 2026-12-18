@@ -596,37 +596,99 @@ export class ManifestSigner {
   }
 }
 
+export interface ManifestTrust {
+  /** SIGNER_PRIVATE_KEY. Its public key is the trusted key when it is usable. */
+  privateKey?: string;
+  /** SIGNER_PUBLIC_KEY. The trusted key when there is no usable private key. */
+  publicKey?: string;
+}
+
+export interface ManifestSignatureClassification {
+  /** A trusted key was compared. False only with no usable key at all. */
+  keyChecked: boolean;
+  /** A key was set but is malformed. It is not silently treated as unset. */
+  keyError: boolean;
+  /** A manifest hash was stored at seal for this investigation. */
+  sealStored: boolean;
+  /** The current manifest hash equals the stored seal hash. */
+  matchesSeal: boolean;
+  trustedCount: number;
+  /** Valid records by a key other than the trusted key. */
+  untrustedCount: number;
+  /** Per record: valid, matches the seal, and by the trusted key (if any). */
+  trusted: boolean[];
+  /** Per record: why it does not count, if it does not. */
+  reasons: Array<string | undefined>;
+  /** At least one trusted record, and every other record is valid but by another key. */
+  allValid: boolean;
+}
+
+function usablePublicKey(b64: string): string | null {
+  try {
+    return base64ToBytes(b64).length === 32 ? b64 : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
- * Apply the deployment-key rule to manifest verification results. With a
- * private key, only a valid record by its public key is trusted; a valid record
- * by another key is untrusted (a bucket write can add one). With no usable key
- * nothing is compared: `keyChecked` is false and every valid record is trusted.
- * Used by GET /verify and by both evidence-packet builders.
+ * Decide which manifest signature records count. Used by GET /verify and by
+ * both evidence-packet builders.
+ *
+ * A record counts only when all hold: it verifies; the current manifest hash
+ * equals the hash stored at seal (outside the bucket, so a bucket writer cannot
+ * change it); and, when a trusted key is known, it is by that key. The trusted
+ * key is the public key of SIGNER_PRIVATE_KEY, else SIGNER_PUBLIC_KEY. With
+ * neither, no key is compared (`keyChecked` false). A row with no stored hash
+ * counts nothing.
+ *
+ * `allValid` stays true after a key rotation: old-key records that still verify
+ * are untrusted, and they do not fail it. A record that does not verify does.
  */
 export async function classifyManifestSignatures(
   results: VerificationResult[],
-  deploymentPrivateKey?: string
-): Promise<{
-  keyChecked: boolean;
-  trustedCount: number;
-  untrustedCount: number;
-  trusted: boolean[];
-}> {
-  let deploymentKey: string | null = null;
-  if (deploymentPrivateKey) {
+  input: ManifestTrust & { currentManifestHash: string; sealedManifestHash?: string | null }
+): Promise<ManifestSignatureClassification> {
+  let trustedKey: string | null = null;
+  let keyError = false;
+  if (input.privateKey) {
     try {
-      deploymentKey = await derivePublicKey(deploymentPrivateKey);
+      trustedKey = await derivePublicKey(input.privateKey);
     } catch {
-      deploymentKey = null;
+      keyError = true;
     }
   }
-  const trusted = results.map(
-    (r) => r.valid && (deploymentKey === null || r.signature.publicKey === deploymentKey)
+  if (trustedKey === null && input.publicKey) {
+    trustedKey = usablePublicKey(input.publicKey);
+    if (trustedKey === null) keyError = true;
+  }
+
+  const sealStored = !!input.sealedManifestHash;
+  const matchesSeal = sealStored && input.currentManifestHash === input.sealedManifestHash;
+  const otherKey = results.map(
+    (r) => trustedKey !== null && r.signature.publicKey !== trustedKey
   );
+  const trusted = results.map((r, i) => r.valid && matchesSeal && !otherKey[i]);
+  const reasons = results.map((r, i) => {
+    if (trusted[i]) return undefined;
+    if (!r.valid) return r.reason;
+    if (!sealStored) return 'No manifest hash was stored at seal';
+    if (!matchesSeal) return 'Manifest differs from the hash stored at seal';
+    return 'Signed by a key other than the trusted key';
+  });
+  const trustedCount = trusted.filter(Boolean).length;
   return {
-    keyChecked: deploymentKey !== null,
-    trustedCount: trusted.filter(Boolean).length,
-    untrustedCount: results.filter((r, i) => r.valid && !trusted[i]).length,
+    keyChecked: trustedKey !== null,
+    keyError,
+    sealStored,
+    matchesSeal,
+    trustedCount,
+    untrustedCount: results.filter((r, i) => r.valid && otherKey[i]).length,
     trusted,
+    reasons,
+    allValid:
+      matchesSeal &&
+      trustedCount > 0 &&
+      results.every((r, i) => trusted[i] || (r.valid && otherKey[i])),
   };
 }
