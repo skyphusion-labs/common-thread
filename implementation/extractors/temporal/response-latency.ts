@@ -74,7 +74,12 @@ export async function runResponseLatencyExtraction(
     investigationId: options.investigationId,
     encKey: options.encKey ?? null,
   });
-  const manifestHash = (await manifest.manifestHash()) ?? '';
+  // One read: the stored hash is of the bytes whose entries the run extracts.
+  const snapshot = await manifest.snapshot({
+    investigationId: options.investigationId,
+    status: 'present',
+  });
+  const manifestHash = snapshot.present ? snapshot.sha256 : '';
   const startedAt = new Date().toISOString();
 
   const begun = await beginRun(env.DB, {
@@ -91,10 +96,7 @@ export async function runResponseLatencyExtraction(
   const extractorRunId = begun.id;
 
   const archive = openArchiveStore(env.ARCHIVE, options.investigationId, options.encKey);
-  const entries = await manifest.list({
-    investigationId: options.investigationId,
-    status: 'present',
-  });
+  const entries = snapshot.entries;
 
   const filter = options.accountFilter ? new Set(options.accountFilter) : null;
   let featuresWritten = 0;

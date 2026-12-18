@@ -40,6 +40,8 @@ import {
   unscoped,
 } from '../helpers/db';
 import { testDb } from '../helpers/test-env';
+import { investigationManifestPath } from '../../implementation/archive/paths';
+import { manifestSha256 } from '../../implementation/archive/signing';
 
 const SAMPLE_PROFILE = {
   id: '1234567890',
@@ -825,5 +827,74 @@ describe('read-time sample cap for standalone stylometric extractors (#510)', ()
     expect(pair.find((f) => f.feature_name.startsWith('typo_error'))?.confidence_flag).toBe(
       'sufficient'
     );
+  });
+});
+
+// #517: the stored manifest_hash_at_run must be the hash of the bytes whose
+// entries the run extracted. A bucket that returns other bytes on the second
+// manifest read exposes a runner that reads twice.
+describe('single manifest read per extractor run (#517)', () => {
+  function flipping(real: typeof env.ARCHIVE, path: string, flipped: Uint8Array) {
+    const state = { manifestReads: 0 };
+    const bucket = new Proxy(real, {
+      get(target, prop, receiver) {
+        if (prop === 'get') {
+          return async (key: string) => {
+            if (key !== path) return target.get(key);
+            state.manifestReads += 1;
+            if (state.manifestReads === 1) return target.get(key);
+            return {
+              arrayBuffer: async () => flipped.slice().buffer as ArrayBuffer,
+              text: async () => new TextDecoder().decode(flipped),
+            };
+          };
+        }
+        const v = Reflect.get(target, prop, receiver);
+        return typeof v === 'function' ? v.bind(target) : v;
+      },
+    }) as typeof env.ARCHIVE;
+    return { bucket, state };
+  }
+
+  const runners: { name: string; run: (e: RunnerEnv, o: JobOptions) => Promise<unknown> }[] = [
+    { name: 'runAccountExtractors', run: accountRunner },
+    { name: 'runEventExtractors', run: eventRunner },
+    { name: 'runResponseLatencyExtraction', run: runResponseLatencyExtraction },
+  ];
+
+  it.each(runners)('$name reads the manifest once and stores the hash of the bytes it extracted', async ({ run }) => {
+    const investigationId = `single-read-${crypto.randomUUID()}`;
+    const db = testDb();
+    await createInvestigation(db, {
+      id: investigationId,
+      metadata: { triggering_events: [{ id: 'fixture', timestamp: '2026-01-01T00:00:00.000Z' }] },
+    });
+    const account = 'operator2024';
+    await addSeedAccount(db, { investigationId, platform: 'twitter', account });
+    const metadata = { investigationId, account, toolVersion: '1.0.0', mimeType: 'application/json' };
+    await collectArtifact(env, new TextEncoder().encode(JSON.stringify({
+      ...SAMPLE_PROFILE, username: account,
+    })), { ...metadata, source: `https://twitter.com/${account}`, tool: 'twitter-scraper' });
+    await collectArtifact(env, new TextEncoder().encode(JSON.stringify([{
+      id: 'post-0',
+      createdAt: new Date(Date.UTC(2026, 0, 1, 12, 0)).toISOString(),
+      inReplyToId: 'shared-post',
+      inReplyToUsername: 'news_outlet',
+      text: 'Fixture reply',
+    }])), { ...metadata, source: `https://twitter.com/${account}/timeline`, tool: 'apify-twitter-timeline' });
+
+    const path = investigationManifestPath(investigationId);
+    const realHash = await manifestSha256(env.ARCHIVE, investigationId);
+    const f = flipping(env.ARCHIVE, path, new TextEncoder().encode('\n'));
+    await run({ DB: db, ARCHIVE: f.bucket }, { investigationId });
+
+    expect(f.state.manifestReads).toBe(1);
+    const runs = await db.prepare(
+      'SELECT manifest_hash_at_run, output_feature_count FROM extractor_runs WHERE investigation_id = ?'
+    ).bind(investigationId).all<{ manifest_hash_at_run: string; output_feature_count: number }>();
+    expect(runs.results?.length).toBeGreaterThan(0);
+    for (const r of runs.results ?? []) expect(r.manifest_hash_at_run).toBe(realHash);
+    // Entries came from the first (real) bytes, not the flipped empty ones.
+    expect(runs.results?.some((r) => r.output_feature_count > 0)).toBe(true);
   });
 });
