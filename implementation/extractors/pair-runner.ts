@@ -36,7 +36,7 @@ import { withDatabaseConnection, type DatabaseClient } from '../db';
 import type { PairFeatureExtractor, AccountFeatureMap } from './pair-types';
 import type { ExtractedFeature } from './types';
 import type { FeatureValue } from '../schema/db-types';
-import { deriveStoredConfidence } from './confidence';
+import { deriveStoredConfidence, worseConfidence, type StoredFeatureConfidence } from './confidence';
 import {
   collectPairProvenance,
   loadFeatureProvenance,
@@ -95,6 +95,7 @@ interface AccountFeatureRow {
   feature_value_numeric: number | null;
   feature_value_json: string | null;
   account_feature_id: number;
+  confidence_flag: string | null;
 }
 
 interface PlatformedAccount {
@@ -197,6 +198,9 @@ async function runPairExtractorsOnConnection(
       // Group by platform+account: key → Map<feature_name, FeatureValue>
       const accountFeatures = new Map<string, AccountFeatureMap>();
       const accountFeatureIds = new Map<string, Map<string, number>>();
+      // Stored flag of each account feature, so a pair feature built from a
+      // thin sample is not stored sufficient (section 6.4.1; #510).
+      const accountFlags = new Map<string, Map<string, StoredFeatureConfidence>>();
       const cellCtx = {
         key: options.encKey ?? null,
         investigationId: options.investigationId,
@@ -230,6 +234,19 @@ async function runPairExtractorsOnConnection(
           accountFeatureIds.set(key, idMap);
         }
         idMap.set(row.feature_name, row.account_feature_id);
+
+        if (
+          row.confidence_flag === 'sufficient' ||
+          row.confidence_flag === 'marginal' ||
+          row.confidence_flag === 'insufficient'
+        ) {
+          let flagMap = accountFlags.get(key);
+          if (!flagMap) {
+            flagMap = new Map();
+            accountFlags.set(key, flagMap);
+          }
+          flagMap.set(row.feature_name, row.confidence_flag);
+        }
       }
 
       const ready = candidatesWithPlatforms.filter(candidate => {
@@ -335,7 +352,21 @@ async function runPairExtractorsOnConnection(
             ...contributingIds.get(candidateKey(canonRight))!,
           ]);
 
+          // Worst stored flag among the required account features of both
+          // accounts. It caps stylometric and temporal pair features only.
+          let sampleFlag: StoredFeatureConfidence = 'sufficient';
+          for (const side of [canonLeft, canonRight]) {
+            const flagMap = accountFlags.get(candidateKey(side));
+            for (const name of extractor.requiredAccountFeatures) {
+              const f = flagMap?.get(name);
+              if (f) sampleFlag = worseConfidence(sampleFlag, f);
+            }
+          }
+
           for (const feature of pairFeatures) {
+            const derived =
+              feature.confidence ??
+              deriveStoredConfidence(feature.category, feature.name, feature.value);
             pending.push({
               identity: [platformA, platformB, a, b, feature.category, feature.name],
               packed: await packFeatureCell(feature.value, {
@@ -344,8 +375,9 @@ async function runPairExtractorsOnConnection(
                 column: 'pair_features.value',
               }),
               confidenceFlag:
-                feature.confidence ??
-                deriveStoredConfidence(feature.category, feature.name, feature.value),
+                feature.category === 'stylometric' || feature.category === 'temporal'
+                  ? worseConfidence(derived, sampleFlag)
+                  : derived,
               provenance: artifactHashes,
             });
           }
@@ -498,7 +530,8 @@ async function loadAccountFeatures(
       feature_value_text,
       feature_value_numeric,
       feature_value_json,
-      id AS account_feature_id
+      id AS account_feature_id,
+      confidence_flag
     FROM account_features
     WHERE investigation_id = ?
       AND superseded_at IS NULL

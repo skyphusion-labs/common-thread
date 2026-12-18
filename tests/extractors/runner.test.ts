@@ -20,6 +20,8 @@ import { runPairExtractors } from '../../implementation/extractors/pair-runner';
 import { runEventExtractors } from '../../implementation/extractors/event-runner';
 import { runEngagementPairExtractors } from '../../implementation/extractors/engagement-pair-runner';
 import { runResponseLatencyExtraction } from '../../implementation/extractors/temporal/response-latency';
+import { BurrowsDeltaExtractor } from '../../implementation/extractors/stylometric/burrows-delta';
+import { FUNCTION_WORD_VECTOR_LENGTH } from '../../implementation/extractors/stylometric/function-words';
 import { TwitterEngagementEventExtractor } from '../../implementation/extractors/network/engagement-events';
 import { CoEngagementTimingExtractor } from '../../implementation/extractors/network/co-engagement-timing';
 import { dhash, dhashToHex } from '../../implementation/extractors/visual/dhash';
@@ -383,6 +385,58 @@ describe('runAccountExtractors', () => {
 });
 
 describe('runPairExtractors', () => {
+  it.each([
+    ['marginal', 'marginal'],
+    ['sufficient', 'sufficient'],
+  ] as const)(
+    'caps a stylometric pair feature by the account flags (accounts %s => pair %s) (#510)',
+    async (accountFlag, expected) => {
+      const investigationId = `pair-sample-cap-${crypto.randomUUID()}`;
+      const db = unscoped(testDb());
+      await createInvestigation(db, { id: investigationId });
+      for (const account of ['alice', 'bob']) {
+        await addSeedAccount(db, { investigationId, platform: 'twitter', account });
+        await insertAccountFeature(db, {
+          investigationId,
+          platform: 'twitter',
+          account,
+          category: 'stylometric',
+          name: 'function_word_frequencies',
+          value: {
+            kind: 'json',
+            value: Array.from({ length: FUNCTION_WORD_VECTOR_LENGTH }, (_, i) =>
+              (i + (account === 'alice' ? 1 : 2)) / 1000
+            ),
+          },
+          confidenceFlag: accountFlag,
+        });
+      }
+
+      await collectArtifact(env, new TextEncoder().encode('{}'), {
+        source: 'https://example.com/manifest-seed',
+        investigationId,
+        account: 'manifest-seed',
+        tool: 'test',
+        toolVersion: '1.0.0',
+        mimeType: 'application/json',
+      });
+
+      await runPairExtractors(
+        { DB: testDb(), ARCHIVE: env.ARCHIVE },
+        { investigationId, extractors: [new BurrowsDeltaExtractor()] }
+      );
+
+      const row = await db
+        .prepare(
+          `SELECT confidence_flag FROM pair_features
+           WHERE investigation_id = ? AND feature_name = 'burrows_delta'`
+        )
+        .bind(investigationId)
+        .first<{ confidence_flag: string }>();
+      expect(row?.confidence_flag).toBe(expected);
+    }
+  );
+
   it('writes canonical pair features with platform columns', async () => {
     const investigationId = `extractor-pair-${Date.now()}`;
     await createInvestigation(testDb(), { id: investigationId });

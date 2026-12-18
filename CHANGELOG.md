@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- Store stylometric and temporal feature confidence by sample size (#510).
+  Before, only `post_count` and `token_count` were downgraded for a small
+  sample, so 54 of 57 rows from a 3 post, 252 word sample read `sufficient`.
+  Now a stylometric feature is `sufficient` at 3000 tokens or more, `marginal`
+  from 1000, and `insufficient` below that. A temporal feature is `sufficient`
+  at 24 posts and a 14 day span, `marginal` at 12 posts and 7 days, and
+  `insufficient` below either. Pair features in those two categories take the
+  lowest flag of the account features they read. The paper (section 6.4.1)
+  gives no exact numbers, only "thousands of words" and "dozens to hundreds of
+  posts across weeks"; the floors are a conservative reading of those words
+  (`implementation/extractors/confidence.ts`). The reasoner reads `marginal` and
+  `insufficient` as `degraded`, so a thin sample now reads as degraded. Rows
+  already stored keep their old flags until you run the extractors again.
 - Sign the manifest when an investigation is sealed, with `SIGNER_PRIVATE_KEY`
   and `SIGNER_ID` (#511). A repeat seal, or a packet built for a sealed
   investigation, signs if no valid signature by that key covers the manifest.
