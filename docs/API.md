@@ -761,7 +761,7 @@ Build an evidence packet for one attribution run.
 |-------|----------|
 | _(default)_ | JSON packet (`format_version`, `cover`, `narrative`, `signal_appendix`, `manifest_extract`, `methodology_metadata`, `markdown`, `packet_signature`, …) |
 | `format=markdown` | `text/markdown` body |
-| `format=pdf` | `application/pdf` (PDF/A-2b via `containers/pdf-worker/`; requires `PDF_WORKER_URL` on VPC) |
+| `format=pdf` | `application/pdf` (rendered with PDF/A-2b settings by `containers/pdf-worker/`; conformance is not guaranteed, see [PDF-A.md](PDF-A.md); requires `PDF_WORKER_URL` on VPC) |
 
 **Response `503`** for `format=pdf` when PDF container is not configured.
 
@@ -799,6 +799,10 @@ List manifest entries for one investigation. Requires capability token.
 
 List manifest signature records for one investigation. Requires capability token.
 
+The Worker has no route that signs a manifest. Records exist only if an operator
+wrote them with `ManifestSigner` (`implementation/archive/signing.ts`). Without
+any, the list is empty.
+
 | Query | Description |
 |-------|-------------|
 | `investigation` | Investigation ID (**required**) |
@@ -806,6 +810,10 @@ List manifest signature records for one investigation. Requires capability token
 ### `GET /verify`
 
 Verify manifest signatures for one investigation. Requires capability token.
+
+Each signature is checked against the manifest as it is now. `allValid` is
+`false` when there are no signatures, which is the normal state because the
+Worker never writes one. It does not check the archived artifact bytes.
 
 | Query | Description |
 |-------|-------------|
@@ -842,7 +850,7 @@ The ingest container and the remote manifest append route were removed in #379
 | Method | Path | Description |
 |--------|------|-------------|
 | `GET` | `/health` | Health check |
-| `POST` | `/render` | HTML → PDF/A-2b (`PdfRenderHandoff`) |
+| `POST` | `/render` | HTML → PDF with PDF/A-2b settings (`PdfRenderHandoff`; conformance not guaranteed) |
 
 Configured via `PDF_WORKER_URL` (e.g. `http://json-pdf:8081/render`) and
 `VPC_PDF` binding (`common-thread-pdf`). Auth: `PDF_SECRET` (required).

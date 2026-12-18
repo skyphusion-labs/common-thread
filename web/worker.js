@@ -825,8 +825,8 @@ async function runAttribution() {
       // Server-creds path: a job was queued. Poll it to a terminal state.
       state.attributionJobId = data.jobId || null;
       body.textContent = JSON.stringify(data, null, 2) +
-        '\\n\\nQueued server-side. Polling for completion; you can safely leave this tab, ' +
-        'the results land under Results regardless.';
+        '\\n\\nQueued server-side. Polling for completion; you can leave this tab. ' +
+        'A completed run appears under Results.';
       if (state.attributionJobId) {
         showAlert('Attribution queued (job ' + state.attributionJobId + ').', 'success');
         await pollAttributionJob();
@@ -900,8 +900,8 @@ async function pollAttributionJob() {
     var status = job && job.status;
     if (btn) btn.textContent = status === 'running' ? 'Running…' : 'Queued…';
     body.textContent = JSON.stringify(data, null, 2) +
-      '\\n\\nPolling every ' + Math.round(interval / 1000) + 's; safe to leave this tab, ' +
-      'results land under Results.';
+      '\\n\\nPolling every ' + Math.round(interval / 1000) + 's; you can leave this tab. ' +
+      'A completed run appears under Results.';
     if (status === 'completed' || status === 'failed') {
       state.attributionJobId = null; // terminal: stop tracking this job
       if (status === 'completed') {

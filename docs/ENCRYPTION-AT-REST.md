@@ -13,8 +13,8 @@ implementation contract for paper §3.5; read them together.
   while a request holds the derived key in memory; the structural metadata that
   stays plaintext by design (which public accounts were examined, the coarse
   confidence band, timestamps). The object key still contains the plaintext
-  SHA-256, so a host can test whether a known artifact was stored. The host
-  cannot read the bytes.
+  SHA-256, so a host can test whether a known artifact was stored. The stored
+  bytes cannot be read without the token.
 - **No recovery.** The investigation access token is the only key material.
   Losing it makes an encrypted investigation permanently unreadable. There is no
   operator escrow. An operator who needs recovery must escrow the token out of
@@ -229,7 +229,8 @@ Idempotency (a retried or replayed step writes nothing twice):
   (job, step, extractor) (migration 0024): a replay skips a completed run, and
   for an unfinished run it supersedes that run's feature rows and redoes it, so
   the active rows equal a clean run. Superseded rows of a failed attempt stay as
-  history (paper §8.1: rows are superseded, never deleted).
+  history (paper §8.1: a replay supersedes rows and does not delete them). Purging
+  an investigation deletes its rows.
 - **R2:** artifacts are content-addressed, so a replayed put writes the same key.
 
 The job's clock is its creation time, fixed at claim, so a replay stamps the
