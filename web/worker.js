@@ -25,10 +25,15 @@ const APP_JS = `var state = {
   ingestJobId: null,
   attributionJobId: null,
   attributionPolling: false,
+  attributionSubmitting: false,
+  attributionProvider: 'anthropic',
   settings: {
     backendUrl: '',
     aiGatewayUrl: '',
     anthropicApiKey: '',
+    openaiApiKey: '',
+    openaiGatewayUrl: '',
+    openaiCfAigToken: '',
     cfAigToken: '',
     rememberKeys: false,
   },
@@ -42,17 +47,22 @@ var PUBLIC_BYOK_ONLY = __PUBLIC_BYOK_ONLY__;
 // Public hosted tier only. When true, Create does not call the API and a
 // Worker GET / 200 is not reported as a healthy backend.
 var HOSTED_MAINTENANCE = __HOSTED_MAINTENANCE__;
+var HAS_BACKEND_BINDING = __HAS_BACKEND_BINDING__;
 
 function loadSettingsFromStorage() {
   try {
     var raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return;
     var parsed = JSON.parse(raw);
-    state.settings.backendUrl = parsed.backendUrl || '';
+    state.settings.backendUrl = HAS_BACKEND_BINDING ? '' : (parsed.backendUrl || '');
     state.settings.aiGatewayUrl = parsed.aiGatewayUrl || '';
+    state.settings.openaiGatewayUrl = parsed.openaiGatewayUrl || '';
+    state.attributionProvider = parsed.attributionProvider === 'openai' ? 'openai' : 'anthropic';
     state.settings.rememberKeys = Boolean(parsed.rememberKeys);
     if (parsed.rememberKeys) {
       state.settings.anthropicApiKey = parsed.anthropicApiKey || '';
+      state.settings.openaiApiKey = parsed.openaiApiKey || '';
+      state.settings.openaiCfAigToken = parsed.openaiCfAigToken || '';
       state.settings.cfAigToken = parsed.cfAigToken || '';
     }
   } catch (e) {
@@ -64,6 +74,10 @@ function applySettingsToForm() {
   document.getElementById('backend-url').value = state.settings.backendUrl;
   document.getElementById('ai-gateway-url').value = state.settings.aiGatewayUrl;
   document.getElementById('anthropic-api-key').value = state.settings.anthropicApiKey;
+  document.getElementById('openai-api-key').value = state.settings.openaiApiKey;
+  document.getElementById('openai-gateway-url').value = state.settings.openaiGatewayUrl;
+  document.getElementById('openai-cf-aig-token').value = state.settings.openaiCfAigToken;
+  document.getElementById('attribution-provider').value = state.attributionProvider;
   var cfEl = document.getElementById('cf-aig-token');
   if (cfEl) cfEl.value = state.settings.cfAigToken || '';
   document.getElementById('remember-keys').checked = state.settings.rememberKeys;
@@ -71,19 +85,26 @@ function applySettingsToForm() {
 }
 
 function saveSettings() {
-  state.settings.backendUrl = document.getElementById('backend-url').value.trim();
+  state.settings.backendUrl = HAS_BACKEND_BINDING ? '' : document.getElementById('backend-url').value.trim();
   state.settings.aiGatewayUrl = document.getElementById('ai-gateway-url').value.trim();
   state.settings.anthropicApiKey = document.getElementById('anthropic-api-key').value.trim();
+  state.settings.openaiApiKey = document.getElementById('openai-api-key').value.trim();
+  state.settings.openaiGatewayUrl = document.getElementById('openai-gateway-url').value.trim();
+  state.settings.openaiCfAigToken = document.getElementById('openai-cf-aig-token').value.trim();
   var cfEl = document.getElementById('cf-aig-token');
   state.settings.cfAigToken = cfEl ? cfEl.value.trim() : '';
   state.settings.rememberKeys = document.getElementById('remember-keys').checked;
   var toStore = {
     backendUrl: state.settings.backendUrl,
     aiGatewayUrl: state.settings.aiGatewayUrl,
+    openaiGatewayUrl: state.settings.openaiGatewayUrl,
+    attributionProvider: state.attributionProvider,
     rememberKeys: state.settings.rememberKeys,
   };
   if (state.settings.rememberKeys) {
     toStore.anthropicApiKey = state.settings.anthropicApiKey;
+    toStore.openaiApiKey = state.settings.openaiApiKey;
+    toStore.openaiCfAigToken = state.settings.openaiCfAigToken;
     toStore.cfAigToken = state.settings.cfAigToken;
   }
   localStorage.setItem(STORAGE_KEY, JSON.stringify(toStore));
@@ -92,39 +113,44 @@ function saveSettings() {
   refreshApifyConnection();
 }
 
-function hasByokCredentials() {
-  // Gateway URL plus either Anthropic API key or AI Gateway Run token.
-  return Boolean(
-    state.settings.aiGatewayUrl &&
-      (state.settings.anthropicApiKey || state.settings.cfAigToken)
-  );
+function attributionConnection() {
+  var openai = state.attributionProvider === 'openai';
+  var key = openai ? state.settings.openaiApiKey : state.settings.anthropicApiKey;
+  var gateway = openai ? state.settings.openaiGatewayUrl : state.settings.aiGatewayUrl;
+  var token = openai ? state.settings.openaiCfAigToken : state.settings.cfAigToken;
+  var providerName = openai ? 'OpenAI' : 'Claude';
+
+  // A saved Claude gateway URL alone is not a credential: on a deployment with
+  // server credentials it must not block attribution (it is not sent).
+  if (!openai && !PUBLIC_BYOK_ONLY && !key && !token) {
+    return { message: 'Usage is billed through this deployment’s Claude configuration.' };
+  }
+  if ((!key && (openai || !gateway || !token)) || (token && !gateway)) {
+    return { error: 'Add credentials for ' + providerName + ' in Setup.' };
+  }
+
+  var headers = {};
+  if (key) headers[openai ? 'X-OpenAI-Api-Key' : 'X-Anthropic-Api-Key'] = key;
+  if (gateway) headers['X-AI-Gateway-Url'] = gateway;
+  if (token) headers['X-CF-AIG-Token'] = token;
+  return {
+    headers: headers,
+    message: !openai && token
+      ? 'Usage is billed through your Claude gateway configuration.'
+      : 'Usage is billed to the account for your ' + providerName + ' API key.',
+  };
 }
 
 function updateAttributeButtonLabel() {
   var btn = document.getElementById('attribute-btn');
-  if (!btn) return;
-  // Do not stomp on the transient Submitting/Queued/Running labels mid-run.
-  if (state.attributionPolling) return;
-  if (PUBLIC_BYOK_ONLY) {
-    btn.textContent = 'Run attribution';
-    return;
-  }
-  btn.textContent = hasByokCredentials()
-    ? 'Run attribution (your key, immediate)'
-    : 'Run attribution (server-side, may queue)';
+  if (!btn || state.attributionSubmitting || state.attributionPolling) return;
+  btn.textContent = 'Run attribution';
 }
 
 function updateCredentialHint() {
-  var el = document.getElementById('credential-hint');
-  if (!hasByokCredentials()) {
-    el.classList.remove('hidden');
-    el.textContent = PUBLIC_BYOK_ONLY
-      ? 'This public instance provides no AI credentials. Add your AI Gateway URL plus an Anthropic API key or AI Gateway Run token in Setup; the host will not run attribution for you.'
-      : 'No AI key set. Attribution will run server-side on the deployment credentials (if configured) and may be queued; add a key in Setup to run immediately with your own.';
-  } else {
-    el.classList.add('hidden');
-    el.textContent = '';
-  }
+  var connection = attributionConnection();
+  document.getElementById('credential-hint').textContent = connection.error || connection.message;
+  document.getElementById('attribute-setup-btn').classList.toggle('hidden', !connection.error);
   updateAttributeButtonLabel();
   updateWritableUi();
 }
@@ -143,11 +169,12 @@ function isInvestigationWritable() {
 
 function updateWritableUi() {
   var writable = isInvestigationWritable();
-  updateByokGate();
   var ingestBtn = document.getElementById('ingest-btn');
   var attributeBtn = document.getElementById('attribute-btn');
   if (ingestBtn) ingestBtn.disabled = !writable || state.selectedFiles.length === 0;
-  if (attributeBtn) attributeBtn.disabled = !writable || (PUBLIC_BYOK_ONLY && !hasByokCredentials());
+  var busy = state.attributionSubmitting || state.attributionPolling;
+  document.getElementById('attribution-provider').disabled = busy;
+  if (attributeBtn) attributeBtn.disabled = !writable || busy || Boolean(attributionConnection().error);
   var apifySeed = document.getElementById('apify-seed-add');
   if (apifySeed) apifySeed.disabled = !writable || !requireInvestigationSilent() || apifySeedBusy;
   var apifyCheck = document.getElementById('apify-check');
@@ -198,7 +225,9 @@ function renderSavedInvestigations() {
     var btn = document.createElement('button');
     btn.className = 'w-full text-left px-2 py-1.5 rounded-lg border hover:bg-slate-50 text-xs';
     btn.innerHTML = '<div class="font-medium">' + escapeHtml(item.name || item.id) + '</div><div class="font-mono text-[10px] text-slate-500">' + escapeHtml(item.id) + '</div>';
-    btn.onclick = function() { openInvestigationWith(item.id, item.accessToken); };
+    btn.onclick = function() {
+      openInvestigationWith(item.id, item.accessToken).catch(function(e) { showAlert(e.message, 'error'); });
+    };
     container.appendChild(btn);
   })(list[i]);
   }
@@ -250,20 +279,16 @@ function showTab(tab) {
 async function api(method, path, options) {
   options = options || {};
   var url = '/api/proxy' + path;
-  if (state.settings.backendUrl) {
-    url += (path.indexOf('?') >= 0 ? '&' : '?') + 'backend=' + encodeURIComponent(state.settings.backendUrl);
+  var backendUrl = options.backendUrl === undefined ? state.settings.backendUrl : options.backendUrl;
+  if (!HAS_BACKEND_BINDING && backendUrl) {
+    url += (path.indexOf('?') >= 0 ? '&' : '?') + 'backend=' + encodeURIComponent(backendUrl);
   }
   var headers = new Headers(options.headers || {});
   var authHeaders = investigationAuthHeaders(path);
   for (var authKey in authHeaders) {
-    if (Object.prototype.hasOwnProperty.call(authHeaders, authKey)) {
+    if (Object.prototype.hasOwnProperty.call(authHeaders, authKey) && !headers.has(authKey)) {
       headers.set(authKey, authHeaders[authKey]);
     }
-  }
-  if (options.withCredentials) {
-    if (state.settings.aiGatewayUrl) headers.set('X-AI-Gateway-Url', state.settings.aiGatewayUrl);
-    if (state.settings.anthropicApiKey) headers.set('X-Anthropic-Api-Key', state.settings.anthropicApiKey);
-    if (state.settings.cfAigToken) headers.set('X-CF-AIG-Token', state.settings.cfAigToken);
   }
   if (options.json !== undefined) {
     headers.set('Content-Type', 'application/json');
@@ -271,15 +296,17 @@ async function api(method, path, options) {
   var init = {
     method: method,
     headers: headers,
+    ...(options.redirect ? { redirect: options.redirect } : {}),
   };
   if (options.redirect) init.redirect = options.redirect;
   if (options.json !== undefined) init.body = JSON.stringify(options.json);
   else if (options.body !== undefined) init.body = options.body;
   var res = await fetch(url, init);
+  if (options.rawResponse && res.ok) return res;
   var contentType = res.headers.get('content-type') || '';
   if (contentType.indexOf('application/json') >= 0) {
     var data = await res.json();
-    if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
+    if (!res.ok) throw new Error(data.message || data.error || ('HTTP ' + res.status));
     return data;
   }
   if (contentType.indexOf('application/pdf') >= 0 || options.binary) {
@@ -300,8 +327,11 @@ async function checkHealth() {
   }
   badge.textContent = 'Checking…';
   try {
-    var data = await api('GET', '/');
-    badge.textContent = data.status === 'ok' ? 'Backend OK' : 'Backend unknown';
+    var data = await api('GET', '/', { backendUrl: document.getElementById('backend-url').value.trim() });
+    if (!data || data.status !== 'ok' || data.name !== 'common-thread') {
+      throw new Error('The backend did not return a Common Thread health response.');
+    }
+    badge.textContent = 'Backend OK';
     badge.className = 'px-2 py-1 rounded-lg text-xs bg-emerald-100 text-emerald-800';
     showAlert('Connected to ' + data.name + ' v' + data.version, 'success');
   } catch (e) {
@@ -327,7 +357,7 @@ async function createInvestigation() {
   try {
     var data = await api('POST', '/investigations', { json: { id: id, name: name, description: description } });
     if (!data.access_token) throw new Error('Server did not return an access token.');
-    await openInvestigationWith(id, data.access_token, { name: name, status: data.status || 'active' });
+    await openInvestigationWith(data.id || id, data.access_token, data);
     document.getElementById('token-reveal').classList.remove('hidden');
     document.getElementById('token-reveal-value').value = data.access_token;
     showAlert('Investigation created. Copy and save the access token now.', 'success');
@@ -353,15 +383,17 @@ async function openInvestigation() {
 }
 
 async function openInvestigationWith(id, token, meta) {
+  var data = meta ? { investigation: meta } : await api('GET', '/investigations/' + encodeURIComponent(id), {
+    headers: { 'X-Investigation-Token': token },
+  });
   state.investigationId = id;
   state.accessToken = token;
-  var data = await api('GET', '/investigations/' + encodeURIComponent(id));
   var inv = data.investigation || {};
-  state.investigationStatus = inv.status || (meta && meta.status) || 'active';
+  state.investigationStatus = inv.status || 'active';
   saveInvestigationBookmark({
     id: id,
     accessToken: token,
-    name: inv.name || (meta && meta.name) || id,
+    name: inv.name || id,
     status: state.investigationStatus,
   });
   document.getElementById('open-inv-id').value = id;
@@ -758,17 +790,16 @@ async function loadFeatures() {
 }
 
 async function runAttribution() {
-  if (!requireWritableInvestigation()) return;
-  if (PUBLIC_BYOK_ONLY && !hasByokCredentials()) {
-    showAlert('Add your AI Gateway URL plus an Anthropic API key or AI Gateway Run token in Setup. This public instance does not run attribution on host credentials.', 'error');
+  if (state.attributionSubmitting || state.attributionPolling || !requireWritableInvestigation()) return;
+  var connection = attributionConnection();
+  if (connection.error) {
+    showAlert(connection.error, 'error');
     showTab('setup');
     return;
   }
-  // Credentials are optional (issue #69). With a BYOK key the run is synchronous
-  // (the key is sent and the backend returns 200); without one it runs on the
-  // deployment credentials and the backend may return 202 with a queued job to
-  // poll. BYOK stays sync-only per Conrad; the mode is derived, never chosen.
-  var useByok = hasByokCredentials();
+  var useByok = Boolean(connection.headers);
+  state.attributionSubmitting = true;
+  updateWritableUi();
   var btn = document.getElementById('attribute-btn');
   var panel = document.getElementById('attribute-progress');
   var body = document.getElementById('attribute-body');
@@ -779,7 +810,7 @@ async function runAttribution() {
     ? 'Attribution in progress with your credentials. This may take several minutes…'
     : 'Submitting attribution to the server…';
 
-  var payload = {};
+  var payload = useByok ? { provider: state.attributionProvider } : {};
   if (document.getElementById('skip-triage').checked) payload.skipTriage = true;
   var filter = document.getElementById('account-filter').value.trim();
   if (filter) payload.accountFilter = filter.split(',').map(function(s) { return s.trim(); }).filter(Boolean);
@@ -787,7 +818,8 @@ async function runAttribution() {
   try {
     var data = await api('POST', '/investigations/' + encodeURIComponent(state.investigationId) + '/attribute', {
       json: payload,
-      withCredentials: useByok,
+      headers: connection.headers,
+      redirect: 'error',
     });
     if (data && data.mode === 'async') {
       // Server-creds path: a job was queued. Poll it to a terminal state.
@@ -805,7 +837,12 @@ async function runAttribution() {
       // Sync path (BYOK, or server-creds inline with no executor). Done now.
       body.textContent = JSON.stringify(data, null, 2);
       var pairs = (data && typeof data.pair_count === 'number') ? data.pair_count : '?';
-      showAlert('Attribution finished (' + pairs + ' pairs).', 'success');
+      var failures = (data.runs || []).filter(function(run) { return run.transport_failure; }).length;
+      if (failures) {
+        showAlert('The provider request failed for ' + failures + ' of ' + pairs + ' pairs. Check your credentials or provider limits.', 'error');
+      } else {
+        showAlert('Attribution finished (' + pairs + ' pairs).', 'success');
+      }
       showTab('results');
       loadRuns();
     }
@@ -814,12 +851,13 @@ async function runAttribution() {
     // Match the structured backend code (byok_required, HTTP 400) first;
     // keep the legacy 503 English match for the pre-contract transition window.
     if (PUBLIC_BYOK_ONLY && (/byok_required/i.test(errMsg) || /Attribution requires/i.test(errMsg))) {
-      errMsg = 'Attribution needs your own AI credentials. Add your AI Gateway URL plus an Anthropic API key or AI Gateway Run token in Setup, then run again.';
+      errMsg = 'Add credentials for the selected provider in Setup, then run attribution again.';
     }
     body.textContent = errMsg;
     showAlert(errMsg, 'error');
   } finally {
     state.attributionPolling = false;
+    state.attributionSubmitting = false;
     btn.disabled = false;
     updateAttributeButtonLabel();
     updateWritableUi();
@@ -942,32 +980,19 @@ async function viewRun(runId) {
 }
 
 async function downloadPacket(runId, format) {
+  var id = state.investigationId;
   try {
-    var path = '/investigations/' + encodeURIComponent(state.investigationId) + '/packet/' + runId;
+    var path = '/investigations/' + encodeURIComponent(id) + '/packet/' + runId;
     var query = [];
     if (format === 'markdown') query.push('format=markdown');
     if (format === 'pdf') query.push('format=pdf');
     if (query.length) path += '?' + query.join('&');
-    var url = '/api/proxy' + path;
-    if (state.settings.backendUrl) {
-      url += (path.indexOf('?') >= 0 ? '&' : '?') + 'backend=' + encodeURIComponent(state.settings.backendUrl);
-    }
-    var res = await fetch(url);
-    if (!res.ok) {
-      var errText = await res.text();
-      try {
-        var errJson = JSON.parse(errText);
-        throw new Error(errJson.error || ('HTTP ' + res.status));
-      } catch (parseErr) {
-        if (parseErr instanceof Error && parseErr.message !== ('HTTP ' + res.status)) throw parseErr;
-        throw new Error(errText || ('HTTP ' + res.status));
-      }
-    }
+    var res = await api('GET', path, { rawResponse: true });
     var blob = await res.blob();
     var ext = format === 'markdown' ? 'md' : format === 'pdf' ? 'pdf' : 'json';
     var a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
-    a.download = 'common-thread-' + state.investigationId + '-run-' + runId + '.' + ext;
+    a.download = 'common-thread-' + id + '-run-' + runId + '.' + ext;
     a.click();
     URL.revokeObjectURL(a.href);
     if (format === 'pdf') showAlert('PDF downloaded.', 'success');
@@ -993,17 +1018,6 @@ function dispatchDataAction(e) {
 
 function gotoSetup() {
   showTab('setup');
-}
-
-// Public no-credentials first-run: show the branded BYOK explainer and hide the
-// run controls until the visitor supplies their own key.
-function updateByokGate() {
-  var gate = document.getElementById('byok-gate');
-  var controls = document.getElementById('attribute-controls');
-  if (!gate) return;
-  var blocked = PUBLIC_BYOK_ONLY && !hasByokCredentials();
-  gate.classList.toggle('hidden', !blocked);
-  if (controls) controls.classList.toggle('hidden', blocked);
 }
 
 function init() {
@@ -1032,7 +1046,10 @@ function init() {
   }
 
   document.body.addEventListener('click', dispatchDataAction);
-  updateByokGate();
+  document.getElementById('attribution-provider').addEventListener('change', function(e) {
+    state.attributionProvider = e.target.value;
+    updateCredentialHint();
+  });
   document.getElementById('nav').addEventListener('click', function(e) {
     var link = e.target.closest('[data-tab]');
     if (!link) return;
@@ -1114,64 +1131,42 @@ const HTML = `<!DOCTYPE html>
         <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
           <div class="bg-white rounded-2xl border p-5 space-y-4">
             <h3 class="font-semibold">Backend</h3>
-            <label class="block text-xs text-slate-500">API base URL (optional if service binding is configured)</label>
-            <input id="backend-url" class="w-full border rounded-xl px-3 py-2 text-sm font-mono" placeholder="Leave empty when service binding is configured">
-            <p class="text-xs text-slate-500">Production UI: <a class="text-blue-700 underline" href="https://common-thread.skyphusion.org">common-thread.skyphusion.org</a>. Direct API: <a class="text-blue-700 underline" href="https://common-thread-backend.skyphusion.org">common-thread-backend.skyphusion.org</a> (contact <a class="text-blue-700 underline" href="mailto:common-thread@skyphusion.org">common-thread@skyphusion.org</a> before using the hosted API in your own project). This UI uses the <code class="bg-slate-100 px-1 rounded">BACKEND</code> service binding when deployed (leave the field above empty).</p>
+            <p class="text-xs text-slate-500">__BACKEND_HINT__</p>
+            <div class="space-y-2 __BACKEND_OVERRIDE_CLASS__">
+              <label for="backend-url" class="block text-xs text-slate-500">API base URL</label>
+              <input id="backend-url" class="w-full border rounded-xl px-3 py-2 text-sm font-mono" placeholder="Use the default backend">
+            </div>
             <button data-action="checkHealth" class="px-4 py-2 border rounded-xl text-sm hover:bg-slate-50">Test connection</button>
           </div>
 
           <div class="bg-white rounded-2xl border p-5 space-y-4">
-            <h3 class="font-semibold">AI credentials (BYOK)</h3>
-            <p class="text-xs text-slate-600">Attribution calls Anthropic via Cloudflare AI Gateway. Keys stay in your browser and are sent only when you run attribution -- they are never stored on our servers.</p>
-            <label class="block text-xs text-slate-500">AI Gateway URL</label>
-            <input id="ai-gateway-url" class="w-full border rounded-xl px-3 py-2 text-sm font-mono" placeholder="https://gateway.ai.cloudflare.com/v1/ACCOUNT/GATEWAY/anthropic">
-            <p class="text-[11px] text-slate-500">Or use direct Anthropic API: <code class="bg-slate-100 px-1 rounded">https://api.anthropic.com</code></p>
-            <label class="block text-xs text-slate-500">Anthropic API key (option A)</label>
-            <input id="anthropic-api-key" type="password" class="w-full border rounded-xl px-3 py-2 text-sm font-mono" placeholder="sk-ant-…" autocomplete="off">
-            <label class="block text-xs text-slate-500">AI Gateway Run token (option B -- keyless Unified Billing)</label>
-            <input id="cf-aig-token" type="password" class="w-full border rounded-xl px-3 py-2 text-sm font-mono" placeholder="CF AI Gateway token" autocomplete="off">
-            <p class="text-[11px] text-slate-500">Provide the gateway URL plus either an Anthropic key or a CF AI Gateway Run token (not both required).</p>
+            <h3 class="font-semibold">AI credentials</h3>
+            <p class="text-xs text-slate-600">Add a provider key for direct API access. Common Thread sends it only when you run attribution.</p>
+            <label for="anthropic-api-key" class="block text-xs text-slate-500">Claude API key</label>
+            <input id="anthropic-api-key" type="password" class="w-full border rounded-xl px-3 py-2 text-sm font-mono" autocomplete="off">
+            <a href="https://platform.claude.com/settings/keys" target="_blank" rel="noopener" class="block text-xs text-blue-700 underline">Create a Claude API key</a>
+            <details class="space-y-2 text-sm">
+              <summary>Claude AI Gateway settings</summary>
+              <label for="ai-gateway-url" class="block text-xs text-slate-500">Anthropic gateway URL</label>
+              <input id="ai-gateway-url" class="w-full border rounded-xl px-3 py-2 text-sm font-mono" placeholder="https://gateway.ai.cloudflare.com/v1/ACCOUNT/GATEWAY/anthropic">
+              <label for="cf-aig-token" class="block text-xs text-slate-500">AI Gateway Run token</label>
+              <input id="cf-aig-token" type="password" class="w-full border rounded-xl px-3 py-2 text-sm font-mono" autocomplete="off">
+            </details>
+            <label for="openai-api-key" class="block text-xs text-slate-500">OpenAI API key</label>
+            <input id="openai-api-key" type="password" class="w-full border rounded-xl px-3 py-2 text-sm font-mono" autocomplete="off">
+            <a href="https://platform.openai.com/api-keys" target="_blank" rel="noopener" class="block text-xs text-blue-700 underline">Create an OpenAI API key</a>
+            <details class="space-y-2 text-sm">
+              <summary>OpenAI AI Gateway settings</summary>
+              <label for="openai-gateway-url" class="block text-xs text-slate-500">OpenAI gateway URL</label>
+              <input id="openai-gateway-url" class="w-full border rounded-xl px-3 py-2 text-sm font-mono" placeholder="https://gateway.ai.cloudflare.com/v1/ACCOUNT/GATEWAY/openai">
+              <label for="openai-cf-aig-token" class="block text-xs text-slate-500">AI Gateway Run token</label>
+              <input id="openai-cf-aig-token" type="password" class="w-full border rounded-xl px-3 py-2 text-sm font-mono" autocomplete="off">
+            </details>
             <label class="flex items-center gap-2 text-xs text-slate-600">
               <input id="remember-keys" type="checkbox" class="rounded">
-              Remember credentials in this browser (localStorage)
+              Remember credentials in this browser (stored unencrypted)
             </label>
             <button data-action="saveSettings" class="px-4 py-2 bg-slate-900 text-white rounded-xl text-sm hover:bg-black">Save settings</button>
-          </div>
-        </div>
-
-        <div class="mt-6 bg-white rounded-2xl border p-5 text-sm text-slate-700 space-y-5">
-          <h3 class="font-semibold text-base text-slate-900">How to get API keys</h3>
-          <p class="text-xs text-slate-600">Attribution uses Anthropic models for triage and reasoning. You pay Anthropic directly; the public host does not need to supply keys if users bring their own (BYOK).</p>
-
-          <div>
-            <h4 class="font-medium mb-1">1. Anthropic API key</h4>
-            <ol class="list-decimal list-inside text-xs space-y-1 text-slate-600">
-              <li>Create an account at <a class="text-blue-700 underline" href="https://console.anthropic.com/" target="_blank" rel="noopener">console.anthropic.com</a>.</li>
-              <li>Open <strong>API keys</strong> and create a key (starts with <code class="bg-slate-100 px-1 rounded">sk-ant-</code>).</li>
-              <li>Add billing or credits in Anthropic's console before running attribution.</li>
-            </ol>
-          </div>
-
-          <div>
-            <h4 class="font-medium mb-1">2a. Cloudflare AI Gateway (recommended)</h4>
-            <ol class="list-decimal list-inside text-xs space-y-1 text-slate-600">
-              <li>In the <a class="text-blue-700 underline" href="https://dash.cloudflare.com/" target="_blank" rel="noopener">Cloudflare dashboard</a>, go to <strong>AI → AI Gateway</strong>.</li>
-              <li>Create a gateway (or reuse an existing one).</li>
-              <li>Open the gateway and choose the <strong>Anthropic</strong> provider.</li>
-              <li>Copy the gateway base URL ending in <code class="bg-slate-100 px-1 rounded">/anthropic</code>, for example:<br>
-                <code class="block mt-1 bg-slate-100 px-2 py-1 rounded text-[11px] font-mono">https://gateway.ai.cloudflare.com/v1/&lt;account_id&gt;/&lt;gateway_name&gt;/anthropic</code></li>
-              <li>Paste that URL into <strong>AI Gateway URL</strong> above and your Anthropic key into <strong>Anthropic API key</strong>.</li>
-            </ol>
-            <p class="text-[11px] text-slate-500 mt-2">AI Gateway adds caching, rate limits, and usage visibility without changing the methodology.</p>
-          </div>
-
-          <div>
-            <h4 class="font-medium mb-1">2b. Direct Anthropic API (no Gateway)</h4>
-            <p class="text-xs text-slate-600">Set <strong>AI Gateway URL</strong> to <code class="bg-slate-100 px-1 rounded">https://api.anthropic.com</code> and use your Anthropic API key. The backend appends <code class="bg-slate-100 px-1 rounded">/v1/messages</code> automatically.</p>
-          </div>
-
-          <div class="text-xs text-slate-500 border-t pt-3">
-            <strong>Privacy:</strong> BYOK credentials are sent only when you run attribution. They are not stored on the server. Optional browser storage uses <code class="bg-slate-100 px-1 rounded">localStorage</code> on your device only.
           </div>
         </div>
       </section>
@@ -1337,34 +1332,20 @@ const HTML = `<!DOCTYPE html>
         <h2 class="text-2xl font-semibold mb-1">Attribution</h2>
         <p class="text-sm text-slate-600 mb-6">Run LLM reasoning over all active seed pairs. Requires AI credentials from Setup.</p>
 
-        <div id="byok-gate" class="hidden mb-6 rounded-2xl border border-violet-200 bg-gradient-to-br from-violet-50 to-white p-6 max-w-2xl">
-          <div class="flex items-start gap-4">
-            <div class="w-11 h-11 shrink-0 bg-violet-600 rounded-2xl flex items-center justify-center"><svg class="w-6 h-6 text-white" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/></svg></div>
-            <div class="space-y-3">
-              <div>
-                <h3 class="font-semibold text-lg text-slate-900">This public instance runs on your own credentials</h3>
-                <p class="text-sm text-slate-600 mt-1">Common Thread never charges you for attribution and never uses a shared key. Bring an AI Gateway URL plus either an Anthropic API key or a Cloudflare AI Gateway Run token. Credentials stay in your browser and are sent only when you run attribution.</p>
-              </div>
-              <ol class="text-sm text-slate-700 space-y-1 list-decimal list-inside">
-                <li>Create an Anthropic API key at <a class="text-blue-700 underline" href="https://console.anthropic.com/" target="_blank" rel="noopener">console.anthropic.com</a>.</li>
-                <li>Optionally set up a <a class="text-blue-700 underline" href="https://dash.cloudflare.com/" target="_blank" rel="noopener">Cloudflare AI Gateway</a> (adds caching and usage visibility).</li>
-                <li>Paste both into Setup, then return here to run attribution.</li>
-              </ol>
-              <div class="flex flex-wrap gap-2 pt-1">
-                <button data-action="gotoSetup" class="px-4 py-2 bg-violet-600 hover:bg-violet-700 text-white rounded-xl text-sm">Add your key in Setup</button>
-                <a href="https://github.com/skyphusion-labs/common-thread/blob/main/docs/PUBLIC-USAGE.md" target="_blank" rel="noopener" class="px-4 py-2 border rounded-xl text-sm hover:bg-white">Read the usage guide</a>
-              </div>
-            </div>
-          </div>
-        </div>
         <div id="attribute-controls" class="bg-white rounded-2xl border p-5 space-y-4 max-w-2xl">
+          <label for="attribution-provider" class="block text-xs text-slate-500">Reasoning provider</label>
+          <select id="attribution-provider" class="w-full border rounded-xl px-3 py-2 text-sm">
+            <option value="anthropic">Claude</option>
+            <option value="openai">OpenAI</option>
+          </select>
           <label class="flex items-center gap-2 text-sm">
             <input id="skip-triage" type="checkbox" class="rounded">
             Skip triage (run reasoning on all pairs)
           </label>
           <label class="block text-xs text-slate-500">Account filter (comma-separated, optional)</label>
           <input id="account-filter" class="w-full border rounded-xl px-3 py-2 text-sm font-mono" placeholder="alice,bob">
-          <div id="credential-hint" class="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-xl px-3 py-2 hidden"></div>
+          <div id="credential-hint" role="status" class="text-sm text-slate-600"></div>
+          <button data-action="gotoSetup" id="attribute-setup-btn" class="hidden px-4 py-2 border rounded-xl text-sm">Add AI credentials</button>
           <button data-action="runAttribution" id="attribute-btn" class="px-4 py-2 bg-violet-600 hover:bg-violet-700 text-white rounded-xl text-sm disabled:opacity-50 disabled:cursor-not-allowed">Run attribution</button>
         </div>
 
@@ -1405,7 +1386,7 @@ const HTML = `<!DOCTYPE html>
   </div>
 </div>
 
-<script src="/app.js" defer></script>
+<script src="/app.js?backend=__BACKEND_MODE__" defer></script>
 </body>
 </html>`;
 
@@ -1467,6 +1448,11 @@ function renderHtml(env) {
   const maintenance = isHostedCreationClosed(env);
   return HTML
     .replace('__SITE_HEADER__', siteHeader)
+    .replace('__BACKEND_MODE__', env.BACKEND ? 'binding' : 'url')
+    .replace('__BACKEND_HINT__', env.BACKEND
+      ? 'This site connects to its API Worker through the BACKEND service binding.'
+      : 'Leave the URL blank to use the default backend. Save settings to use a different allowed URL.')
+    .replace('__BACKEND_OVERRIDE_CLASS__', env.BACKEND ? 'hidden' : '')
     .replace('__MAINTENANCE_BANNER_CLASS__', maintenance ? '' : 'hidden')
     .replace('__CREATE_DISABLED__', maintenance ? 'disabled' : '');
 }
@@ -1495,7 +1481,8 @@ function renderAppJs(env) {
   const maintenance = isHostedCreationClosed(env);
   return APP_JS
     .replace('__PUBLIC_BYOK_ONLY__', byokOnly ? 'true' : 'false')
-    .replace('__HOSTED_MAINTENANCE__', maintenance ? 'true' : 'false');
+    .replace('__HOSTED_MAINTENANCE__', maintenance ? 'true' : 'false')
+    .replace('__HAS_BACKEND_BINDING__', env.BACKEND ? 'true' : 'false');
 }
 
 function normalizeBase(value) {
@@ -1615,7 +1602,7 @@ export default {
     if (request.method === 'GET' && url.pathname === '/app.js') {
       return new Response(renderAppJs(env), {
         headers: Object.assign(
-          { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'public, max-age=3600' },
+          { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-cache' },
           SECURITY_HEADERS),
       });
     }
@@ -1634,6 +1621,15 @@ export default {
       // Credential headers are forwarded only to a trusted target (see
       // resolveBackend); an untrusted override is rejected above before any fetch.
       const headers = buildProxyHeaders(request, decision.trusted);
+      const attribution = request.method === 'POST' && /^\/investigations\/[^/]+\/attribute$/.test(backendPath);
+      const secureTarget = decision.viaBinding || targetUrl.protocol === 'https:' || isLoopbackOrigin(targetUrl.origin);
+      const openAiApiKey = attribution && request.headers.get('x-openai-api-key');
+      if (openAiApiKey) {
+        if (!decision.trusted || !secureTarget) {
+          return proxyJson(403, { error: 'OpenAI attribution requires a trusted HTTPS backend.' });
+        }
+        headers.set('x-openai-api-key', openAiApiKey);
+      }
       const apifyRoute = request.method === 'POST' && /^\/investigations\/[^/]+\/ingest\/apify-run$/.test(backendPath);
       let apifyToken = apifyRoute && request.headers.get('X-Apify-Api-Token');
       if (apifyRoute && !apifyToken && request.headers.get('X-Apify-Connection') === 'oauth') {
@@ -1651,10 +1647,15 @@ export default {
         }
         headers.set('X-Apify-Api-Token', apifyToken);
       }
+      // Never send any credential or capability token over plaintext to a
+      // non-loopback backend.
+      if (!secureTarget && (PROXY_SENSITIVE_HEADERS.concat(['x-openai-api-key', 'x-apify-api-token'])).some(name => headers.has(name))) {
+        return proxyJson(403, { error: 'Credentials require an HTTPS or loopback backend.' });
+      }
       const init = {
         method: request.method,
         headers,
-        ...(apifyRoute ? { redirect: 'manual' } : {}),
+        redirect: 'manual',
       };
 
       try {
@@ -1665,9 +1666,10 @@ export default {
         }
         const targetRequest = new Request(targetUrl.toString(), init);
         const upstream = decision.viaBinding ? await env.BACKEND.fetch(targetRequest) : await fetch(targetRequest);
-        if (apifyRoute && (upstream.type === 'opaqueredirect' || upstream.status === 0
-            || (upstream.status >= 300 && upstream.status < 400))) {
-          // 'error' throws on Workers without the fetch_redirect_error flag; never relay a redirect.
+        if (upstream.type === 'opaqueredirect' || upstream.status === 0
+            || (upstream.status >= 300 && upstream.status < 400)) {
+          // Never relay a redirect, and never follow one: it would replay the
+          // investigation token and Authorization header to the Location host.
           await upstream.body?.cancel().catch(() => undefined);
           return proxyJson(502, { error: 'The backend returned an unexpected redirect.' });
         }

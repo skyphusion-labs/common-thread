@@ -8,12 +8,12 @@ import worker from '../../web/worker.js';
  * Self-host leaves the flag unset.
  */
 
-async function readAsset(path: string, env: Record<string, string | undefined>): Promise<string> {
+async function readAsset(path: string, env: Record<string, unknown>): Promise<string> {
   const response = await worker.fetch(new Request(new URL(path, 'http://localhost')), env);
   return response.text();
 }
 
-function runApp(js: string): {
+function runApp(js: string, options: { backendUrl?: string; storedBackendUrl?: string; health?: object } = {}): {
   calls: string[];
   checkHealth: () => Promise<void>;
   createInvestigation: () => Promise<void>;
@@ -49,6 +49,7 @@ function runApp(js: string): {
   el('inv-id').value = 'probe-id';
   el('inv-name').value = 'Probe';
   el('inv-description').value = '';
+  el('backend-url').value = options.backendUrl ?? '';
   const context = {
     console,
     Headers,
@@ -59,13 +60,13 @@ function runApp(js: string): {
       return Promise.resolve({
         ok: true,
         headers: { get: () => 'application/json' },
-        json: async () => ({ status: 'ok', name: 'common-thread', version: '0' }),
+        json: async () => options.health ?? { status: 'ok', name: 'common-thread', version: '0' },
         text: async () => '',
       });
     },
     window: {} as { onload?: () => void },
     localStorage: {
-      getItem: () => null,
+      getItem: () => JSON.stringify({ backendUrl: options.storedBackendUrl }),
       setItem() {},
     },
     document: {
@@ -76,6 +77,7 @@ function runApp(js: string): {
   };
   createContext(context);
   runInContext(js, context, { filename: 'app.js' });
+  runInContext('loadSettingsFromStorage()', context);
   const api = context as unknown as {
     checkHealth: () => Promise<void>;
     createInvestigation: () => Promise<void>;
@@ -154,5 +156,31 @@ describe('hosted maintenance', () => {
     expect(app.calls).toEqual(['/api/proxy/']);
     await app.createInvestigation();
     expect(app.calls.some((url) => url.startsWith('/api/proxy/investigations'))).toBe(true);
+  });
+});
+
+describe('backend connection', () => {
+  it('uses the service binding even when an old browser setting contains an override', async () => {
+    const backend = { fetch: () => Promise.resolve(new Response()) };
+    const env = { BACKEND: backend };
+    const app = runApp(await readAsset('/app.js', env), {
+      backendUrl: 'http://localhost:9999',
+      storedBackendUrl: 'http://localhost:9999',
+    });
+    await app.checkHealth();
+    await app.createInvestigation();
+    expect(app.calls).toEqual(['/api/proxy/', '/api/proxy/investigations']);
+    expect(await readAsset('/', env)).toContain('space-y-2 hidden');
+  });
+
+  it('tests the entered URL and reports an invalid health response', async () => {
+    const app = runApp(await readAsset('/app.js', {}), {
+      backendUrl: 'http://localhost:9999',
+      health: { status: 'ok', name: 'another-api' },
+    });
+    await app.checkHealth();
+    expect(app.calls).toEqual(['/api/proxy/?backend=http%3A%2F%2Flocalhost%3A9999']);
+    expect(app.badge.textContent).toBe('Backend offline');
+    expect(app.alert.textContent).toContain('Common Thread health response');
   });
 });

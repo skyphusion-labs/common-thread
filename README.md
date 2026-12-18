@@ -53,18 +53,14 @@ cp web/wrangler.toml.example web/wrangler.toml
 **Local development**
 
 ```bash
-# Terminal 1 -- backend API
-npm run dev
-
-# Terminal 2 -- web UI (optional)
-npm run dev:web
+npm run dev:web  # Web UI and API Worker together
 ```
 
-Open the web UI, create an investigation (save the access token), upload Apify
-Twitter JSON, run extractors via ingest, then run attribution with **your own**
-credentials (BYOK): Anthropic API key **or** Cloudflare AI Gateway Run token,
-plus a gateway URL ending in `/anthropic`. See `docs/SETUP.md`,
-`docs/PUBLIC-USAGE.md`, and the Setup tab in the web UI.
+Open the URL Wrangler prints. Create an investigation and save its access token.
+Upload an Apify JSON export to extract features. Add a Claude or OpenAI API key
+in Setup. Select the provider on the Attribution tab and run attribution.
+See [Setup](docs/SETUP.md) for the required local bindings and secrets.
+Use `npm run dev` to run the API Worker on its own.
 
 ## Documentation
 

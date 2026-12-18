@@ -254,3 +254,75 @@ describe('callLLM', () => {
     expect(result.text).toBe('ok');
   });
 });
+
+describe('Claude gateway payload logging', () => {
+  it('asks the gateway not to log payloads', async () => {
+    fetchMock.get('https://gateway.test').intercept({
+      method: 'POST', path: '/anthropic/v1/messages', headers: { 'cf-aig-collect-log-payload': 'false' },
+    }).reply(200, { content: [{ type: 'text', text: 'ok' }], model: 'm', stop_reason: 'end_turn' });
+    await expect(callLLM({
+      apiKey: 'sk-test', gatewayUrl: 'https://gateway.test/anthropic', model: 'm',
+      systemPrompt: 's', userPrompt: 'u', maxTokens: 8,
+    })).resolves.toMatchObject({ text: 'ok' });
+  });
+});
+
+describe('OpenAI Responses transport', () => {
+  it.each([
+    ['omit', false],
+    ['low', true],
+  ] as const)('reasoning effort %s sends the field: %s', async (effort, present) => {
+    fetchMock.get('https://api.openai.com').intercept({
+      method: 'POST', path: '/v1/responses',
+      body: (raw) => ('reasoning' in JSON.parse(String(raw))) === present
+        && (!present || JSON.parse(String(raw)).reasoning.effort === effort),
+    }).reply(200, { status: 'completed', output: [] });
+    await expect(callLLM({
+      provider: 'openai', apiKey: 'fixture', gatewayUrl: 'https://api.openai.com', model: 'custom',
+      systemPrompt: 's', userPrompt: 'u', maxTokens: 8, reasoningEffort: effort,
+    })).resolves.toMatchObject({ text: '' });
+  });
+
+  const options = {
+    provider: 'openai' as const, apiKey: 'fixture', model: 'gpt-6.2-sol',
+    systemPrompt: 'Find JSON evidence.', userPrompt: 'Compare these signals.', maxTokens: 8192,
+  };
+
+  it('sends the provider key and Cloudflare token separately and skips Gateway prompt storage', async () => {
+    fetchMock.get('https://gateway.ai.cloudflare.com').intercept({
+      method: 'POST', path: '/v1/account/reasoning/openai/responses',
+      headers: {
+        authorization: 'Bearer fixture', 'cf-aig-authorization': 'Bearer gateway-fixture',
+        'cf-aig-collect-log-payload': 'false', 'cf-aig-skip-cache': 'true',
+      },
+    }).reply(200, {
+      status: 'completed', model: 'gpt-6.2-sol-fixture', usage: { input_tokens: 29, output_tokens: 7 },
+      output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: '{}' }] }],
+    });
+    await expect(callLLM({
+      ...options, gatewayUrl: 'https://gateway.ai.cloudflare.com/v1/account/reasoning/openai',
+      cfAigToken: 'gateway-fixture',
+    })).resolves.toMatchObject({
+      text: '{}', modelVersion: 'gpt-6.2-sol-fixture', usage: { inputTokens: 29, outputTokens: 7 },
+    });
+  });
+
+  it.each([
+    { status: 'incomplete', extra: [] },
+    { status: 'completed', extra: [{ type: 'refusal', refusal: 'refused' }] },
+  ])('discards text when the Responses result is %s or contains a refusal', ({ status, extra }) => {
+    fetchMock.get('https://api.openai.com').intercept({ method: 'POST', path: '/v1/responses' }).reply(200, {
+      status, output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: '{}' }, ...extra] }],
+    });
+    return expect(callLLM({ ...options, gatewayUrl: 'https://api.openai.com' })).resolves.toMatchObject({ text: '' });
+  });
+
+  it('redacts an upstream error body before the error can be saved in a run', async () => {
+    fetchMock.get('https://api.openai.com').intercept({ method: 'POST', path: '/v1/responses' })
+      .reply(401, { error: 'The fixture key was rejected.' });
+    const err = await callLLM({ ...options, gatewayUrl: 'https://api.openai.com' }).catch((error) => error);
+    expect(err).toBeInstanceOf(LlmTransportError);
+    expect(err.message).toContain('HTTP 401');
+    expect(err.message).not.toContain('fixture key');
+  });
+});

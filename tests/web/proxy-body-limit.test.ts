@@ -52,6 +52,63 @@ describe('web proxy request body size', () => {
   });
 });
 
+it('forwards an OpenAI key only to attribution on a trusted backend', async () => {
+  const origin = 'http://localhost/api/proxy/investigations/example';
+  const fetch = vi.fn(async (_request: Request) => new Response(null, { status: 204 }));
+  const options = { method: 'POST', headers: { 'X-OpenAI-Api-Key': 'fixture-key' } };
+  const request = new Request(origin + '/attribute', options);
+  expect((await worker.fetch(request, { BACKEND: { fetch } })).status).toBe(204);
+  expect(fetch.mock.lastCall?.[0].headers.get('X-OpenAI-Api-Key')).toBe('fixture-key');
+  expect(fetch.mock.lastCall?.[0].redirect).toBe('manual');
+
+  const ingest = new Request(origin + '/ingest/apify', options);
+  expect((await worker.fetch(ingest, { BACKEND: { fetch } })).status).toBe(204);
+  expect(fetch.mock.lastCall?.[0].headers.has('X-OpenAI-Api-Key')).toBe(false);
+
+  expect((await worker.fetch(new Request(origin + '/attribute', options), {
+    DEFAULT_BACKEND_URL: 'http://backend.example.com',
+  })).status).toBe(403);
+});
+
+it('rejects an attribution redirect before returning it to the browser', async () => {
+  const request = new Request('http://localhost/api/proxy/investigations/example/attribute', {
+    method: 'POST',
+    headers: { 'X-OpenAI-Api-Key': 'fixture-key' },
+  });
+  const fetch = vi.fn(async () => Response.redirect('https://other.example'));
+  const response = await worker.fetch(request, { BACKEND: { fetch } });
+  expect(fetch).toHaveBeenCalledOnce();
+  expect(response.status).toBe(502);
+  expect(response.headers.get('location')).toBeNull();
+});
+
+it('rejects a redirect on every proxied route so the investigation token is never replayed', async () => {
+  const request = new Request('http://localhost/api/proxy/investigations/example/runs', {
+    headers: { 'X-Investigation-Token': 'fixture-token', Authorization: 'Bearer fixture' },
+  });
+  const fetch = vi.fn(async (_request: Request) => Response.redirect('https://other.example'));
+  const response = await worker.fetch(request, { BACKEND: { fetch } });
+  expect(fetch.mock.lastCall?.[0].redirect).toBe('manual');
+  expect(response.status).toBe(502);
+  expect(response.headers.get('location')).toBeNull();
+});
+
+it('refuses credentials on a non-HTTPS non-loopback backend', async () => {
+  const fetchSpy = vi.fn(async () => new Response(null, { status: 204 }));
+  vi.stubGlobal('fetch', fetchSpy);
+  try {
+    for (const header of ['X-Anthropic-Api-Key', 'X-Investigation-Token']) {
+      const response = await worker.fetch(new Request('http://localhost/api/proxy/investigations/example/runs', {
+        headers: { [header]: 'fixture' },
+      }), { DEFAULT_BACKEND_URL: 'http://backend.example.com' });
+      expect(response.status).toBe(403);
+    }
+    expect(fetchSpy).not.toHaveBeenCalled();
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
 describe('web proxy Apify credential handling', () => {
   const headers = { 'X-Apify-Api-Token': 'test-apify-credential' };
   const fetch = vi.fn(async (_request: Request) => new Response(null, { status: 204 }));
@@ -264,4 +321,19 @@ describe('web Apify sign-in', () => {
     expect(response.headers.get('Location')).toBe('/auth/apify/result?failed=1');
     expect(await response.text()).toBe('');
   });
+});
+
+it('returns 502 for a 3xx on both the Apify and attribution routes through the merged proxy', async () => {
+  const base = 'http://localhost/api/proxy/investigations/example';
+  const cases: Array<[string, Record<string, string>]> = [
+    ['/ingest/apify-run', { 'X-Apify-Api-Token': 'fixture-apify' }],
+    ['/attribute', { 'X-OpenAI-Api-Key': 'fixture-key' }],
+  ];
+  for (const [path, headers] of cases) {
+    const fetch = vi.fn(async (_request: Request) => Response.redirect('https://other.example'));
+    const response = await worker.fetch(new Request(base + path, { method: 'POST', headers, body: '{}' }), { BACKEND: { fetch } });
+    expect(fetch.mock.lastCall?.[0].redirect).toBe('manual');
+    expect(response.status).toBe(502);
+    expect(response.headers.get('location')).toBeNull();
+  }
 });

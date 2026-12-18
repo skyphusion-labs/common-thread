@@ -17,7 +17,8 @@
  * match the actual run.
  */
 
-import { callLLM, extractJSONObject } from './ai-gateway';
+import { callLLM, extractJSONObject, type LLMProvider } from './ai-gateway';
+import type { OpenAiReasoningEffort } from './openai-responses';
 import {
   REASONING_PROMPT_VERSION,
   REASONING_SYSTEM_PROMPT,
@@ -41,6 +42,8 @@ const DEFAULT_MAX_ATTEMPTS = 3;
  */
 export const MAX_REASONING_ATTEMPTS = 5;
 const DEFAULT_MAX_TOKENS = 8192;
+/** Stop reasons where another attempt with the same budget cannot succeed. */
+const NON_RETRYABLE_STOP_REASONS: ReadonlySet<string> = new Set(['incomplete', 'refusal', 'max_tokens']);
 
 /**
  * Resolve a caller-supplied attempt count to a bounded positive integer.
@@ -55,6 +58,7 @@ export function resolveMaxAttempts(value: number | undefined): number {
 }
 
 export interface RunReasoningOptions {
+  provider?: LLMProvider;
   apiKey?: string;
   /** Keyless Unified Billing token (#111); preferred over apiKey when set. */
   cfAigToken?: string;
@@ -67,6 +71,8 @@ export interface RunReasoningOptions {
   max_attempts?: number;
   /** Optional. Maximum response tokens. Default 8192. */
   max_tokens?: number;
+  /** OpenAI only. Default 'medium'; 'omit' drops the field. */
+  reasoningEffort?: OpenAiReasoningEffort;
 }
 
 export interface RunReasoningResult {
@@ -109,6 +115,8 @@ export async function runReasoning(opts: RunReasoningOptions): Promise<RunReason
     }
 
     const response = await callLLM({
+      provider: opts.provider,
+      reasoningEffort: opts.reasoningEffort,
       apiKey: opts.apiKey,
       cfAigToken: opts.cfAigToken,
       gatewayUrl: opts.gatewayUrl,
@@ -121,11 +129,24 @@ export async function runReasoning(opts: RunReasoningOptions): Promise<RunReason
 
     const methodologyMetadata: MethodologyMetadata = {
       model_identifier: opts.model,
+      model_provider: opts.provider ?? 'anthropic',
       model_version: response.modelVersion,
       prompt_version: REASONING_PROMPT_VERSION,
       randomization_seed: opts.signal_table.randomization_seed,
       run_timestamp: new Date().toISOString(),
     };
+
+    // A truncated or refused response is a decline, never a partial
+    // attribution, and a retry with the same budget cannot fix it.
+    if (response.stopReason && NON_RETRYABLE_STOP_REASONS.has(response.stopReason)) {
+      lastFailures = [
+        {
+          layer: 'format',
+          reason: `reasoning response ended early (stop reason: ${response.stopReason}); not retried`,
+        },
+      ];
+      break;
+    }
 
     let parsed: ReasoningOutput | undefined;
     try {
@@ -165,6 +186,7 @@ export async function runReasoning(opts: RunReasoningOptions): Promise<RunReason
   // subjects in the signal table.
   const declinationMetadata: MethodologyMetadata = {
     model_identifier: opts.model,
+    model_provider: opts.provider ?? 'anthropic',
     model_version: lastModelVersion,
     prompt_version: REASONING_PROMPT_VERSION,
     randomization_seed: opts.signal_table.randomization_seed,

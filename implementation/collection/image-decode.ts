@@ -97,7 +97,7 @@ export async function fetchUrlImageFeatures(url: string): Promise<FetchedImageFe
     try {
       const response = await fetch(validated.url, {
         signal: controller.signal,
-        redirect: 'error',
+        redirect: 'manual',
         headers: { Accept: 'image/*' },
       });
       if (!response.ok) return null;

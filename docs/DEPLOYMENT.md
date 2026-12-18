@@ -357,19 +357,11 @@ attempt needs a new request.
 ## 8. Local development
 
 ```bash
-# Terminal 1
-npm run dev                    # backend :8787
-
-# Terminal 2
-npm run dev:web                # web UI (uses BACKEND binding or DEFAULT_BACKEND_URL)
+npm run dev:web  # Start both Workers with the BACKEND service binding
 ```
 
-In `web/wrangler.toml`, uncomment for pure local HTTP without service binding:
-
-```toml
-[vars]
-DEFAULT_BACKEND_URL = "http://127.0.0.1:8787"
-```
+See [Web frontend setup](SETUP.md#8-web-frontend-optional) for local secrets and a
+separate HTTP backend.
 
 ## 9. Troubleshooting
 
@@ -570,6 +562,11 @@ a good one.
 
 - Set `localConnectionString` on `[[hyperdrive]]` or export
   `CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_DB`.
+- If a local MySQL account using `caching_sha2_password` fails with
+  `PUBLIC_KEY_RETRIEVAL_NOT_ALLOWED`, connect once with the MySQL client over
+  TLS using the same account. Use `--ssl-mode=REQUIRED` for a loopback test
+  server. This fills the server's authentication cache. Repeat after a restart
+  or a password change.
 
 ## Commands reference
 
