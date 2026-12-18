@@ -515,12 +515,16 @@ new job and keeps the failed one as a record. Check it with [ingest job status](
 | `platform` | Allowed Actor | Seed identifier |
 | --- | --- | --- |
 | `instagram` | `apify/instagram-post-scraper` | Instagram handle |
-| `reddit` | `trudax/reddit-scraper-lite`, `harshmaur/reddit-user-scraper` | Reddit username |
+| `reddit` | `harshmaur/reddit-user-scraper` | Reddit username |
 | `bluesky` | `cryptosignals/bluesky-scraper` | Full Bluesky handle |
 | `mastodon` | `newpo/mastodon-scraper` | Full `user@instance` |
 | `tiktok` | `clockworks/tiktok-profile-scraper`, `clockworks/tiktok-scraper` | TikTok handle |
 | `youtube` | `streamers/youtube-scraper`, `datasaurus/youtube-comments` | Channel ID, or handle for uploads. Comments require the author channel ID and an absolute timestamp. |
 | `facebook` | `apify/facebook-posts-scraper` | Numeric ID of a public Page |
+
+`trudax/reddit-scraper-lite` is not allowed: it needs a Reddit `sessionToken`
+to read a user profile, and Common Thread refuses logged-in runs. A run of it
+returns `422 unsupported_apify_run`. The upload path still reads its rows.
 
 ### X is not supported for completed-run import
 
@@ -561,8 +565,7 @@ one of: `cookie`, `cookies`, `session`, `sessionToken`, `sessionId`, `login`,
 `apiKey`, `csrf`, `bearer`, `authorization`, `authHeader` or `credential`; or
 ends with `token`, `session`, `secret`, `jwt` or `pwd`. Case, `-` and `_` do
 not matter. Only key names are matched, never string values. The import also
-keeps a per-Actor list of declared login fields (`sessionToken` for
-`trudax/reddit-scraper-lite`). In addition, any non-empty `headers` or
+keeps a per-Actor list of declared login fields (none is declared now). Any non-empty `headers` or
 `payload` on a `startUrls` item is refused for every Actor. An empty value
 passes, so `sessionToken: ""` is accepted. `proxyConfiguration` is Apify proxy
 settings, not a platform login, and is accepted. The import does not look

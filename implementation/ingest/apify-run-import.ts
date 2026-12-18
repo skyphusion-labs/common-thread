@@ -18,9 +18,9 @@ const X_NOT_SUPPORTED = 'Common Thread does not connect to X collection because 
 const INPUT_BYTE_LIMIT = 64 * 1024;
 const INPUT_MAX_DEPTH = 32;
 // Declared login fields, per pinned Actor. The generic rule below also catches a rename.
-const DECLARED_LOGIN_FIELDS: Readonly<Record<string, readonly string[]>> = {
-  oAuCIx3ItNrs2okjQ: ['sessionToken'], // trudax/reddit-scraper-lite
-};
+// No pinned Actor needs an entry now: trudax/reddit-scraper-lite was dropped because it needs a
+// sessionToken to read a user profile (measured 2026-12-18, common-thread#501).
+const DECLARED_LOGIN_FIELDS: Readonly<Record<string, readonly string[]>> = {};
 // Exact names (after lowercasing and removing - _ and spaces) that mean login material.
 const LOGIN_KEY_EXACT: ReadonlySet<string> = new Set([
   'cookie', 'cookies', 'session', 'sessiontoken', 'sessionid', 'login', 'password', 'passwd', 'auth',
@@ -219,6 +219,30 @@ function assertUnmodifiedSinceFinish(info: unknown, finishedAt: number, label: s
   return new Date(modified).toISOString();
 }
 
+/** Why a dataset row did not become an imported item. */
+export type ApifyRowRejection = 'skipped' | 'not_a_post' | 'account_not_in_seeds' | 'outside_window' | 'duplicate';
+
+/** Project each row, then keep the rows that belong to a seed, fall in the window and are not repeats. */
+export function acceptApifyRunRows(
+  actor: NonNullable<ReturnType<typeof apifyRunActor>>, rows: readonly unknown[],
+  scope: { handles: ReadonlySet<string>; start: number; end: number }, collectedAt: number,
+) {
+  const items: Record<string, unknown>[] = [];
+  const rejected: Array<{ index: number; reason: ApifyRowRejection }> = [];
+  const seen = new Set<string>();
+  rows.forEach((row, index) => {
+    if (!isRecord(row) || row.error || row.noResults) return void rejected.push({ index, reason: 'skipped' });
+    const post = actor.project(row, scope.handles, collectedAt);
+    if (!post) return void rejected.push({ index, reason: 'not_a_post' });
+    if (!scope.handles.has(post.account)) return void rejected.push({ index, reason: 'account_not_in_seeds' });
+    if (!(post.at >= scope.start && post.at < scope.end)) return void rejected.push({ index, reason: 'outside_window' });
+    if (seen.has(post.id)) return void rejected.push({ index, reason: 'duplicate' });
+    seen.add(post.id);
+    items.push(post.row);
+  });
+  return { items, rejected };
+}
+
 export async function prepareCompletedApifyRun(runId: string, token: string, scope: Scope, maxItems: number) {
   const signal = AbortSignal.timeout(20_000);
   const { data: response } = await readApify(`/v2/actor-runs/${runId}`, token, signal, DEFAULT_MAX_JSON_BODY_BYTES);
@@ -292,16 +316,7 @@ export async function prepareCompletedApifyRun(runId: string, token: string, sco
   }
 
   const scanned = rows.slice(0, maxItems);
-  const items: Record<string, unknown>[] = [];
-  const seen = new Set<string>();
-  for (const row of scanned) {
-    if (!isRecord(row) || row.error || row.noResults) continue;
-    const post = actor.project(row, scope.handles, finishedAt);
-    if (!post || !scope.handles.has(post.account) || !(post.at >= scope.start && post.at < scope.end)
-        || seen.has(post.id)) continue;
-    seen.add(post.id);
-    items.push(post.row);
-  }
+  const items = acceptApifyRunRows(actor, scanned, scope, finishedAt).items;
   const provenance = {
     platform: scope.platform,
     actor_id: run.actId, build_id: run.buildId, run_id: runId, dataset_id: run.defaultDatasetId,
