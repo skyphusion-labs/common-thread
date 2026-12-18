@@ -427,6 +427,19 @@ export async function verifyPacketSignature(
 // ManifestSigner
 // ---------------------------------------------------------------------------
 
+/**
+ * SHA-256 (lowercase hex) of the stored manifest bytes of one investigation.
+ * A missing manifest hashes as empty bytes. Seal stores this value in MySQL.
+ */
+export async function manifestSha256(
+  bucket: R2BucketLike,
+  investigationId: string
+): Promise<string> {
+  const object = await bucket.get(investigationManifestPath(investigationId));
+  const bytes = object ? new Uint8Array(await object.arrayBuffer()) : new Uint8Array(0);
+  return bytesToHex(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)));
+}
+
 export interface ManifestSignerOptions {
   bucket: R2BucketLike;
   /** Scope signing to one investigation's manifest. */
@@ -491,20 +504,35 @@ export class ManifestSigner {
    * same manifest hash and the same public key already verifies, no second
    * record is written. A missing or empty manifest has nothing to sign.
    *
+   * With `expectedManifestHash` (the hash recorded at seal, outside the
+   * bucket), a manifest with another hash is not signed and the outcome is
+   * `manifest_changed`.
+   *
    * Limit: the read-check-append is not atomic. Two concurrent calls can each
    * append one record for the same hash. Both verify; `allValid` stays true.
    */
   async signCurrent(
     privateKeyB64: string,
-    options: { signerId?: string; note?: string } = {}
-  ): Promise<{ outcome: 'signed' | 'already_signed' | 'no_manifest'; signature?: ManifestSignature }> {
+    options: { signerId?: string; note?: string } = {},
+    expectedManifestHash?: string
+  ): Promise<{
+    outcome: 'signed' | 'already_signed' | 'no_manifest' | 'manifest_changed';
+    signature?: ManifestSignature;
+  }> {
     const manifest = await this.options.bucket.get(this.manifestPath);
-    if (!manifest) return { outcome: 'no_manifest' };
-    const manifestBytes = new Uint8Array(await manifest.arrayBuffer());
-    if (manifestBytes.length === 0) return { outcome: 'no_manifest' };
+    const manifestBytes = manifest
+      ? new Uint8Array(await manifest.arrayBuffer())
+      : new Uint8Array(0);
 
     const hashBuffer = await crypto.subtle.digest('SHA-256', manifestBytes);
     const manifestHash = bytesToHex(new Uint8Array(hashBuffer));
+    // The hash stored outside the bucket at seal. A manifest that no longer
+    // matches is never signed: a bucket-only attacker must not get the key to
+    // sign changed bytes.
+    if (expectedManifestHash !== undefined && manifestHash !== expectedManifestHash) {
+      return { outcome: 'manifest_changed' };
+    }
+    if (manifestBytes.length === 0) return { outcome: 'no_manifest' };
     const publicKey = await derivePublicKey(privateKeyB64);
 
     for (const existing of await this.listSignatures()) {

@@ -26,7 +26,7 @@ export { ManifestCoordinator } from '../archive/manifest-coordinator';
 export { AttributionWorkflow } from '../attribution/workflow';
 // Workflow that runs ingest (#379). Same export rule.
 export { IngestWorkflow } from '../ingest/workflow';
-import { ManifestSigner } from '../archive/signing';
+import { ManifestSigner, derivePublicKey } from '../archive/signing';
 import { execute, query, queryOne, readCommittedRow, resolveDatabase } from '../db';
 import type { InvestigationRow } from '../schema/db-types';
 import {
@@ -180,8 +180,8 @@ export interface Env {
    * unsigned and no manifest signature is written. Provide
    * via `wrangler secret put SIGNER_PRIVATE_KEY`, never a tracked file. */
   SIGNER_PRIVATE_KEY?: string;
-  /** Optional signer identity recorded in packet signatures (the named
-   * practitioner, §8.1.3). */
+  /** Optional signer identity recorded in packet and manifest signatures. It
+   * names the deployment operator, not whoever collected the evidence. */
   SIGNER_ID?: string;
   INVESTIGATION_NAMESPACE?: string;
   /** Comma-separated browser origins permitted to call the API (empty = browser blocked). */
@@ -716,14 +716,29 @@ async function handlePatchInvestigationMetadata(ctx: RouteContext): Promise<Resp
  * (paper 3.1.3). No key set: nothing is written. Never throws and never logs
  * the key: a failure is reported as a status and the seal or packet goes on.
  */
-export type ManifestSigningStatus = 'signed' | 'already_signed' | 'no_manifest' | 'no_key' | 'failed';
+export type ManifestSigningStatus =
+  | 'signed'
+  | 'already_signed'
+  | 'no_manifest'
+  | 'no_key'
+  | 'no_anchor'
+  | 'manifest_changed'
+  | 'failed';
 
-async function signSealedManifest(env: Env, investigationId: string): Promise<ManifestSigningStatus> {
+async function signSealedManifest(
+  env: Env,
+  investigationId: string,
+  anchor: string | null | undefined
+): Promise<ManifestSigningStatus> {
   if (!env.SIGNER_PRIVATE_KEY) return 'no_key';
+  // No hash stored at seal (a row sealed before migration 0025): sign nothing
+  // here. A repeat seal stores the hash and signs.
+  if (!anchor) return 'no_anchor';
   try {
     const result = await new ManifestSigner({ bucket: env.ARCHIVE, investigationId }).signCurrent(
       env.SIGNER_PRIVATE_KEY,
-      { signerId: env.SIGNER_ID }
+      { signerId: env.SIGNER_ID },
+      anchor
     );
     return result.outcome;
   } catch (err) {
@@ -750,6 +765,7 @@ async function handleSeal(ctx: RouteContext): Promise<Response> {
     outcome = await sealInvestigation(env.DB, investigationId, auth.access_token_hash, now, {
       coordinator: env.MANIFEST_COORDINATOR,
       lockBoundMs: lockBoundMs(env),
+      archive: env.ARCHIVE,
     });
   } catch (err) {
     if (err instanceof InvestigationAccessError) {
@@ -764,7 +780,7 @@ async function handleSeal(ctx: RouteContext): Promise<Response> {
   if (!outcome.sealed) {
     if (outcome.status !== 'sealed') return readOnlyResponse();
     // A repeat seal signs too: it covers a key added after the first seal.
-    const manifestSignature = await signSealedManifest(env, investigationId);
+    const manifestSignature = await signSealedManifest(env, investigationId, outcome.manifestSha256);
     return jsonResponse({
       manifest_signature: manifestSignature,
       investigation: {
@@ -776,7 +792,7 @@ async function handleSeal(ctx: RouteContext): Promise<Response> {
     });
   }
 
-  const manifestSignature = await signSealedManifest(env, investigationId);
+  const manifestSignature = await signSealedManifest(env, investigationId, outcome.manifestSha256);
   return jsonResponse({
     manifest_signature: manifestSignature,
     investigation: {
@@ -884,12 +900,31 @@ async function handleVerify(ctx: RouteContext): Promise<Response> {
     bucket: env.ARCHIVE,
     investigationId,
   }).verifyAll();
-  const validCount = results.filter((r) => r.valid).length;
+
+  // With a deployment key, only a record by that key counts. A valid record by
+  // another key is reported as untrusted: a bucket write can add one. With no
+  // key the Worker has nothing to compare to, and says so (keyChecked false).
+  let deploymentKey: string | null = null;
+  if (env.SIGNER_PRIVATE_KEY) {
+    try {
+      deploymentKey = await derivePublicKey(env.SIGNER_PRIVATE_KEY);
+    } catch (err) {
+      console.error('deployment key unusable for verify', err instanceof Error ? err.name : 'error');
+    }
+  }
+  const trusted = (r: (typeof results)[number]) =>
+    r.valid && (deploymentKey === null || r.signature.publicKey === deploymentKey);
+  const validCount = results.filter(trusted).length;
+  const untrustedCount = deploymentKey === null
+    ? 0
+    : results.filter((r) => r.valid && r.signature.publicKey !== deploymentKey).length;
 
   return jsonResponse({
     investigationId,
+    keyChecked: deploymentKey !== null,
     totalSignatures: results.length,
     validSignatures: validCount,
+    untrustedSignatures: untrustedCount,
     allValid: results.length > 0 && validCount === results.length,
   });
 }
@@ -1349,7 +1384,7 @@ async function handleInvestigationPacket(ctx: RouteContext): Promise<Response> {
     .map((v) => v.trim())
     .filter(Boolean);
 
-  if (auth.status === 'sealed') await signSealedManifest(env, investigationId);
+  if (auth.status === 'sealed') await signSealedManifest(env, investigationId, auth.sealed_manifest_sha256);
   const encKey = await resolveEncKey(request, url, auth, investigationId);
   const packet = await buildInvestigationEvidencePacket(
     env.DB,
@@ -1398,7 +1433,7 @@ async function handlePacket(ctx: RouteContext): Promise<Response> {
   const auth = await authorizeOrRespond(env, request, url, investigationId);
   if (auth instanceof Response) return auth;
 
-  if (auth.status === 'sealed') await signSealedManifest(env, investigationId);
+  if (auth.status === 'sealed') await signSealedManifest(env, investigationId, auth.sealed_manifest_sha256);
   const encKey = await resolveEncKey(request, url, auth, investigationId);
   const packet = await buildEvidencePacket(
     env.DB,

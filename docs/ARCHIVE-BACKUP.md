@@ -76,8 +76,12 @@ A sealed investigation carries a manifest signature when the Worker had
 `SIGNER_PRIVATE_KEY` at seal time (`GET /signatures`, `GET /verify`). It is a
 sidecar object beside the manifest, so `rclone` copies it with the manifest.
 `rclone check` compares bytes, not signatures. After a restore, call
-`GET /verify` for the investigation. A manifest that differs from the signed
-one reads `allValid: false`.
+`GET /verify` for the investigation. With `SIGNER_PRIVATE_KEY` set, only a
+record by that key counts, and a manifest that differs from the signed one
+reads `allValid: false`. With no key set, `GET /verify` does not check who
+signed (`keyChecked: false`): compare `publicKey` in `GET /signatures` to your
+published key. The seal-time manifest hash is in MySQL, not in R2; back up
+MySQL too. An in-Worker key cannot show tampering by whoever holds that key.
 
 ### 4. Restore drill
 

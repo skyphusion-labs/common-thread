@@ -7,11 +7,12 @@ import { describe, expect, it, vi } from 'vitest';
 import worker from '../../implementation/workers/index';
 import { env, testDb } from '../helpers/test-env';
 import { createInvestigation } from '../helpers/db';
-import { generateKeyPair } from '../../implementation/archive/signing';
+import { generateKeyPair, signManifest } from '../../implementation/archive/signing';
 import {
   investigationManifestPath,
   investigationSignaturesPath,
 } from '../../implementation/archive/paths';
+import { manifestSha256 } from '../../implementation/archive/signing';
 import type { Env } from '../../implementation/workers/index';
 
 function uid(): string {
@@ -49,10 +50,10 @@ async function seal(id: string, headers: Record<string, string>, e: Env) {
   return { res, body: (await res.json()) as Record<string, any> };
 }
 
-async function verify(id: string, headers: Record<string, string>) {
+async function verify(id: string, headers: Record<string, string>, e: Env = env) {
   const res = await worker.fetch(
     new Request(`http://localhost/verify?investigation=${id}`, { headers }),
-    env
+    e
   );
   return (await res.json()) as Record<string, any>;
 }
@@ -165,6 +166,126 @@ describe('manifest signing at seal', () => {
     } finally {
       spy.mockRestore();
     }
+  });
+
+  describe('anchor: the Worker never signs a changed manifest', () => {
+    const tamper = (id: string) =>
+      env.ARCHIVE.put(investigationManifestPath(id), new TextEncoder().encode(line(id, 9)));
+
+    async function packetStatus(id: string, headers: Record<string, string>, e: Env) {
+      await testDb().prepare(
+        `INSERT INTO attribution_runs (
+           investigation_id, account_a, account_b, platform_a, platform_b,
+           model_name, model_version, reasoning_prompt_version, input_feature_count,
+           confidence_band, output_summary, output_json, started_at, completed_at, manifest_hash_at_run
+         ) VALUES (?, 'alpha_synth', 'beta_synth', 'twitter', 'twitter',
+           'test-model', 'test', 'test', 0, 'insufficient', 'Synthetic run', ?, ?, ?, 'test')`
+      ).bind(id, JSON.stringify({ claims: [] }), 'n', 'n').run();
+      return worker.fetch(
+        new Request(`http://localhost/investigations/${id}/packet`, { headers }),
+        e
+      );
+    }
+
+    it('stores the manifest hash at seal', async () => {
+      const { id, headers } = await setup();
+      await seal(id, headers, env);
+      const row = await testDb().prepare('SELECT sealed_manifest_sha256 AS h FROM investigations WHERE id = ?')
+        .bind(id).first<{ h: string }>();
+      expect(row?.h).toBe(await manifestSha256(env.ARCHIVE, id));
+    });
+
+    it('tamper and delete the sidecar: a repeat seal and a packet build sign nothing', async () => {
+      const { privateKey } = await generateKeyPair();
+      const e = { ...env, SIGNER_PRIVATE_KEY: privateKey };
+      const { id, headers } = await setup();
+      await seal(id, headers, env); // no key: anchor stored, nothing signed
+      await tamper(id);
+      await env.ARCHIVE.delete?.(investigationSignaturesPath(id));
+
+      const again = await seal(id, headers, e);
+      expect(again.body.manifest_signature).toBe('manifest_changed');
+      expect(await env.ARCHIVE.head(investigationSignaturesPath(id))).toBeNull();
+
+      const res = await packetStatus(id, headers, e);
+      expect(res.status).toBe(200);
+      expect(await env.ARCHIVE.head(investigationSignaturesPath(id))).toBeNull();
+      expect((await verify(id, headers, e)).allValid).toBe(false);
+    });
+
+    it('tamper with the sidecar left in place: no second record, verify reads false', async () => {
+      const { privateKey } = await generateKeyPair();
+      const e = { ...env, SIGNER_PRIVATE_KEY: privateKey };
+      const { id, headers } = await setup();
+      setupHeaders.set(id, headers);
+      await seal(id, headers, e);
+      await tamper(id);
+      expect((await seal(id, headers, e)).body.manifest_signature).toBe('manifest_changed');
+      expect(await sigCount(id)).toBe(1);
+      expect((await verify(id, headers, e)).allValid).toBe(false);
+    });
+
+    it('a row sealed before the anchor existed is not signed by a packet build; a repeat seal anchors and signs', async () => {
+      const { privateKey } = await generateKeyPair();
+      const e = { ...env, SIGNER_PRIVATE_KEY: privateKey };
+      const id = uid();
+      const { accessToken } = await createInvestigation(testDb(), { id, status: 'sealed' });
+      const headers = { 'X-Investigation-Token': accessToken };
+      setupHeaders.set(id, headers);
+      await env.ARCHIVE.put(investigationManifestPath(id), new TextEncoder().encode(line(id, 1)));
+
+      await packetStatus(id, headers, e);
+      expect(await env.ARCHIVE.head(investigationSignaturesPath(id))).toBeNull();
+
+      expect((await seal(id, headers, e)).body.manifest_signature).toBe('signed');
+      expect(await sigCount(id)).toBe(1);
+    });
+  });
+
+  describe('GET /verify trusts only the deployment key', () => {
+    it('a swapped self-signed sidecar reads allValid false, untrusted', async () => {
+      const dep = await generateKeyPair();
+      const attacker = await generateKeyPair();
+      const e = { ...env, SIGNER_PRIVATE_KEY: dep.privateKey };
+      const { id, headers } = await setup();
+      await seal(id, headers, e);
+      expect((await verify(id, headers, e)).allValid).toBe(true);
+
+      await env.ARCHIVE.put(
+        investigationManifestPath(id),
+        new TextEncoder().encode(line(id, 7))
+      );
+      const forged = await signManifest(attacker.privateKey, await manifestSha256(env.ARCHIVE, id), {
+        signerId: 'copied',
+      });
+      await env.ARCHIVE.put(
+        investigationSignaturesPath(id),
+        new TextEncoder().encode(JSON.stringify(forged) + '\n')
+      );
+
+      const v = await verify(id, headers, e);
+      expect(v).toMatchObject({
+        keyChecked: true,
+        totalSignatures: 1,
+        validSignatures: 0,
+        untrustedSignatures: 1,
+        allValid: false,
+      });
+    });
+
+    it('without a deployment key the response says the key was not checked', async () => {
+      const { id, headers } = await setup();
+      expect((await verify(id, headers)).keyChecked).toBe(false);
+    });
+
+    it('a rotated deployment key makes the old record untrusted', async () => {
+      const oldKey = await generateKeyPair();
+      const newKey = await generateKeyPair();
+      const { id, headers } = await setup();
+      await seal(id, headers, { ...env, SIGNER_PRIVATE_KEY: oldKey.privateKey });
+      const v = await verify(id, headers, { ...env, SIGNER_PRIVATE_KEY: newKey.privateKey });
+      expect(v).toMatchObject({ untrustedSignatures: 1, allValid: false });
+    });
   });
 
   describe('packet build', () => {

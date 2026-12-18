@@ -7,7 +7,12 @@
   investigation, signs if no valid signature by that key covers the manifest.
   `GET /verify` then reads `allValid: true`. With no key set, nothing is
   written and `allValid` stays `false`. The seal response carries
-  `manifest_signature`.
+  `manifest_signature`. Seal stores the manifest hash in MySQL, and the Worker
+  signs only a manifest that still has that hash (`manifest_changed`
+  otherwise). `GET /verify` counts only records by the deployment key and
+  reports `keyChecked` and `untrustedSignatures`. **Apply migration 0025 before
+  you deploy the Worker.** A row sealed earlier needs one repeat seal to store
+  its hash.
 - Read numeric `HOSTED_MAINTENANCE` values in the API Worker the same way as in
   the web Worker (#468). Since v0.8.0, self-host deployments that set
   `ENVIRONMENT = "production"` must set `HOSTED_MAINTENANCE = "0"` on both

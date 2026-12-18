@@ -70,7 +70,10 @@ put. Code: `implementation/archive/encryption.ts` and `ArchiveStore`.
 - A read that finds an encrypted object and cannot decrypt it throws. It
   does not treat that object as missing.
 - Manifest lines are `enc:1:` cells under the same key. `manifestHash()` and
-  the signature cover the stored bytes, which are the ciphertext lines.
+  the signature cover the stored bytes, which are the ciphertext lines. Only a
+  party that can read the stored bytes can check that hash. `GET /manifest`
+  returns decrypted entries, so it is not enough alone; tying the signature to
+  the content needs the access token.
 - Delete removes `investigations/{id}/artifacts/` when the bucket can list
   that prefix. Legacy `sha256/` blobs stay, because an older investigation
   may still reference them.

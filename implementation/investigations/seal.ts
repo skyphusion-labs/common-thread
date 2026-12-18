@@ -17,6 +17,12 @@
  * `sealed` repeats step 2 too, so a seal that an older version left half done
  * is completed.
  *
+ * With `archive`, the SHA-256 of the closed manifest is stored on the row
+ * (`sealed_manifest_sha256`) in the same transaction. Later signing compares
+ * the manifest to that value, which lives outside the bucket. A row sealed
+ * before migration 0025 has no value; a repeat seal stores the manifest hash
+ * as it is then (trust on first use).
+ *
  * Limit: with no MANIFEST_COORDINATOR binding, only the SQL lock orders a seal
  * against a manifest append.
  */
@@ -25,11 +31,15 @@ import { deleteWorkflowKeyHandoffsForInvestigation } from '../crypto/workflow-ha
 import { resolveDatabase, type DatabaseClient } from '../db';
 import { callManifestCoordinator, LEGACY_GENERATION } from '../archive/manifest-coordinator-client';
 import { InvestigationAccessError } from './access';
+import { manifestSha256 } from '../archive/signing';
+import type { R2BucketLike } from '../archive/store';
 
 export interface SealOptions {
   coordinator?: DurableObjectNamespace;
   /** Longest wait, in ms, for the coordinator. Default 10000. */
   lockBoundMs?: number;
+  /** Bucket that holds the manifest. When set, seal stores its hash. */
+  archive?: R2BucketLike;
 }
 
 export interface SealOutcome {
@@ -37,6 +47,8 @@ export interface SealOutcome {
   sealed: boolean;
   status: string;
   updatedAt: string;
+  /** Manifest hash stored at seal (null without `archive` or on a legacy row). */
+  manifestSha256: string | null;
 }
 
 export async function sealInvestigation(
@@ -59,9 +71,9 @@ export async function sealInvestigation(
       );
     }
     const row = await transaction.prepare(
-      'SELECT status, updated_at, archive_generation FROM investigations WHERE id = ? AND CAST(access_token_hash AS BINARY) = ? FOR UPDATE'
+      'SELECT status, updated_at, archive_generation, sealed_manifest_sha256 FROM investigations WHERE id = ? AND CAST(access_token_hash AS BINARY) = ? FOR UPDATE'
     ).bind(investigationId, expectedAccessTokenHash)
-      .first<{ status: string; updated_at: string; archive_generation: string | null }>();
+      .first<{ status: string; updated_at: string; archive_generation: string | null; sealed_manifest_sha256: string | null }>();
     if (!row) {
       throw new InvestigationAccessError('invalid_token', 'Invalid investigation access token.');
     }
@@ -83,12 +95,21 @@ export async function sealInvestigation(
     // transaction as the seal (#379). A repeated seal runs it again.
     await deleteWorkflowKeyHandoffsForInvestigation(transaction, investigationId);
     if (row.status !== 'active') {
-      return { sealed: false, status: row.status, updatedAt: row.updated_at };
+      let anchor = row.sealed_manifest_sha256;
+      if (row.status === 'sealed' && !anchor && options.archive) {
+        // Sealed before migration 0025: trust on first use.
+        anchor = await manifestSha256(options.archive, investigationId);
+        await transaction.prepare(
+          'UPDATE investigations SET sealed_manifest_sha256 = ? WHERE id = ? AND sealed_manifest_sha256 IS NULL'
+        ).bind(anchor, investigationId).run();
+      }
+      return { sealed: false, status: row.status, updatedAt: row.updated_at, manifestSha256: anchor };
     }
 
+    const anchor = options.archive ? await manifestSha256(options.archive, investigationId) : null;
     const result = await transaction.prepare(
-      "UPDATE investigations SET status = 'sealed', updated_at = ? WHERE id = ? AND status = 'active'"
-    ).bind(now, investigationId).run();
-    return { sealed: result.meta.changes === 1, status: 'sealed', updatedAt: now };
+      "UPDATE investigations SET status = 'sealed', updated_at = ?, sealed_manifest_sha256 = ? WHERE id = ? AND status = 'active'"
+    ).bind(now, anchor, investigationId).run();
+    return { sealed: result.meta.changes === 1, status: 'sealed', updatedAt: now, manifestSha256: anchor };
   });
 }

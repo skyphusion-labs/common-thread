@@ -117,7 +117,7 @@ browser API use).
 | Secret | When |
 |--------|------|
 | `SIGNER_PUBLIC_KEY` | Manifest signing (recommended) |
-| `SIGNER_PRIVATE_KEY` | In-Worker signing (optional): evidence packets (§8.1.3) and the manifest at seal (§3.1.3); unset = packets unsigned, manifest unsigned |
+| `SIGNER_PRIVATE_KEY` | In-Worker signing (optional): evidence packets (§8.1.3) and the manifest at seal (§3.1.3); unset = packets unsigned, manifest unsigned. Needs migration 0025 before the Worker deploys |
 | `AI_GATEWAY_URL` | Server-side attribution (optional if users BYOK) |
 | `ANTHROPIC_API_KEY` | Server-side attribution (optional if users BYOK) |
 | `PDF_SECRET` | VPC PDF container (required for `?format=pdf`) |
