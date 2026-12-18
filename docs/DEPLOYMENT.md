@@ -295,6 +295,24 @@ Set `WORKFLOW_HANDOFF_SECRET` before any encrypted Workflow job runs. Rotating
 it makes the blobs of running jobs unreadable; those jobs fail and are retried
 by a new request. Wait until no Workflow job is running before you rotate it.
 
+### Manifest hash at seal (#511)
+
+Apply migration 0025 before you deploy the Worker. It adds
+`investigations.sealed_manifest_sha256`. Seal writes this column, and
+`GET /verify` and the evidence packets read it, so a Worker that knows the
+column must not run before the migration. The previous Worker ignores the
+column, so the migration is safe to apply first.
+
+The database login that Hyperdrive uses can be write-only and refuse DDL. Then
+apply the migration with an admin login, and remove that login after.
+
+A row sealed before the migration has a NULL hash. One repeat seal stores it.
+Until then, that row does not count as signed.
+
+Set `SIGNER_PRIVATE_KEY` (and `SIGNER_ID`) to sign the manifest at seal. With
+no key set, the Worker writes no signature and `GET /verify` reads
+`allValid: false`.
+
 ### Manifest order for seal and purge
 
 Apply migration 0021 before you deploy the Worker. Purge sets the new
