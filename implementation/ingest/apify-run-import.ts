@@ -3,14 +3,17 @@ import { readTextCell } from '../crypto/feature-cells';
 import type { TransactionHandle } from '../db';
 import { parseInvestigationMetadata } from '../investigations/metadata';
 import { readRequestBytes } from '../workers/request-body';
-import { apifyRunActor, normalizeApifySeed, twitterUserScope, type TwitterUserScope } from './apify-run-actors';
+import { apifyRunActor, normalizeApifySeed, type RunPlatform } from './apify-run-actors';
 import { DEFAULT_MAX_JSON_BODY_BYTES } from './collect-limit';
-import { isRecord, type DetectedPlatform } from './platform-detect';
+import { isRecord } from './platform-detect';
 
 const API_ORIGIN = 'https://api.apify.com';
-const PLATFORMS: readonly DetectedPlatform[] = ['twitter', 'instagram', 'reddit', 'bluesky', 'mastodon', 'tiktok', 'youtube', 'facebook'];
+const PLATFORMS: readonly RunPlatform[] = ['instagram', 'reddit', 'bluesky', 'mastodon', 'tiktok', 'youtube', 'facebook'];
 const PAGE_SIZE = 100;
 export const MAX_APIFY_IMPORT_ITEMS = 500;
+// X Actors the import used to accept. Refused by ID so the reason is clear. See docs/APIFY-PLATFORM-POLICY.md.
+const X_ACTOR_IDS: ReadonlySet<string> = new Set(['nfp1fpt5gUlBwPcor', 'V38PZzpEgOfeeWvZY']);
+const X_NOT_SUPPORTED = 'Common Thread does not connect to X collection because of the X terms of service; run the scrape yourself in Apify and upload the exported JSON.';
 // Apify updates storage metadata around the end of a run; later changes are not the Actor's.
 const STORAGE_MODIFIED_GRACE_MS = 60_000;
 
@@ -43,11 +46,12 @@ export function parseApifyRunRequest(body: unknown) {
   if (digest !== undefined && (typeof digest !== 'string' || !/^[a-f0-9]{64}$/.test(digest))) {
     throw new ApifyRunImportError('invalid_preview', 400, 'Review the import preview first.');
   }
-  const platform = body.platform === undefined ? 'twitter' : body.platform;
-  if (typeof platform !== 'string' || !PLATFORMS.includes(platform as DetectedPlatform)) {
+  const platform = body.platform;
+  if (platform === 'twitter') throw new ApifyRunImportError('apify_x_not_supported', 422, X_NOT_SUPPORTED);
+  if (typeof platform !== 'string' || !PLATFORMS.includes(platform as RunPlatform)) {
     throw new ApifyRunImportError('unsupported_apify_platform', 400, 'Select a supported Apify platform.');
   }
-  return { runId: body.runId, platform: platform as DetectedPlatform, start, end, previewDigest: digest };
+  return { runId: body.runId, platform: platform as RunPlatform, start, end, previewDigest: digest };
 }
 
 export type ApifyRunSelection = ReturnType<typeof parseApifyRunRequest>;
@@ -61,10 +65,7 @@ export async function loadApifyImportScope(
   ).bind(investigationId, platform).all<{ account_identifier: string }>();
   const handles = new Set((seedRows.results ?? []).map((row) => normalizeApifySeed(platform, row.account_identifier)).filter(Boolean));
   if (!handles.size) {
-    throw new ApifyRunImportError(
-      platform === 'twitter' ? 'no_twitter_seeds' : 'no_apify_seeds', 400,
-      'Add an active seed for the selected platform before importing a run.',
-    );
+    throw new ApifyRunImportError('no_apify_seeds', 400, 'Add an active seed for the selected platform before importing a run.');
   }
 
   const row = await tx.prepare('SELECT metadata_json FROM investigations WHERE id = ?')
@@ -140,6 +141,9 @@ export async function prepareCompletedApifyRun(runId: string, token: string, sco
   const signal = AbortSignal.timeout(20_000);
   const { data: response } = await readApify(`/v2/actor-runs/${runId}`, token, signal, DEFAULT_MAX_JSON_BODY_BYTES);
   const run = isRecord(response) ? response.data : null;
+  if (isRecord(run) && typeof run.actId === 'string' && X_ACTOR_IDS.has(run.actId)) {
+    throw new ApifyRunImportError('apify_x_not_supported', 422, X_NOT_SUPPORTED);
+  }
   const actor = isRecord(run) ? apifyRunActor(run.actId) : undefined;
   if (!isRecord(run) || run.id !== runId || !actor || actor.platform !== scope.platform
       || !validId(run.actId) || !validId(run.buildId) || !validId(run.defaultDatasetId)) {
@@ -147,21 +151,6 @@ export async function prepareCompletedApifyRun(runId: string, token: string, sco
   }
   if (run.status !== 'SUCCEEDED') {
     throw new ApifyRunImportError('apify_run_incomplete', 409, 'Use a run that completed successfully in Apify.');
-  }
-
-  let userScope: TwitterUserScope | undefined;
-  if (run.actId === 'V38PZzpEgOfeeWvZY') {
-    if (!validId(run.defaultKeyValueStoreId)) {
-      throw new ApifyRunImportError('unsupported_apify_run', 422, 'The X user run has no verifiable input.');
-    }
-    const { data: input } = await readApify(
-      `/v2/key-value-stores/${run.defaultKeyValueStoreId}/records/INPUT`, token, signal, 64 * 1024,
-    );
-    userScope = twitterUserScope(input, scope.handles) ?? undefined;
-    if (!userScope) {
-      throw new ApifyRunImportError('unsupported_apify_input', 422,
-        'Use one active X seed and explicitly select a profile, followers, or following run with retweeters disabled.');
-    }
   }
 
   // Apify lets the token holder append to a finished run's dataset and overwrite its INPUT.
@@ -172,11 +161,6 @@ export async function prepareCompletedApifyRun(runId: string, token: string, sco
   }
   const { data: datasetInfo } = await readApify(`/v2/datasets/${run.defaultDatasetId}`, token, signal, 64 * 1024);
   const datasetModifiedAt = assertUnmodifiedSinceFinish(datasetInfo, finishedAt, 'dataset');
-  let storeModifiedAt: string | undefined;
-  if (userScope) {
-    const { data: storeInfo } = await readApify(`/v2/key-value-stores/${run.defaultKeyValueStoreId}`, token, signal, 64 * 1024);
-    storeModifiedAt = assertUnmodifiedSinceFinish(storeInfo, finishedAt, 'input store');
-  }
 
   // Read one item beyond the cap to distinguish a full page from truncation.
   // The byte budget stops the read and marks partial coverage instead of failing the import.
@@ -213,7 +197,7 @@ export async function prepareCompletedApifyRun(runId: string, token: string, sco
   const seen = new Set<string>();
   for (const row of scanned) {
     if (!isRecord(row) || row.error || row.noResults) continue;
-    const post = actor.project(row, scope.handles, finishedAt, userScope);
+    const post = actor.project(row, scope.handles, finishedAt);
     if (!post || !scope.handles.has(post.account) || !(post.at >= scope.start && post.at < scope.end)
         || seen.has(post.id)) continue;
     seen.add(post.id);
@@ -224,7 +208,6 @@ export async function prepareCompletedApifyRun(runId: string, token: string, sco
     actor_id: run.actId, build_id: run.buildId, run_id: runId, dataset_id: run.defaultDatasetId,
     time_bounds: { start: new Date(scope.start).toISOString(), end: new Date(scope.end).toISOString() },
     coverage: 'partial' as const,
-    ...(userScope ? { snapshot_kind: userScope.mode } : {}),
     scanned: scanned.length, accepted: items.length, excluded: scanned.length - items.length,
     truncated: rows.length > maxItems || byteBudgetReached,
     ...(byteBudgetReached ? { truncated_reason: 'byte_budget' as const }
@@ -232,7 +215,6 @@ export async function prepareCompletedApifyRun(runId: string, token: string, sco
     // The run was unmodified after it finished, within a grace window. This does not prove the Actor's output is correct.
     run_finished_at: new Date(finishedAt).toISOString(),
     dataset_modified_at: datasetModifiedAt,
-    ...(storeModifiedAt ? { input_store_modified_at: storeModifiedAt } : {}),
   };
   const digest = await sha256(new TextEncoder().encode(JSON.stringify({ items, provenance, scope: scope.identity })));
   return { items, provenance: { ...provenance, preview_sha256: digest }, digest };

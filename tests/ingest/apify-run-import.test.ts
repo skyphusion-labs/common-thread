@@ -9,23 +9,25 @@ import { addSeedAccount, createInvestigation } from '../helpers/db';
 import { env, testDb } from '../helpers/test-env';
 
 const run = {
-  id: 'FixtureRun', actId: 'nfp1fpt5gUlBwPcor', status: 'SUCCEEDED',
+  id: 'FixtureRun', actId: 'WAJfBnZBYR9mJrk5d', status: 'SUCCEEDED',
   buildId: 'FixtureBuild', defaultDatasetId: 'FixtureDataset',
   finishedAt: '2026-12-05T12:00:00Z', defaultKeyValueStoreId: 'FixtureStore',
 };
 const token = 'fixture-scoped-apify-token';
 const input = { runId: run.id, start: '2026-12-01', end: '2026-12-08' };
 
-function post(id: string, userName = 'example', createdAt = '2026-12-03T12:00:00Z') {
+const handle = 'example.bsky.social';
+const uri = (id: string) => `at://did:plc:fixture/app.bsky.feed.post/${id}`;
+
+function post(id: string, authorHandle = handle, createdAt = '2026-12-03T12:00:00Z') {
   return {
-    type: 'tweet', id, url: `https://x.com/${userName}/status/${id}`,
-    author: { userName, privateField: 'do not archive' },
-    createdAt, text: 'Public post',
+    authorHandle, authorDid: 'did:plc:fixture', uri: uri(id), text: 'Public post', createdAt,
+    privateField: 'do not archive',
   };
 }
 
 function provide(
-  rows: unknown[], metadata: typeof run = run, datasetStatus = 200, runInput?: unknown, modifiedAt = '2026-12-05T12:00:20Z',
+  rows: unknown[], metadata: typeof run = run, datasetStatus = 200, runInput: unknown = { handles: [handle] }, modifiedAt = '2026-12-05T12:00:20Z',
 ) {
   const fetcher = vi.fn(async (url: URL, options: RequestInit) => {
     expect(url.origin).toBe('https://api.apify.com');
@@ -55,7 +57,7 @@ async function setup(opts: {
     id, encrypted: opts.encrypted, status: opts.status,
   });
   await addSeedAccount(db, {
-    investigationId: id, platform: opts.platform ?? 'twitter', account: opts.account ?? 'example',
+    investigationId: id, platform: opts.platform ?? 'bluesky', account: opts.account ?? (opts.platform ? 'example' : handle),
   });
   if (opts.bounded) {
     const res = await worker.fetch(new Request(`http://local/investigations/${id}/metadata`, {
@@ -74,7 +76,7 @@ async function setup(opts: {
         Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json',
         'X-Apify-Api-Token': token,
       },
-      body: JSON.stringify({ ...input, platform: opts.platform, previewDigest }),
+      body: JSON.stringify({ ...input, platform: opts.platform ?? 'bluesky', previewDigest }),
     }), { ...env, ...overrides });
   const jobs = () => db.prepare('SELECT job_id, raw_file_hashes FROM ingest_jobs WHERE investigation_id = ?')
     .bind(id).all<{ job_id: string; raw_file_hashes: string }>();
@@ -85,7 +87,7 @@ afterEach(() => vi.unstubAllGlobals());
 
 it('previews without writes, archives scoped provenance and runs one encrypted ingest under concurrent confirmation', async () => {
   const { id, encKey, dispatch, jobs } = await setup({ encrypted: true, bounded: true });
-  const fetcher = provide([post('1'), post('2', 'outsider'), post('3', 'example', '2026-12-05T12:00:00Z')]);
+  const fetcher = provide([post('1'), post('2', 'outsider.bsky.social'), post('3', handle, '2026-12-05T12:00:00Z')]);
   const preview = await dispatch();
   expect(preview.status).toBe(200);
   expect(preview.headers.get('Cache-Control')).toBe('no-store');
@@ -114,7 +116,7 @@ it('previews without writes, archives scoped provenance and runs one encrypted i
   const archived = await openArchiveStore(env.ARCHIVE, id, encKey).get(hash, 'json');
   const text = new TextDecoder().decode(archived!.bytes);
   expect(JSON.parse(text)).toMatchObject({
-    items: [{ id: '1', author: { userName: 'example' } }],
+    items: [{ uri: uri('1'), authorHandle: handle }],
     apify_run: result.provenance,
   });
   expect(text).not.toContain('privateField');
@@ -125,7 +127,7 @@ it('previews without writes, archives scoped provenance and runs one encrypted i
   const source = manifest.filter((entry) => entry.source === 'apify-completed-run');
   expect(source).toHaveLength(1);
   expect(source[0].collectionMethod.config).toMatchObject(result.provenance);
-  expect(manifest.find((entry) => entry.source.endsWith('/timeline'))?.collectionMethod.config)
+  expect(manifest.find((entry) => entry.collectionMethod.tool === 'apify-bluesky-timeline')?.collectionMethod.config)
     .toMatchObject({ coverage: 'partial' });
 });
 
@@ -150,10 +152,10 @@ it('uses the existing encrypted Workflow handoff and restores provenance from th
 
   const ops = createIngestOps(db, { ARCHIVE: env.ARCHIVE, ...overrides });
   const clock = await ops.claim(params);
-  expect(await ops.plan(params)).toEqual({ platforms: ['twitter'] });
-  const batch = { index: 0, platform: 'twitter', stepName: 'archive-twitter' };
+  expect(await ops.plan(params)).toEqual({ platforms: ['bluesky'] });
+  const batch = { index: 0, platform: 'bluesky', stepName: 'archive-bluesky' };
   const archived = await ops.archive(params, clock, batch);
-  await ops.extract(params, clock, { ...batch, stepName: 'extract-twitter' }, archived);
+  await ops.extract(params, clock, { ...batch, stepName: 'extract-bluesky' }, archived);
   await ops.finish(params, 1);
   const manifest = await new ManifestStore({ bucket: env.ARCHIVE, investigationId: id, encKey }).list();
   expect(manifest.find((entry) => entry.source === 'apify-completed-run')?.collectionMethod.config)
@@ -325,37 +327,35 @@ it('archives an encrypted Reddit profile through the same Workflow and extracts 
   expect(features.results?.map(({ feature_name }) => feature_name)).toContain('link_karma');
 });
 
-it.each(['follower', 'following', 'profile'])('imports a scoped X user %s snapshot', async (mode) => {
-  const { id, db, dispatch } = await setup();
-  provide([
-    { type: 'user', userName: mode === 'profile' ? 'example' : 'member', description: prose, followers: 80 },
-    { type: 'user', userName: 'outsider', followerOf: 'unrelated', description: 'Do not retain.' },
-  ], { ...run, actId: 'V38PZzpEgOfeeWvZY' }, 200, {
-    twitterHandles: ['example'], getRetweeters: false,
-    getFollowers: mode === 'follower', getFollowing: mode === 'following',
-  });
-  const { previewDigest, provenance } = await (await dispatch()).json();
-  expect(provenance).toMatchObject({ accepted: 1, snapshot_kind: mode });
-  expect((await dispatch(previewDigest)).status).toBe(200);
-  const manifest = await new ManifestStore({ bucket: env.ARCHIVE, investigationId: id }).list();
-  const tool = mode === 'follower' ? 'apify-twitter-followers' : 'apify-twitter-' + mode;
-  expect(manifest.find((entry) => entry.collectionMethod.tool === tool)).toMatchObject({ account: 'example' });
-  if (mode !== 'profile') {
-    const features = await db.prepare("SELECT feature_name FROM account_features WHERE investigation_id = ? AND feature_category = 'network'")
-      .bind(id).all();
-    expect(features.results).toEqual([]);
-  }
-});
+const X_ACTORS = ['nfp1fpt5gUlBwPcor', 'V38PZzpEgOfeeWvZY'];
 
-it('refuses an X user run with both directions before reading its dataset', async () => {
-  const { dispatch } = await setup();
-  const fetcher = provide([], { ...run, actId: 'V38PZzpEgOfeeWvZY' }, 200, {
-    twitterHandles: ['example'], getRetweeters: false, getFollowers: true, getFollowing: true,
-  });
+it.each(X_ACTORS)('refuses X Actor %s with a clear code before reading anything else', async (actId) => {
+  const { dispatch, jobs } = await setup();
+  const fetcher = provide([post('1')], { ...run, actId });
   const response = await dispatch();
   expect(response.status).toBe(422);
-  expect(await response.json()).toMatchObject({ code: 'unsupported_apify_input' });
-  expect(fetcher).toHaveBeenCalledTimes(2);
+  const body = await response.json();
+  expect(body).toMatchObject({ code: 'apify_x_not_supported' });
+  expect(body.error).toContain('X terms of service');
+  expect(fetcher).toHaveBeenCalledTimes(1);
+  expect((await jobs()).results).toEqual([]);
+});
+
+it('refuses the X platform and a missing platform before contacting Apify', async () => {
+  const { id, accessToken } = await setup();
+  const fetcher = provide([post('1')]);
+  const send = (platform?: string) => worker.fetch(new Request(`http://local/investigations/${id}/ingest/apify-run`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json', 'X-Apify-Api-Token': token },
+    body: JSON.stringify({ ...input, platform }),
+  }), env);
+  const x = await send('twitter');
+  expect(x.status).toBe(422);
+  expect(await x.json()).toMatchObject({ code: 'apify_x_not_supported' });
+  const missing = await send();
+  expect(missing.status).toBe(400);
+  expect(await missing.json()).toMatchObject({ code: 'unsupported_apify_platform' });
+  expect(fetcher).not.toHaveBeenCalled();
 });
 
 it('rejects a known Actor for the wrong platform before reading the dataset', async () => {
@@ -415,14 +415,4 @@ it('records the unmodified-storage check and refuses a dataset changed after the
   expect(response.status).toBe(409);
   expect(await response.json()).toMatchObject({ code: 'apify_storage_modified' });
   expect((await jobs()).results).toEqual([]);
-});
-
-it('refuses an X user run whose input store changed after the run finished', async () => {
-  const { dispatch } = await setup();
-  provide([{ type: 'user', userName: 'example', description: prose, followers: 80 }], { ...run, actId: 'V38PZzpEgOfeeWvZY' }, 200, {
-    twitterHandles: ['example'], getRetweeters: false, getFollowers: false, getFollowing: false,
-  }, '2026-12-06T09:00:00Z');
-  const response = await dispatch();
-  expect(response.status).toBe(409);
-  expect(await response.json()).toMatchObject({ code: 'apify_storage_modified' });
 });

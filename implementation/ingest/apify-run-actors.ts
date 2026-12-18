@@ -1,17 +1,14 @@
-import { normalizeTwitterHandle, tweetId, tweetText } from './apify-tweet-fields';
-import { parseApifyTwitterItems } from './apify-twitter-parser';
 import { mastodonAcctOf } from './mastodon-parser';
 import { isRecord, type DetectedPlatform } from './platform-detect';
 import { parseTimestamp } from '../extractors/temporal/helpers';
 
 type Row = Record<string, unknown>;
 type Projection = { account: string; id: string; at: number; row: Row };
-export type TwitterUserScope = { owner: string; mode: 'profile' | 'follower' | 'following' };
-type Project = (row: Row, handles: ReadonlySet<string>, collectedAt: number, userScope?: TwitterUserScope) => Projection | null;
+type Project = (row: Row, handles: ReadonlySet<string>, collectedAt: number) => Projection | null;
+/** Platforms that completed-run import supports. X is excluded: see docs/APIFY-PLATFORM-POLICY.md. */
+export type RunPlatform = Exclude<DetectedPlatform, 'twitter'>;
 
 const APIFY_RUN_ACTORS = {
-  nfp1fpt5gUlBwPcor: { platform: 'twitter', project: twitterPost }, // apidojo/twitter-scraper-lite
-  V38PZzpEgOfeeWvZY: { platform: 'twitter', project: twitterUser }, // apidojo/twitter-user-scraper
   nH2AHrwxeTRJoN5hX: { platform: 'instagram', project: instagramPost }, // apify/instagram-post-scraper
   oAuCIx3ItNrs2okjQ: { platform: 'reddit', project: redditActivity }, // trudax/reddit-scraper-lite
   UaMkJSpiRgiJDWVML: { platform: 'reddit', project: redditActivity }, // harshmaur/reddit-user-scraper
@@ -22,9 +19,9 @@ const APIFY_RUN_ACTORS = {
   h7sDV53CddomktSi5: { platform: 'youtube', project: youtubeVideo }, // streamers/youtube-scraper
   Dmwhbpqwqy1xWKw4t: { platform: 'youtube', project: youtubeComment }, // datasaurus/youtube-comments
   KoJrdxJCTtpon81KY: { platform: 'facebook', project: facebookPost }, // apify/facebook-posts-scraper
-} satisfies Record<string, { platform: DetectedPlatform; project: Project }>;
+} satisfies Record<string, { platform: RunPlatform; project: Project }>;
 
-export function apifyRunActor(id: unknown): { platform: DetectedPlatform; project: Project } | undefined {
+export function apifyRunActor(id: unknown): { platform: RunPlatform; project: Project } | undefined {
   return typeof id === 'string' && Object.hasOwn(APIFY_RUN_ACTORS, id)
     ? APIFY_RUN_ACTORS[id as keyof typeof APIFY_RUN_ACTORS]
     : undefined;
@@ -57,12 +54,11 @@ function sourceUrl(value: unknown, hosts?: readonly string[]): URL | null {
   }
 }
 
-export function normalizeApifySeed(platform: DetectedPlatform, value: unknown): string {
+export function normalizeApifySeed(platform: RunPlatform, value: unknown): string {
   const raw = text(value);
   if (platform === 'youtube' && /^UC[\w-]{22}$/.test(raw)) return raw;
   const account = raw.replace(/^@/, '').toLowerCase();
   switch (platform) {
-    case 'twitter': return normalizeTwitterHandle(raw) ?? '';
     case 'instagram': return /^[a-z0-9_.]{1,30}$/.test(account) ? account : '';
     case 'reddit': return /^[a-z0-9_-]{1,20}$/.test(account.replace(/^u\//, '')) ? account.replace(/^u\//, '') : '';
     case 'bluesky': return /^(?:[a-z0-9-]+\.)+[a-z0-9-]+$/.test(account) ? account : '';
@@ -86,113 +82,6 @@ function timed(account: string, id: string, value: unknown, row: Row): Projectio
       || !/(?:T| )\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2}| [+-]\d{4} \d{4})$/i.test(value))) return null;
   const at = parseTimestamp(value);
   return account && id && at !== null ? { account, id, at, row } : null;
-}
-
-function twitterTarget(value: unknown): Row | undefined {
-  const item = record(value);
-  const author = normalizeTwitterHandle(text(record(item.author ?? item.user).userName
-    ?? record(item.author ?? item.user).screen_name));
-  const id = idOf(item.id_str ?? item.id);
-  return author && /^\d{1,32}$/.test(id) ? { id, author: { userName: author } } : undefined;
-}
-
-function twitterUrls(value: unknown) {
-  return Array.isArray(value) ? value.flatMap((entry) => {
-    const fields = record(entry);
-    const expanded = sourceUrl(fields.expanded_url ?? fields.expandedUrl);
-    const short = sourceUrl(fields.url);
-    return expanded ? [{ expanded_url: expanded.href, ...(short ? { url: short.href } : {}) }] : [];
-  }) : [];
-}
-
-const TWITTER_MEDIA_HOSTS = ['pbs.twimg.com', 'video.twimg.com'] as const;
-
-function twitterProfile(value: unknown, account: string): Row {
-  const raw = record(value);
-  const fields = pick(raw, [
-    'id', 'name', 'description', 'createdAt', 'location', 'followers', 'following', 'statusesCount',
-    'isVerified', 'isBlueVerified', 'verifiedType', 'lang', 'pinnedTweetId',
-  ]);
-  const avatar = sourceUrl(raw.profilePicture ?? raw.profile_image_url_https, TWITTER_MEDIA_HOSTS);
-  const banner = sourceUrl(raw.coverPicture ?? raw.profile_banner_url, TWITTER_MEDIA_HOSTS);
-  const url = sourceUrl(raw.url);
-  return {
-    ...fields, userName: account,
-    ...(avatar ? { profilePicture: avatar.href } : {}),
-    ...(banner ? { coverPicture: banner.href } : {}),
-    ...(url && !['x.com', 'twitter.com'].includes(url.hostname) ? { url: url.href } : {}),
-    entities: {
-      url: { urls: twitterUrls(record(record(raw.entities).url).urls) },
-      description: { urls: twitterUrls(record(record(raw.entities).description).urls) },
-    },
-  };
-}
-
-function twitterPost(row: Row): Projection | null {
-  const parsed = parseApifyTwitterItems([row])[0];
-  if (!parsed) return null;
-  const { account, tweet, collectedAt } = parsed;
-  const id = tweetId(tweet) ?? '';
-  const url = sourceUrl(row.url ?? row.twitterUrl, ['x.com', 'twitter.com']);
-  if (!/^\d{1,32}$/.test(id) || url?.pathname.toLowerCase() !== '/' + account + '/status/' + id) return null;
-  const entities = record(row.entities);
-  const media = record(row.extendedEntities).media ?? entities.media;
-  const allowedMedia = Array.isArray(media) ? media.flatMap((item) => {
-    const fields = record(item);
-    const mediaUrl = sourceUrl(fields.media_url_https ?? fields.media_url, TWITTER_MEDIA_HOSTS);
-    return mediaUrl ? [{ ...pick(fields, ['type', 'expanded_url']), media_url_https: mediaUrl.href }] : [];
-  }) : [];
-  const target = twitterTarget(row.quotedTweet ?? row.quoted_status);
-  const repost = twitterTarget(row.retweetedTweet ?? row.retweeted_status ?? row.retweet);
-  const projected = {
-    type: 'tweet', id, url: url.origin + url.pathname,
-    text: tweetText(tweet),
-    author: twitterProfile(row.author ?? row.user, account),
-    ...pick(row, [
-      'lang', 'language', 'source', 'isReply', 'isRetweet', 'isQuote', 'quoteId', 'conversationId',
-      'inReplyToId', 'inReplyToTweetId', 'inReplyToStatusId', 'inReplyToUsername',
-      'in_reply_to_status_id_str', 'in_reply_to_status_id', 'in_reply_to_screen_name',
-    ]),
-    ...(target ? { quotedTweet: target } : {}),
-    ...(repost ? { retweetedTweet: repost } : {}),
-    entities: {
-      urls: twitterUrls(entities.urls),
-      user_mentions: Array.isArray(entities.user_mentions)
-        ? entities.user_mentions.map((mention) => pick(record(mention), ['screen_name', 'username'])) : [],
-    },
-    extendedEntities: { media: allowedMedia },
-  };
-  const result = timed(account, id, collectedAt, projected);
-  if (result) result.row.createdAt = new Date(result.at).toISOString();
-  return result;
-}
-
-export function twitterUserScope(input: unknown, handles: ReadonlySet<string>): TwitterUserScope | null {
-  const { twitterHandles, getFollowers, getFollowing, getRetweeters, startUrls, searchTerms, twitterUserIds } = record(input);
-  if (!Array.isArray(twitterHandles) || twitterHandles.length !== 1 || getRetweeters !== false
-      || [startUrls, searchTerms, twitterUserIds].some((item) => Array.isArray(item) && item.length > 0)
-      || typeof getFollowers !== 'boolean' || typeof getFollowing !== 'boolean'
-      || (getFollowers && getFollowing)) return null;
-  const owner = normalizeTwitterHandle(text(twitterHandles[0]));
-  if (!owner || !handles.has(owner)) return null;
-  return { owner, mode: getFollowers ? 'follower' : getFollowing ? 'following' : 'profile' };
-}
-
-function twitterUser(
-  row: Row, _handles: ReadonlySet<string>, collectedAt: number, scope?: TwitterUserScope,
-): Projection | null {
-  const member = normalizeTwitterHandle(text(row.userName));
-  if (!scope || !member || row.protected === true || row.type !== 'user') return null;
-  if (scope.mode !== 'profile') {
-    const reportedOwner = normalizeTwitterHandle(text(row.followingOf ?? row.followerOf));
-    if (member === scope.owner || (reportedOwner && reportedOwner !== scope.owner)) return null;
-    return timed(scope.owner, scope.mode + ':' + scope.owner + ':' + member, collectedAt,
-      { ownerUsername: scope.owner, username: member, relationship: scope.mode });
-  }
-  if (member !== scope.owner) return null;
-  return timed(member, 'profile:' + member, collectedAt, {
-    account: member, importedProfile: twitterProfile(row, member),
-  });
 }
 
 function instagramPost(row: Row): Projection | null {

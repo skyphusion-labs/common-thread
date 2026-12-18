@@ -29,7 +29,7 @@ it('workerd refuses redirect error without the compatibility flag (guards the pr
 
 it('rejects a 3xx from Apify and never requests the redirect target', async () => {
   const { calls } = redirecting();
-  const scope = { platform: 'twitter', handles: new Set(['example']), start: 0, end: 1, identity: '[]' } as never;
+  const scope = { platform: 'bluesky', handles: new Set(['example.bsky.social']), start: 0, end: 1, identity: '[]' } as never;
   await expect(prepareCompletedApifyRun('FixtureRun', 'fixture-token', scope, 10))
     .rejects.toMatchObject({ code: 'apify_unavailable', status: 502 });
   expect(calls).toEqual(['https://api.apify.com/v2/actor-runs/FixtureRun']);

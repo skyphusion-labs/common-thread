@@ -435,7 +435,10 @@ New attribution runs exclude those rows.
 
 ## Ingest (Apify)
 
-Supported actors (upload their dataset JSON):
+Supported actors (upload their dataset JSON). An uploaded X export stays supported:
+you run the scrape yourself in Apify and upload the file.
+Completed-run import does not support X (see [below](#x-is-not-supported-for-completed-run-import)).
+
 
 | Platform | Typical actors | Pipeline |
 |----------|----------------|----------|
@@ -473,7 +476,8 @@ Send a run ID and UTC dates to preview an import:
 {"platform":"instagram","runId":"ExampleRunId","start":"2026-12-01","end":"2026-12-08"}
 ```
 
-The start is inclusive. The end is exclusive. Omit `platform` for an X run.
+The start is inclusive. The end is exclusive. `platform` is required. X is not
+supported (see below).
 The preview intersects the dates with the investigation's bounds. It accepts
 rows for active seeds on the selected platform and deduplicates source IDs.
 A profile or list snapshot uses the run's finish time for the date check.
@@ -494,8 +498,7 @@ preview hash and counts. Imported timelines are partial collections.
 Provenance limit. The Actor, build and run IDs come from Apify run metadata.
 Apify lets the token holder append to a finished run's dataset and overwrite
 its `INPUT` record, so those IDs do not prove the Actor produced every row.
-The import compares the dataset's `modifiedAt` (and, for an X user run, the
-input store's) with the run's `finishedAt`. It refuses with
+The import compares the dataset's `modifiedAt` with the run's `finishedAt`. It refuses with
 `409 apify_storage_modified` if storage changed more than 60 seconds after the
 run finished, and with `422 apify_provenance_unverifiable` if Apify omits a
 time. The manifest records `run_finished_at` and `dataset_modified_at`. This
@@ -509,7 +512,6 @@ new job and keeps the failed one as a record. Check it with [ingest job status](
 
 | `platform` | Allowed Actor | Seed identifier |
 | --- | --- | --- |
-| `twitter` | `apidojo/twitter-scraper-lite`, `apidojo/twitter-user-scraper` | X handle |
 | `instagram` | `apify/instagram-post-scraper` | Instagram handle |
 | `reddit` | `trudax/reddit-scraper-lite`, `harshmaur/reddit-user-scraper` | Reddit username |
 | `bluesky` | `cryptosignals/bluesky-scraper` | Full Bluesky handle |
@@ -518,12 +520,22 @@ new job and keeps the failed one as a record. Check it with [ingest job status](
 | `youtube` | `streamers/youtube-scraper`, `datasaurus/youtube-comments` | Channel ID, or handle for uploads. Comments require the author channel ID and an absolute timestamp. |
 | `facebook` | `apify/facebook-posts-scraper` | Numeric ID of a public Page |
 
-Use a single active `twitterHandles` seed for an X user run. Set `getFollowers`,
-`getFollowing`, and `getRetweeters` explicitly. Disable retweeters and choose
-at most one relationship direction. The scoped credential must be able to
-read the run's `INPUT` record to verify ownership and direction. Imported list
-samples stay in the archive as partial observations. They do not feed
-full-set overlap features.
+### X is not supported for completed-run import
+
+Because of X's terms of service, Common Thread does not connect to X
+collection. A completed-run import of an X Actor run returns
+`422 apify_x_not_supported`. So does `platform: "twitter"`.
+If you want X data, run the scraping yourself, directly in Apify, under your
+own Apify account and responsibility. Then upload the exported JSON file with
+[`POST /investigations/:id/ingest/apify`](#post-investigationsidingestapify).
+That upload path stays supported. See
+[docs/APIFY-PLATFORM-POLICY.md](APIFY-PLATFORM-POLICY.md).
+
+| Code | Status | Meaning |
+| --- | --- | --- |
+| `apify_x_not_supported` | 422 | The run is an X Actor run, or `platform` is `twitter`. |
+| `unsupported_apify_platform` | 400 | `platform` is missing or not supported. |
+| `unsupported_apify_run` | 422 | The run's Actor is not approved for the selected platform. |
 
 ### `POST /investigations/:id/ingest/apify-twitter`
 
