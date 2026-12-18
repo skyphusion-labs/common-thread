@@ -19,7 +19,8 @@ and this document said so. As of 2026-11-09 it is true.
 
 - **If you run an instance**, you are the operator and the data path is yours. The code's data
   handling has not changed: everything the historical sections below say the instance held,
-  derived, encrypted and could not delete is what the code does for whoever runs it. Read "we" as
+  derived, encrypted and could not delete is what the code does for whoever runs it, with one
+  addition since then: completed-run import from Apify, described in its own section below. Read "we" as
   "the operator", use the inventory to write your own disclosure, and make the DECISION items
   (retention, EXIF GPS, follower lists, author registration, log retention, region and backups)
   your own calls. `docs/ENCRYPTION-AT-REST.md` has the threat model.
@@ -27,6 +28,78 @@ and this document said so. As of 2026-11-09 it is true.
   which has its own privacy policy for what it logs about you.
 - **This project's own channels**: writing to `common-thread@skyphusion.org` or opening a GitHub
   issue gives us what you send and nothing more ([contact.md](contact.md)).
+
+## Completed-run import from Apify (added 2026-12)
+
+The code gained a new data path after the hosted instance was retired: import of a completed
+Apify run ([API.md](API.md#post-investigationsidingestapify-run)). The historical disclosure below
+does not describe it. This section does. It is an inventory for the operator of a self-hosted
+instance, read from the code on 2026-12-18
+([#502](https://github.com/skyphusion-labs/common-thread/issues/502)). "You" is the operator.
+
+**New sources.** The import reads a dataset from the user's own Apify account. The dataset comes
+from a third-party scraper for X, Instagram, Reddit, Bluesky, Mastodon, TikTok, YouTube or a
+public Facebook Page. Common Thread does not run the scraper.
+[APIFY-PLATFORM-POLICY.md](APIFY-PLATFORM-POLICY.md) states what each platform's terms say and
+what Apify keeps.
+
+**What the import keeps about the accounts.** The import keeps a projection of each row for an
+active seed account. It drops the other fields and the other rows.
+
+| Source | Fields kept in the archive |
+| --- | --- |
+| X posts | Post ID, URL, text, time, language, client app, reply, quote and conversation IDs, the handle that a reply answers, the ID and author handle of a quoted or reposted post, links, mentioned handles, media URLs. The author profile: ID, display name, bio, account creation time, stated location, follower, following and post counts, verification flags, pinned post ID, profile and banner image URLs, profile link. |
+| X user runs | The same profile fields for one seed. For a follower or following run: the seed handle, each member handle, and the direction. These are other people's accounts. |
+| Instagram | Post ID and short code, URL, caption, time, post type, owner handle and owner ID. |
+| Reddit | Post or comment ID, URL, title, body, time, parent ID, community name, username. For a profile row: ID, name, karma counts, moderator flag, account creation time. |
+| Bluesky | Post URI, URL, text, time, author handle and author DID. |
+| Mastodon | Status ID, URI, URL, text, time, author `user@instance` and author ID. Public posts only. |
+| TikTok | Video ID, URL, caption text, time, author handle and author ID. |
+| YouTube | Video ID, URL, title, description, time, channel ID and channel handle. For a comment: comment ID, video ID, comment text, time, and the author's channel ID. |
+| Facebook Pages | Post ID, URL, text, time, numeric Page ID. |
+
+Post text, captions, comments and bios are free text. They can hold names, locations, health,
+politics and other personal matter about the author and about other people. The features in
+historical section 5 are derived from these rows in the same way: posting-time patterns and
+writing-style measures for every platform, and community overlap for Reddit.
+
+**What the import keeps about the user.** The archive manifest records the platform, the Apify
+Actor ID and build ID, the Apify run ID and dataset ID, the selected dates, the row counts, the
+run and dataset times, and a hash of the reviewed rows. The run ID and the dataset ID point at
+the user's Apify account. The ingest job ID is a hash made from the run ID. The historical
+disclosure said the instance holds "very little" about the visitor. These IDs are an addition to
+that.
+
+**The Apify credential.**
+
+- With an API token, the token travels in a request header. The API Worker uses it to call
+  `api.apify.com` and does not store it.
+- With **Connect Apify**, the Web Worker sets cookies. The Apify access token sits in an
+  encrypted HttpOnly cookie for up to one hour ([DEPLOYMENT.md](DEPLOYMENT.md#connect-apify-on-the-web-worker)).
+  Historical section 3 says there are no cookies. That is no longer true for an instance that
+  turns on Connect Apify. The grant is `full_api_access`. A scoped token gives the instance less.
+
+**Where the data goes.** One new destination: `api.apify.com`. The API Worker sends the run ID and
+the credential. Apify sees your Worker's address and the time of each read. Apify already holds
+the run input (the seed accounts and dates) and the full dataset under the user's account. An X
+import follows the existing X ingest path, which fetches images from the platform's image CDN
+(historical section 7).
+
+**Retention and deletion.** The rules in historical section 8 apply to the imported rows. Two
+copies are outside them:
+
+- The run input and the full dataset at Apify, under the user's account and Apify's retention
+  rules. Deletion in Common Thread does not reach them.
+- Anything the Actor's developer holds. Apify's terms state that the developer has access to the
+  run input.
+
+**Not checked.** This inventory lists fields from the import code. It did not re-test encryption
+at rest for the new rows; historical section 6 and
+[ENCRYPTION-AT-REST.md](ENCRYPTION-AT-REST.md) describe the archive and database rules that the
+import path uses. It did not test a live import.
+
+> **DECISION (operator):** whether your instance accepts follower and following runs, YouTube
+> comment runs, and Connect Apify with full API access. Each is a keep-and-disclose or a drop.
 
 ## If you used the hosted instance before 2026-11-09
 

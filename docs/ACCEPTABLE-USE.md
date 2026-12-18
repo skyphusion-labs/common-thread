@@ -79,6 +79,10 @@ Do not use Common Thread, on any deployment, to:
    terms of service only in the specific contexts it supports (section 10.4). Uses outside those
    contexts do not inherit that defense and need their own justification. Do not use the
    reference implementation to build collection pipelines for out-of-scope purposes.
+9. **Import a logged-in collection.** The methodology works from public signals. Do not import
+   data that a scraper collected with a login, a cookie, a session token or an account, or data
+   from a private or restricted account. This covers every platform and every import path
+   ([APIFY-PLATFORM-POLICY.md](APIFY-PLATFORM-POLICY.md), rule 1).
 
 ## Practitioner responsibilities
 
@@ -89,6 +93,18 @@ Before running an investigation, the methodology asks you to engage with the que
   seeking to manufacture attribution by other means.
 - **Keep investigations bounded** to their stated scope, even when the data surfaces other
   matters.
+- **Answer for your own collection.** Common Thread does not run a scraper. When you import an
+  Apify run, you ran it on your own Apify account, and Apify's terms put the legal compliance of
+  that collection on you. Most platforms prohibit automated collection in their terms. Read
+  [APIFY-PLATFORM-POLICY.md](APIFY-PLATFORM-POLICY.md) for the platform before the first import.
+  It covers X, Instagram, Reddit, Bluesky, Mastodon, TikTok, YouTube and public Facebook Pages.
+- **Collect no more than the scope needs.** A scraper returns other people's data along with
+  the seed's: commenters, followers, quoted authors. Turn those sections off unless the
+  investigation needs them. Apify keeps the full dataset under your account even when the import
+  drops rows. Delete the run at Apify when you no longer need it.
+- **Apply the population limits at collection.** The protected populations above and the stop
+  condition for minors apply when you choose what to collect, not only when you attribute. Some
+  platforms admit users from age 13.
 - **Be prepared to defend the methodology's limits** in adversarial settings (court, publication),
   including conclusions less favorable to you than other methods might produce.
 - **Consult counsel** before relying on outputs in legal filings; the methodology produces
@@ -103,6 +119,11 @@ instance once carried are yours:
 - **Your data path.** You hold what your users upload and what the code derives from it.
   [PRIVACY.md](PRIVACY.md) describes what the code stores, encrypts and cannot delete; write your
   own disclosure from it and make the retention and feature decisions it leaves open.
+- **Imported collections.** With completed-run import, your instance reads a dataset from a
+  user's Apify account and stores rows from eight platforms. You do not run the scraper, but you
+  hold the result. Show your users the notice in
+  [APIFY-PLATFORM-POLICY.md](APIFY-PLATFORM-POLICY.md) before their first import, and name the
+  new sources in your disclosure.
 - **Your terms and your enforcement.** You decide who may use your instance and what you do on a
   credible report of misuse. The code has no revocation feature; cutting off an investigation is
   direct operator action on your database.
@@ -139,6 +160,8 @@ access to any instance. See [contact.md](contact.md) for what to include and wha
 - [PRIVACY.md](PRIVACY.md), what the code retains, written as the retired instance's disclosure
   and kept as the operator's reference.
 - [TERMS.md](TERMS.md), why there are no service terms, and the historical draft.
+- [APIFY-PLATFORM-POLICY.md](APIFY-PLATFORM-POLICY.md), what each platform's terms say about
+  automated collection, the project's ruling for each platform, and what Apify keeps.
 - [contact.md](contact.md), security and abuse channels.
 - Paper section 1.2 (audience), section 3 (evidentiary framework), section 10 (ethics), the
   canonical statements this document restates.
@@ -154,6 +177,9 @@ access to any instance. See [contact.md](contact.md) for what to include and wha
   this file is the full record.
 - **2026-11-09:** hosting retired. This revision reframes the policy for the published code and
   for self-hosted operators, and removes every lever the project no longer holds.
+- **2026-12-18:** adds prohibited use 9 and the collection duties for practitioners and operators,
+  for completed-run import from Apify on eight platforms
+  ([#502](https://github.com/skyphusion-labs/common-thread/issues/502)).
 
 ---
 

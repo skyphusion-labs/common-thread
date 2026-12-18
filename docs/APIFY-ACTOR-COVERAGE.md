@@ -4,6 +4,8 @@ Catalog review, 2026-12-17. Apify MCP Store searches and Actor details supplied 
 
 ## Actor selection
 
+For what each platform's terms say about automated collection, and the project's policy ruling for each platform, see [APIFY-PLATFORM-POLICY.md](APIFY-PLATFORM-POLICY.md). That document does not change the status in this one.
+
 These are the eight platforms in the [ingest registry](../implementation/ingest/platform-adapters.ts). Start with public posts from approved seed accounts. Capture authored text, source publication time, platform-specific author identity, and a stable post ID or permalink. Preserve both native IDs and source links when available. Track separate counts for rows eligible for text and timing features.
 
 | Ingest | Recommended Actor and input | Evidence and validation |
