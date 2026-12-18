@@ -45,6 +45,9 @@ export async function dispatchPdfRender(
   return vpc.fetch(env.PDF_WORKER_URL, {
     method: 'POST',
     headers,
+    // Never follow a redirect: it would replay the bearer secret to the Location host.
+    // 'error' throws on workerd without fetch_redirect_error; the caller treats 3xx as !ok.
+    redirect: 'manual',
     body: JSON.stringify(handoff),
   });
 }
