@@ -498,10 +498,12 @@ preview hash and counts. Imported timelines are partial collections.
 Provenance limit. The Actor, build and run IDs come from Apify run metadata.
 Apify lets the token holder append to a finished run's dataset and overwrite
 its `INPUT` record, so those IDs do not prove the Actor produced every row.
-The import compares the dataset's `modifiedAt` with the run's `finishedAt`. It refuses with
-`409 apify_storage_modified` if storage changed more than 60 seconds after the
+The import compares the `modifiedAt` of the dataset and of the run's input
+store with the run's `finishedAt`, for every Actor. It refuses with
+`409 apify_storage_modified` if either changed more than 60 seconds after the
 run finished, and with `422 apify_provenance_unverifiable` if Apify omits a
-time. The manifest records `run_finished_at` and `dataset_modified_at`. This
+time. The manifest records `run_finished_at`, `dataset_modified_at` and
+`input_store_modified_at`. This
 check cannot detect a change made inside that 60-second window or before the
 run finished. It does not verify the Actor's output.
 
@@ -536,6 +538,38 @@ That upload path stays supported. See
 | `apify_x_not_supported` | 422 | The run is an X Actor run, or `platform` is `twitter`. |
 | `unsupported_apify_platform` | 400 | `platform` is missing or not supported. |
 | `unsupported_apify_run` | 422 | The run's Actor is not approved for the selected platform. |
+| `apify_logged_in_run` | 422 | The run's `INPUT` carries login material. The message names the key path, never the value. |
+| `apify_input_unverifiable` | 422 | The run's `INPUT` could not be verified: no store ID, no `INPUT` record (404), a record over 64 KiB, invalid JSON, or a value that is not an object. |
+| `apify_storage_modified` | 409 | The dataset or the input store changed more than 60 seconds after the run finished. |
+| `apify_unavailable` | 502 | Apify returned a 5xx, a redirect or an unusable response. |
+
+### Logged-in runs are refused
+
+Common Thread imports only logged-out runs. For every Actor, the import reads
+the run's `INPUT` record (`/v2/key-value-stores/{id}/records/INPUT`, up to
+64 KiB) and refuses the run if it carries login material. The scoped
+credential must be able to read that record. The check fails closed: a
+missing, unreadable or non-object `INPUT` refuses the run with
+`apify_input_unverifiable`.
+
+A key counts as login material when its value is set (a non-empty string,
+array or object, or `true`) and its name, at any depth, is one of: `cookie`,
+`cookies`, `session`, `sessionToken`, `sessionId`, `login`, `password`,
+`passwd`, `auth`, `authorization`, `bearer`, `token`, `accessToken`,
+`credentials`, `apiKey`, `csrf`, `sid`; or contains `cookie`, `password`,
+`passwd`, `sessionId`, `sessionToken`, `accessToken`, `authToken`, `apiKey`,
+`csrf`, `bearer`, `authorization` or `credential`. Case, `-` and `_` do not
+matter. The import also keeps a per-Actor list of declared login fields
+(`sessionToken` for `trudax/reddit-scraper-lite`). An empty value passes, so
+`sessionToken: ""` is accepted. `proxyConfiguration` is Apify proxy settings,
+not a platform login, and is accepted. The error never repeats an input
+value. See [docs/APIFY-PLATFORM-POLICY.md](APIFY-PLATFORM-POLICY.md).
+
+Limit. This is a screen of the input, not proof of a logged-out run. An Actor
+can log in by a field this rule does not name. The check also reads only the
+`INPUT` record, and it cannot see a change made inside the 60-second window.
+A custom proxy URL that holds credentials is not login material under this
+rule and is not refused.
 
 ### `POST /investigations/:id/ingest/apify-twitter`
 

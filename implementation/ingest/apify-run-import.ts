@@ -14,6 +14,20 @@ export const MAX_APIFY_IMPORT_ITEMS = 500;
 // X Actors the import used to accept. Refused by ID so the reason is clear. See docs/APIFY-PLATFORM-POLICY.md.
 const X_ACTOR_IDS: ReadonlySet<string> = new Set(['nfp1fpt5gUlBwPcor', 'V38PZzpEgOfeeWvZY']);
 const X_NOT_SUPPORTED = 'Common Thread does not connect to X collection because of the X terms of service; run the scrape yourself in Apify and upload the exported JSON.';
+// The run INPUT must carry no login material. The read is capped; a larger INPUT is unverifiable.
+const INPUT_BYTE_LIMIT = 64 * 1024;
+const INPUT_MAX_DEPTH = 32;
+// Declared login fields, per pinned Actor. The generic rule below also catches a rename.
+const DECLARED_LOGIN_FIELDS: Readonly<Record<string, readonly string[]>> = {
+  oAuCIx3ItNrs2okjQ: ['sessionToken'], // trudax/reddit-scraper-lite
+};
+// Exact names (after lowercasing and removing - _ and spaces) that mean login material.
+const LOGIN_KEY_EXACT: ReadonlySet<string> = new Set([
+  'cookie', 'cookies', 'session', 'sessiontoken', 'sessionid', 'login', 'password', 'passwd', 'auth',
+  'authorization', 'bearer', 'token', 'accesstoken', 'credentials', 'apikey', 'csrf', 'sid',
+]);
+// Compound names such as csrfToken, authToken, sessionCookie, userPassword, xApiKey.
+const LOGIN_KEY_PART = /cookie|password|passwd|sessionid|sessiontoken|accesstoken|authtoken|apikey|csrf|bearer|authorization|credential/;
 // Apify updates storage metadata around the end of a run; later changes are not the Actor's.
 const STORAGE_MODIFIED_GRACE_MS = 60_000;
 
@@ -91,7 +105,45 @@ function isRedirect(response: Response): boolean {
   return (response.type as string) === 'opaqueredirect' || response.status === 0 || (response.status >= 300 && response.status < 400);
 }
 
-async function readApify(path: string, token: string, signal: AbortSignal, byteLimit: number) {
+function isLoginKey(name: string, declared: readonly string[]): boolean {
+  if (declared.includes(name)) return true;
+  const key = name.toLowerCase().replace(/[-_\s]/g, '');
+  return LOGIN_KEY_EXACT.has(key) || LOGIN_KEY_PART.test(key);
+}
+
+function hasValue(value: unknown): boolean {
+  if (typeof value === 'string') return value.trim().length > 0;
+  if (Array.isArray(value)) return value.length > 0;
+  if (isRecord(value)) return Object.keys(value).length > 0;
+  return value === true;
+}
+
+/**
+ * Return the path of the first key in a run INPUT that carries login material, or null.
+ * It returns key names only, never values. Deeper than INPUT_MAX_DEPTH counts as login material (fail closed).
+ */
+export function findLoginMaterial(actorId: string, input: unknown): string | null {
+  const declared = DECLARED_LOGIN_FIELDS[actorId] ?? [];
+  const safe = (name: string) => (/^[\w.-]{1,40}$/.test(name) ? name : '?');
+  const stack: Array<{ value: unknown; path: string; depth: number }> = [{ value: input, path: '', depth: 0 }];
+  while (stack.length) {
+    const { value, path, depth } = stack.pop()!;
+    if (typeof value !== 'object' || value === null) continue;
+    if (depth > INPUT_MAX_DEPTH) return path || '(input)';
+    const entries: Array<[string, unknown]> = Array.isArray(value)
+      ? value.map((item, index): [string, unknown] => [`[${index}]`, item]) : Object.entries(value);
+    for (const [name, child] of entries) {
+      const here = Array.isArray(value) ? path + name : (path ? path + '.' : '') + safe(name);
+      if (!Array.isArray(value) && isLoginKey(name, declared) && hasValue(child)) return here;
+      stack.push({ value: child, path: here, depth: depth + 1 });
+    }
+  }
+  return null;
+}
+
+async function readApify(
+  path: string, token: string, signal: AbortSignal, byteLimit: number, unverifiable?: ApifyRunImportError,
+) {
   try {
     const response = await fetch(new URL(path, API_ORIGIN), {
       headers: {
@@ -107,6 +159,7 @@ async function readApify(path: string, token: string, signal: AbortSignal, byteL
       await response.body?.cancel().catch(() => undefined);
       throw new ApifyRunImportError('apify_unavailable', 502, 'Apify could not return this run or dataset.');
     }
+    if (unverifiable && response.status === 404) throw unverifiable;
     if ([401, 403, 404].includes(response.status)) {
       throw new ApifyRunImportError('apify_access_denied', 403, 'Apify did not grant access to this run or dataset.');
     }
@@ -115,9 +168,17 @@ async function readApify(path: string, token: string, signal: AbortSignal, byteL
     }
     const bytes = await readRequestBytes(response, byteLimit);
     if (bytes instanceof Response) {
+      if (unverifiable) throw unverifiable;
       throw new ApifyRunImportError('apify_dataset_too_large', 413, 'The Apify response exceeded the byte limit.');
     }
-    return { data: JSON.parse(new TextDecoder().decode(bytes)) as unknown, byteLength: bytes.byteLength };
+    let data: unknown;
+    try {
+      data = JSON.parse(new TextDecoder().decode(bytes));
+    } catch (error) {
+      if (unverifiable) throw unverifiable;
+      throw error;
+    }
+    return { data, byteLength: bytes.byteLength };
   } catch (error) {
     if (error instanceof ApifyRunImportError) throw error;
     throw new ApifyRunImportError('apify_unavailable', 502, 'Apify did not return a usable response.');
@@ -153,6 +214,20 @@ export async function prepareCompletedApifyRun(runId: string, token: string, sco
     throw new ApifyRunImportError('apify_run_incomplete', 409, 'Use a run that completed successfully in Apify.');
   }
 
+  // Refuse a logged-in run. Read the run INPUT for every Actor, and fail closed.
+  const unverifiable = new ApifyRunImportError('apify_input_unverifiable', 422,
+    'Common Thread could not read and verify the input of this run, so it cannot confirm the run did not log in.');
+  if (!validId(run.defaultKeyValueStoreId)) throw unverifiable;
+  const { data: runInput } = await readApify(
+    `/v2/key-value-stores/${run.defaultKeyValueStoreId}/records/INPUT`, token, signal, INPUT_BYTE_LIMIT, unverifiable,
+  );
+  if (!isRecord(runInput)) throw unverifiable;
+  const loginKey = findLoginMaterial(run.actId, runInput);
+  if (loginKey !== null) {
+    throw new ApifyRunImportError('apify_logged_in_run', 422,
+      `This run's input has a login field (${loginKey}). Common Thread imports only logged-out runs. Run the Actor again without login material.`);
+  }
+
   // Apify lets the token holder append to a finished run's dataset and overwrite its INPUT.
   // Refuse storage changed after the run finished: its rows or input may not be the Actor's.
   const finishedAt = typeof run.finishedAt === 'string' ? Date.parse(run.finishedAt) : NaN;
@@ -161,6 +236,8 @@ export async function prepareCompletedApifyRun(runId: string, token: string, sco
   }
   const { data: datasetInfo } = await readApify(`/v2/datasets/${run.defaultDatasetId}`, token, signal, 64 * 1024);
   const datasetModifiedAt = assertUnmodifiedSinceFinish(datasetInfo, finishedAt, 'dataset');
+  const { data: storeInfo } = await readApify(`/v2/key-value-stores/${run.defaultKeyValueStoreId}`, token, signal, 64 * 1024);
+  const storeModifiedAt = assertUnmodifiedSinceFinish(storeInfo, finishedAt, 'input store');
 
   // Read one item beyond the cap to distinguish a full page from truncation.
   // The byte budget stops the read and marks partial coverage instead of failing the import.
@@ -215,6 +292,7 @@ export async function prepareCompletedApifyRun(runId: string, token: string, sco
     // The run was unmodified after it finished, within a grace window. This does not prove the Actor's output is correct.
     run_finished_at: new Date(finishedAt).toISOString(),
     dataset_modified_at: datasetModifiedAt,
+    input_store_modified_at: storeModifiedAt,
   };
   const digest = await sha256(new TextEncoder().encode(JSON.stringify({ items, provenance, scope: scope.identity })));
   return { items, provenance: { ...provenance, preview_sha256: digest }, digest };
