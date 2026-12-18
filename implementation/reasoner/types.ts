@@ -250,6 +250,8 @@ export interface DeclinedPair {
 export interface MethodologyMetadata {
   /** Provider model identifier, e.g., 'claude-opus-4-7'. */
   model_identifier: string;
+  /** Provider the call was made to ('anthropic' or 'openai'). */
+  model_provider?: string;
   /** Provider-reported model version string. */
   model_version: string;
   /** Prompt version from prompts.ts, e.g., 'reasoning-v1'. */

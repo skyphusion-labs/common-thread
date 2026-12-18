@@ -14,7 +14,7 @@
  *   REASONING_MODEL   var. Reasoning model identifier (e.g., 'claude-opus-4-7').
  */
 
-import { openAiRequest, parseOpenAiResponse } from './openai-responses';
+import { openAiRequest, parseOpenAiResponse, type OpenAiReasoningEffort } from './openai-responses';
 
 export type LLMProvider = 'anthropic' | 'openai';
 
@@ -31,7 +31,8 @@ const RETRYABLE_HTTP_STATUSES = new Set([429, 500, 502, 503, 504]);
 
 export interface LLMCallOptions {
   provider?: LLMProvider;
-  reasoningEffort?: 'none' | 'medium';
+  /** OpenAI only. 'omit' leaves the field out for models that reject it. */
+  reasoningEffort?: OpenAiReasoningEffort;
   /**
    * Provider API key (BYOK / direct billing).
    * Optional: omit when using keyless Unified Billing via cfAigToken.
@@ -213,6 +214,11 @@ function buildAuthHeaders(opts: LLMCallOptions): Record<string, string> {
     headers['cf-aig-authorization'] = `Bearer ${opts.cfAigToken}`;
   } else if (opts.apiKey) {
     headers['x-api-key'] = opts.apiKey;
+  }
+  // Ask a Cloudflare gateway not to keep prompt or response payloads, as the
+  // OpenAI path does. Not sent to the direct provider origin.
+  if (!/^https:\/\/api\.anthropic\.com\/?$/.test(opts.gatewayUrl)) {
+    headers['cf-aig-collect-log-payload'] = 'false';
   }
   return headers;
 }

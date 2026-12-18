@@ -621,7 +621,10 @@ and are unavailable when `PUBLIC_BYOK_ONLY` is enabled.
 OpenAI uses GPT-6 Luna for triage and GPT-6.2 Sol for reasoning.
 Operators can set `OPENAI_TRIAGE_MODEL` and `OPENAI_REASONING_MODEL`
 to Responses models that support `none` and `medium` reasoning effort,
-respectively. OpenAI requests set `store: false`. On the OpenAI gateway
+respectively. If an override model rejects `reasoning.effort`, set
+`OPENAI_TRIAGE_EFFORT` and `OPENAI_REASONING_EFFORT` to `omit` to leave the
+field out; other accepted values are `none`, `minimal`, `low`, `medium`,
+`high` and `xhigh` (defaults `none` and `medium`). OpenAI requests set `store: false`. On the OpenAI gateway
 route, requests also ask Cloudflare to skip the cache and omit prompt and
 response payloads from its logs. Provider retention policies still apply.
 

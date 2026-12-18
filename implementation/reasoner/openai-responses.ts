@@ -4,6 +4,20 @@ export const OPENAI_API_ORIGIN = 'https://api.openai.com';
 export const OPENAI_TRIAGE_MODEL = 'gpt-6-luna';
 export const OPENAI_REASONING_MODEL = 'gpt-6.2-sol';
 
+/**
+ * Reasoning effort sent to the Responses API. 'omit' leaves the field out, for
+ * operator override models that reject `reasoning.effort`.
+ */
+export type OpenAiReasoningEffort = 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'omit';
+
+const EFFORTS: readonly string[] = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'omit'];
+
+/** Parse an operator env value; unset or unknown returns the fallback. */
+export function parseOpenAiEffort(value: string | undefined, fallback: OpenAiReasoningEffort): OpenAiReasoningEffort {
+  const v = value?.trim().toLowerCase();
+  return v && EFFORTS.includes(v) ? v as OpenAiReasoningEffort : fallback;
+}
+
 /** Native Responses transport for the same two stages in paper §7.5.2. */
 export function openAiRequest(opts: LLMCallOptions) {
   const direct = opts.gatewayUrl === OPENAI_API_ORIGIN;
@@ -23,7 +37,7 @@ export function openAiRequest(opts: LLMCallOptions) {
       input: opts.userPrompt,
       max_output_tokens: opts.maxTokens,
       store: false,
-      reasoning: { effort: opts.reasoningEffort ?? 'medium' },
+      ...(opts.reasoningEffort === 'omit' ? {} : { reasoning: { effort: opts.reasoningEffort ?? 'medium' } }),
     },
   };
 }

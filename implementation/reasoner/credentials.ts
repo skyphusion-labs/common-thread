@@ -251,7 +251,9 @@ export function resolveAttributionCredentials(
   }
 
   // Keep the existing default credential behavior for callers who omit provider.
-  const usedRequest = Boolean(requestedProvider || requestGateway || requestKey || requestCfAig);
+  // A provider field alone is a selection, not a credential: with no keys the
+  // deployment's server credentials (and the async Workflow) stay in play.
+  const usedRequest = Boolean(requestGateway || requestKey || requestCfAig);
   const directClaude = requestedProvider === 'anthropic' && requestKey && !requestCfAig
     ? 'https://api.anthropic.com' : '';
 
@@ -310,6 +312,9 @@ export function resolveAttributionCredentials(
 
   if (isHostAllowed(new URL(validated.url).hostname, ['api.openai.com'])) {
     return invalidProviderCredentials('Use OpenAI credentials with the OpenAI endpoint.');
+  }
+  if (/\/openai\/?$/.test(new URL(validated.url).pathname)) {
+    return invalidProviderCredentials('A Claude key cannot use an OpenAI gateway URL.');
   }
 
   return {

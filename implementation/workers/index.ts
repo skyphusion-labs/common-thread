@@ -87,7 +87,11 @@ import {
 } from '../ingest/apify-ingest';
 import { APIFY_PLATFORMS } from '../ingest/platform-adapters';
 import { resolveAttributionCredentials, parseAllowedGatewayHosts } from '../reasoner/credentials';
-import { OPENAI_REASONING_MODEL, OPENAI_TRIAGE_MODEL } from '../reasoner/openai-responses';
+import {
+  OPENAI_REASONING_MODEL,
+  OPENAI_TRIAGE_MODEL,
+  parseOpenAiEffort,
+} from '../reasoner/openai-responses';
 import { runAttribution } from '../reasoner/runner';
 import { listAttributionRuns, getAttributionRun } from '../attribution/query';
 import { AttributionKeyRequiredError, enqueueAttributionJob } from '../attribution/enqueue';
@@ -142,6 +146,10 @@ export interface Env {
   REASONING_MODEL?: string;
   OPENAI_TRIAGE_MODEL?: string;
   OPENAI_REASONING_MODEL?: string;
+  /** none|minimal|low|medium|high|xhigh|omit. Default none. omit drops reasoning.effort. */
+  OPENAI_TRIAGE_EFFORT?: string;
+  /** none|minimal|low|medium|high|xhigh|omit. Default medium. omit drops reasoning.effort. */
+  OPENAI_REASONING_EFFORT?: string;
   AI_GATEWAY_URL?: string;
   ANTHROPIC_API_KEY?: string;
   /** Cloudflare AI Gateway token for keyless Unified Billing (#111). When set,
@@ -1223,6 +1231,8 @@ async function handleAttribute(ctx: RouteContext): Promise<Response> {
         OPENAI_API_KEY: credentials.openaiApiKey,
         TRIAGE_MODEL: env.OPENAI_TRIAGE_MODEL ?? OPENAI_TRIAGE_MODEL,
         REASONING_MODEL: env.OPENAI_REASONING_MODEL ?? OPENAI_REASONING_MODEL,
+        OPENAI_TRIAGE_EFFORT: parseOpenAiEffort(env.OPENAI_TRIAGE_EFFORT, 'none'),
+        OPENAI_REASONING_EFFORT: parseOpenAiEffort(env.OPENAI_REASONING_EFFORT, 'medium'),
       } : {
         ANTHROPIC_API_KEY: credentials.anthropicApiKey,
         TRIAGE_MODEL: env.TRIAGE_MODEL ?? 'claude-haiku-4-5',

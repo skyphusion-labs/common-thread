@@ -349,6 +349,27 @@ describe('resolveAttributionCredentials', () => {
 });
 
 describe('explicit provider credentials', () => {
+  it('treats a provider field alone as a selection and keeps server credentials', () => {
+    expect(resolveAttributionCredentials({
+      requestHeaders: new Headers(), body: { provider: 'anthropic' },
+      envAiGatewayUrl: 'https://gateway.ai.cloudflare.com/v1/a/g/anthropic', envCfAigToken: 'server-token',
+    })).toMatchObject({ provider: 'anthropic', cfAigToken: 'server-token', source: 'environment' });
+    expect(resolveAttributionCredentials({
+      requestHeaders: new Headers(), body: { provider: 'anthropic' }, publicByokOnly: true,
+      envCfAigToken: 'server-token', envAiGatewayUrl: 'https://gateway.ai.cloudflare.com/v1/a/g/anthropic',
+    })).toMatchObject({ code: 'invalid_provider_credentials' });
+  });
+
+  it('refuses a Claude key paired with an OpenAI gateway URL', () => {
+    expect(resolveAttributionCredentials({
+      requestHeaders: new Headers({
+        'x-anthropic-api-key': 'fixture',
+        'x-ai-gateway-url': 'https://gateway.ai.cloudflare.com/v1/a/g/openai',
+      }),
+      body: {},
+    })).toMatchObject({ code: 'invalid_provider_credentials' });
+  });
+
   it.each([
     ['anthropic', 'x-anthropic-api-key', 'https://api.anthropic.com'],
     ['openai', 'x-openai-api-key', 'https://api.openai.com'],

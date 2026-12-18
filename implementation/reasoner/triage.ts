@@ -25,6 +25,7 @@
  */
 
 import { callLLM, extractJSONObject, type LLMProvider } from './ai-gateway';
+import type { OpenAiReasoningEffort } from './openai-responses';
 import {
   TRIAGE_PROMPT_VERSION,
   TRIAGE_SYSTEM_PROMPT,
@@ -67,6 +68,8 @@ export interface RunTriageOptions {
   signal_table: SignalTable;
   /** Optional. Maximum response tokens. Default 512. */
   max_tokens?: number;
+  /** OpenAI only. Default 'none'; 'omit' drops the field. */
+  reasoningEffort?: OpenAiReasoningEffort;
 }
 
 export async function runTriage(opts: RunTriageOptions): Promise<TriageOutput> {
@@ -80,7 +83,7 @@ export async function runTriage(opts: RunTriageOptions): Promise<TriageOutput> {
 
   const response = await callLLM({
     provider: opts.provider,
-    reasoningEffort: 'none',
+    reasoningEffort: opts.reasoningEffort ?? 'none',
     apiKey: opts.apiKey,
     cfAigToken: opts.cfAigToken,
     gatewayUrl: opts.gatewayUrl,
@@ -92,6 +95,7 @@ export async function runTriage(opts: RunTriageOptions): Promise<TriageOutput> {
 
   const methodology_metadata: MethodologyMetadata = {
     model_identifier: opts.model,
+    model_provider: opts.provider ?? 'anthropic',
     model_version: response.modelVersion,
     prompt_version: TRIAGE_PROMPT_VERSION,
     randomization_seed: opts.signal_table.randomization_seed,

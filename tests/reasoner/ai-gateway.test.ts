@@ -255,7 +255,34 @@ describe('callLLM', () => {
   });
 });
 
+describe('Claude gateway payload logging', () => {
+  it('asks the gateway not to log payloads', async () => {
+    fetchMock.get('https://gateway.test').intercept({
+      method: 'POST', path: '/anthropic/v1/messages', headers: { 'cf-aig-collect-log-payload': 'false' },
+    }).reply(200, { content: [{ type: 'text', text: 'ok' }], model: 'm', stop_reason: 'end_turn' });
+    await expect(callLLM({
+      apiKey: 'sk-test', gatewayUrl: 'https://gateway.test/anthropic', model: 'm',
+      systemPrompt: 's', userPrompt: 'u', maxTokens: 8,
+    })).resolves.toMatchObject({ text: 'ok' });
+  });
+});
+
 describe('OpenAI Responses transport', () => {
+  it.each([
+    ['omit', false],
+    ['low', true],
+  ] as const)('reasoning effort %s sends the field: %s', async (effort, present) => {
+    fetchMock.get('https://api.openai.com').intercept({
+      method: 'POST', path: '/v1/responses',
+      body: (raw) => ('reasoning' in JSON.parse(String(raw))) === present
+        && (!present || JSON.parse(String(raw)).reasoning.effort === effort),
+    }).reply(200, { status: 'completed', output: [] });
+    await expect(callLLM({
+      provider: 'openai', apiKey: 'fixture', gatewayUrl: 'https://api.openai.com', model: 'custom',
+      systemPrompt: 's', userPrompt: 'u', maxTokens: 8, reasoningEffort: effort,
+    })).resolves.toMatchObject({ text: '' });
+  });
+
   const options = {
     provider: 'openai' as const, apiKey: 'fixture', model: 'gpt-6.2-sol',
     systemPrompt: 'Find JSON evidence.', userPrompt: 'Compare these signals.', maxTokens: 8192,

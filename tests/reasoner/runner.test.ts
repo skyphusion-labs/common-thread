@@ -639,6 +639,38 @@ describe('runAttribution', () => {
     }
   });
 
+  it('records the OpenAI provider and model on a transport failure', async () => {
+    const investigationId = `inv_openai_transport-${crypto.randomUUID()}`;
+    await createInvestigation(testDb(), { id: investigationId });
+    const erId = await startExtractorRun(testDb(), {
+      investigationId, extractorName: 'openai_transport_test', status: 'completed',
+    });
+    for (const acct of ['alice', 'bob']) {
+      await addSeedAccount(testDb(), {
+        investigationId, platform: 'twitter', account: acct, basisStatement: `seed reason for ${acct}`,
+      });
+      await insertAccountFeature(testDb(), {
+        investigationId, platform: 'twitter', account: acct, category: 'stylometric',
+        name: 'function_word_distribution', value: { kind: 'json', value: { the: 0.1 } }, extractorRunId: erId,
+      });
+    }
+    fetchMock.get('https://api.openai.com').intercept({ method: 'POST', path: '/v1/responses' })
+      .reply(400, 'rejected');
+
+    await runAttribution({
+      ...testReasonerEnv(),
+      LLM_PROVIDER: 'openai', OPENAI_API_KEY: 'fixture', AI_GATEWAY_URL: 'https://api.openai.com',
+      TRIAGE_MODEL: 'gpt-6-luna', REASONING_MODEL: 'gpt-6.2-sol',
+    }, { investigationId, skipTriage: true });
+
+    const [row] = await readAttributionRuns(testDb(), investigationId);
+    expect(row.output_summary).toMatch(/transport failure/i);
+    expect(row.model_name).toBe('gpt-6.2-sol');
+    expect(JSON.parse(row.output_json).methodology_metadata).toMatchObject({
+      model_provider: 'openai', model_identifier: 'gpt-6.2-sol',
+    });
+  });
+
   it('isolates a per-pair transport failure: the failing pair declines and later pairs still run (#96)', async () => {
     // Three accounts -> three ordered pairs. With skipTriage the runner
     // makes exactly one reasoning call per pair, so queued gateway

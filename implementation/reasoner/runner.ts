@@ -51,6 +51,7 @@ import {
   promptSha256,
 } from './prompts';
 import { isLlmTransportError, type LLMProvider } from './ai-gateway';
+import type { OpenAiReasoningEffort } from './openai-responses';
 import { runReasoning } from './reasoner';
 import { runTriage } from './triage';
 import { persistAttributionMetadata } from '../investigations/attribution-metadata';
@@ -80,6 +81,10 @@ export interface ReasonerRunnerEnv {
   ARCHIVE: R2Bucket;
   LLM_PROVIDER?: LLMProvider;
   OPENAI_API_KEY?: string;
+  /** OpenAI only: triage effort ('omit' drops the field). Default 'none'. */
+  OPENAI_TRIAGE_EFFORT?: OpenAiReasoningEffort;
+  /** OpenAI only: reasoning effort ('omit' drops the field). Default 'medium'. */
+  OPENAI_REASONING_EFFORT?: OpenAiReasoningEffort;
   /** Validated direct API origin or provider-specific AI Gateway base URL. */
   AI_GATEWAY_URL: string;
   /** Anthropic API key (x-api-key). Optional when CF_AIG_TOKEN is set. */
@@ -367,12 +372,15 @@ export async function runAttributionPairs(
     let transportFailure = false;
     let recordedPromptSha = triagePromptSha;
     let recordedPromptVersion = TRIAGE_PROMPT_VERSION;
+    // The model of the call in flight, so a transport failure records what was attempted.
+    let attemptedModel = options.skipTriage ? env.REASONING_MODEL : env.TRIAGE_MODEL;
 
     try {
       if (!options.skipTriage) {
         triageOut = await runTriage({
           ...llm,
           model: env.TRIAGE_MODEL,
+          reasoningEffort: env.OPENAI_TRIAGE_EFFORT,
           pair: {
             account_a: left.account,
             account_b: right.account,
@@ -385,9 +393,11 @@ export async function runAttributionPairs(
       }
 
       if (escalate) {
+        attemptedModel = env.REASONING_MODEL;
         const result = await runReasoning({
           ...llm,
           model: env.REASONING_MODEL,
+          reasoningEffort: env.OPENAI_REASONING_EFFORT,
           signal_table: signalTable,
           max_attempts: options.maxRetries,
         });
@@ -416,7 +426,10 @@ export async function runAttributionPairs(
       if (!isLlmTransportError(err)) throw err;
       transportFailure = true;
       reasoningDeclined = true;
-      reasoningOutput = buildTransportFailureOutput(signalTable, err);
+      reasoningOutput = buildTransportFailureOutput(signalTable, err, {
+        provider: env.LLM_PROVIDER ?? 'anthropic',
+        model: attemptedModel,
+      });
     }
 
     const completedAt = new Date().toISOString();
@@ -646,7 +659,8 @@ export function derivePairBand(
 
 function buildTransportFailureOutput(
   signal_table: SignalTable,
-  err: Error
+  err: Error,
+  attempted: { provider: string; model: string }
 ): ReasoningOutput {
   const seen = new Set<string>();
   const declined_pairs: ReasoningOutput['declined_pairs'] = [];
@@ -669,7 +683,8 @@ function buildTransportFailureOutput(
     alternative_explanations: [],
     declined_pairs,
     methodology_metadata: {
-      model_identifier: '',
+      model_identifier: attempted.model,
+      model_provider: attempted.provider,
       model_version: '',
       prompt_version: REASONING_PROMPT_VERSION,
       randomization_seed: signal_table.randomization_seed,

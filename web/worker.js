@@ -118,10 +118,12 @@ function attributionConnection() {
   var token = openai ? state.settings.openaiCfAigToken : state.settings.cfAigToken;
   var providerName = openai ? 'OpenAI' : 'Claude';
 
+  // A saved Claude gateway URL alone is not a credential: on a deployment with
+  // server credentials it must not block attribution (it is not sent).
+  if (!openai && !PUBLIC_BYOK_ONLY && !key && !token) {
+    return { message: 'Usage is billed through this deployment’s Claude configuration.' };
+  }
   if ((!key && (openai || !gateway || !token)) || (token && !gateway)) {
-    if (!openai && !PUBLIC_BYOK_ONLY && !key && !gateway && !token) {
-      return { message: 'Usage is billed through this deployment’s Claude configuration.' };
-    }
     return { error: 'Add credentials for ' + providerName + ' in Setup.' };
   }
 
@@ -214,7 +216,9 @@ function renderSavedInvestigations() {
     var btn = document.createElement('button');
     btn.className = 'w-full text-left px-2 py-1.5 rounded-lg border hover:bg-slate-50 text-xs';
     btn.innerHTML = '<div class="font-medium">' + escapeHtml(item.name || item.id) + '</div><div class="font-mono text-[10px] text-slate-500">' + escapeHtml(item.id) + '</div>';
-    btn.onclick = function() { openInvestigationWith(item.id, item.accessToken); };
+    btn.onclick = function() {
+      openInvestigationWith(item.id, item.accessToken).catch(function(e) { showAlert(e.message, 'error'); });
+    };
     container.appendChild(btn);
   })(list[i]);
   }
@@ -1390,18 +1394,25 @@ export default {
       // resolveBackend); an untrusted override is rejected above before any fetch.
       const headers = buildProxyHeaders(request, decision.trusted);
       const attribution = request.method === 'POST' && /^\/investigations\/[^/]+\/attribute$/.test(backendPath);
+      const secureTarget = decision.viaBinding || targetUrl.protocol === 'https:' || isLoopbackOrigin(targetUrl.origin);
       const openAiApiKey = attribution && request.headers.get('x-openai-api-key');
       if (openAiApiKey) {
-        if (!decision.trusted || (!decision.viaBinding && targetUrl.protocol !== 'https:' && !isLoopbackOrigin(targetUrl.origin))) {
+        if (!decision.trusted || !secureTarget) {
           return proxyJson(403, { error: 'OpenAI attribution requires a trusted HTTPS backend.' });
         }
         headers.set('x-openai-api-key', openAiApiKey);
       }
+      // Never send any credential or capability token over plaintext to a
+      // non-loopback backend.
+      if (!secureTarget && PROXY_SENSITIVE_HEADERS.some(name => headers.has(name))) {
+        return proxyJson(403, { error: 'Credentials require an HTTPS or loopback backend.' });
+      }
       const init = {
         method: request.method,
         headers,
-        // This deploy's compatibility date supports manual redirect handling.
-        ...(attribution ? { redirect: 'manual' } : {}),
+        // Never follow a backend redirect: it would replay the investigation
+        // token and Authorization header to the Location host.
+        redirect: 'manual',
       };
 
       try {
@@ -1414,9 +1425,9 @@ export default {
         const response = decision.viaBinding
           ? await env.BACKEND.fetch(targetRequest)
           : await fetch(targetRequest);
-        if (attribution && response.status >= 300 && response.status < 400) {
+        if (response.status >= 300 && response.status < 400) {
           await response.body?.cancel().catch(() => undefined);
-          return proxyJson(502, { error: 'The attribution backend returned an unexpected redirect.' });
+          return proxyJson(502, { error: 'The backend returned an unexpected redirect.' });
         }
         return response;
       } catch (e) {

@@ -81,3 +81,30 @@ it('rejects an attribution redirect before returning it to the browser', async (
   expect(response.status).toBe(502);
   expect(response.headers.get('location')).toBeNull();
 });
+
+it('rejects a redirect on every proxied route so the investigation token is never replayed', async () => {
+  const request = new Request('http://localhost/api/proxy/investigations/example/runs', {
+    headers: { 'X-Investigation-Token': 'fixture-token', Authorization: 'Bearer fixture' },
+  });
+  const fetch = vi.fn(async (_request: Request) => Response.redirect('https://other.example'));
+  const response = await worker.fetch(request, { BACKEND: { fetch } });
+  expect(fetch.mock.lastCall?.[0].redirect).toBe('manual');
+  expect(response.status).toBe(502);
+  expect(response.headers.get('location')).toBeNull();
+});
+
+it('refuses credentials on a non-HTTPS non-loopback backend', async () => {
+  const fetchSpy = vi.fn(async () => new Response(null, { status: 204 }));
+  vi.stubGlobal('fetch', fetchSpy);
+  try {
+    for (const header of ['X-Anthropic-Api-Key', 'X-Investigation-Token']) {
+      const response = await worker.fetch(new Request('http://localhost/api/proxy/investigations/example/runs', {
+        headers: { [header]: 'fixture' },
+      }), { DEFAULT_BACKEND_URL: 'http://backend.example.com' });
+      expect(response.status).toBe(403);
+    }
+    expect(fetchSpy).not.toHaveBeenCalled();
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});

@@ -258,6 +258,26 @@ describe('runReasoning: retry on content failure', () => {
 // Declination on exhaustion
 // ---------------------------------------------------------------------------
 
+describe('runReasoning: truncated or refused OpenAI responses', () => {
+  it.each([
+    { name: 'incomplete', body: { status: 'incomplete', output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: '{"claims":[' }] }] }, stop: 'incomplete' },
+    { name: 'refusal', body: { status: 'completed', output: [{ type: 'message', role: 'assistant', content: [{ type: 'refusal', refusal: 'no' }] }] }, stop: 'refusal' },
+  ])('declines on $name without retrying', async ({ body, stop }) => {
+    fetchMock.get('https://api.openai.com').intercept({ method: 'POST', path: '/v1/responses' }).reply(200, body);
+    const result = await runReasoning({
+      provider: 'openai', apiKey: 'fixture', gatewayUrl: 'https://api.openai.com', model: 'gpt-6.2-sol',
+      signal_table: makeMultiCategorySignalTable(),
+    });
+    expect(result.attempts).toBe(1);
+    expect(result.declined).toBe(true);
+    expect(result.output.claims).toHaveLength(0);
+    expect(result.final_failures[0].reason).toContain(stop);
+    expect(result.final_failures[0].reason).not.toContain('not parseable');
+    expect(result.output.declined_pairs[0].reason).toContain(stop);
+    expect(result.output.methodology_metadata).toMatchObject({ model_provider: 'openai', model_identifier: 'gpt-6.2-sol' });
+  });
+});
+
 describe('runReasoning: declination on exhausted retries', () => {
   it('declines after max_attempts=3 malformed responses', async () => {
     mockReasoningMalformed('attempt one not json');
