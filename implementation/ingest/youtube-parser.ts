@@ -33,7 +33,8 @@ export function youtubeHandleOf(obj: Record<string, unknown>): string | null {
     (typeof obj.channelName === 'string' && obj.channelName) ||
     null;
   if (!raw) return null;
-  const handle = raw.replace(/^@/, '').trim().toLowerCase();
+  const identifier = raw.replace(/^@/, '').trim();
+  const handle = /^UC[\w-]{22}$/.test(identifier) ? identifier : identifier.toLowerCase();
   return handle.length > 0 ? handle : null;
 }
 

@@ -26,6 +26,8 @@ import {
 import { parseInvestigationMetadata } from '../investigations/metadata';
 import {
   aggregateProfilesFromParsedTweets,
+  importedTwitterProfiles,
+  apifyTwitterIngestHandles,
   archiveAccountProfiles,
 } from './apify-profile';
 import {
@@ -43,7 +45,6 @@ import {
 } from './apify-network-lists';
 import {
   parseApifyTwitterItems,
-  extractAllHandlesFromApifyTwitter,
   type ParsedTweet,
 } from './apify-twitter-parser';
 import {
@@ -53,6 +54,7 @@ import {
   TWITTER_ENGAGEMENT_PAIR_EXTRACTORS,
 } from './twitter-extractors';
 import { completeIngestJob, recordIngestManifestHashes } from './jobs';
+import type { ApifyImportProvenance } from './apify-run-import';
 import { readTextCell } from '../crypto/feature-cells';
 
 export interface IngestPipelineEnv {
@@ -66,6 +68,7 @@ export interface RunTwitterIngestPipelineContext {
   investigationId: string;
   payload: unknown;
   rawHash: string;
+  apifyRun?: ApifyImportProvenance;
   jobId: string;
   parsedTweets?: ParsedTweet[];
   handles?: string[];
@@ -178,17 +181,19 @@ export async function archiveTwitterIngest(
 ): Promise<IngestArchivePhase> {
   const now = ctx.now ?? new Date().toISOString();
   const parsedTweets = ctx.parsedTweets ?? parseApifyTwitterItems(ctx.payload);
-  const handles = ctx.handles ?? extractAllHandlesFromApifyTwitter(ctx.payload);
+  const handles = ctx.handles ?? apifyTwitterIngestHandles(ctx.payload, Boolean(ctx.apifyRun));
   const archiveEnv = manifestBinding(env, ctx);
 
   const manifest = manifestStoreFor(archiveEnv, ctx.investigationId, ctx.encKey ?? null);
 
   await manifest.append({
     hash: ctx.rawHash,
-    source: 'apify-twitter',
+    source: ctx.apifyRun ? 'apify-completed-run' : 'apify-twitter',
     collectedAt: now,
     investigationId: ctx.investigationId,
-    collectionMethod: { tool: 'apify', version: '1' },
+    collectionMethod: ctx.apifyRun
+      ? { tool: 'apify-run-import', version: '1', config: { ...ctx.apifyRun, retrieved_at: now } }
+      : { tool: 'apify', version: '1' },
     mimeType: 'application/json',
     status: 'present',
   } as never);
@@ -202,7 +207,7 @@ export async function archiveTwitterIngest(
     investigationId: ctx.investigationId,
     column: 'investigations.metadata_json',
   });
-  const timeBounds = parseInvestigationMetadata(metadataPlain).time_bounds;
+  const timeBounds = ctx.apifyRun?.time_bounds ?? parseInvestigationMetadata(metadataPlain).time_bounds;
 
   let timelines = aggregateParsedTweetsByAccount(parsedTweets);
   let tweetCountRawByAccount: Record<string, number> | undefined;
@@ -223,7 +228,9 @@ export async function archiveTwitterIngest(
     }
   );
 
-  const profiles = aggregateProfilesFromParsedTweets(parsedTweets);
+  const profiles = ctx.apifyRun
+    ? [...aggregateProfilesFromParsedTweets(parsedTweets), ...importedTwitterProfiles(ctx.payload)]
+    : aggregateProfilesFromParsedTweets(parsedTweets);
   const profileArchive = await archiveAccountProfiles(archiveEnv, {
       investigationId: ctx.investigationId,
       encKey: ctx.encKey ?? null,
@@ -270,6 +277,7 @@ export async function archiveTwitterIngest(
       encKey: ctx.encKey ?? null,
       lists: networkLists,
       collectedAt: now,
+      partial: Boolean(ctx.apifyRun),
     }
   );
 
@@ -294,7 +302,8 @@ export async function archiveTwitterIngest(
     colorPaletteArchive.artifactsCreated +
     networkArchive.artifactsCreated;
 
-  const seedsRegistered = await registerIngestSeeds(env.db, handles, {
+  // Run imports are limited to existing seeds. A delayed job cannot restore a removed seed.
+  const seedsRegistered = ctx.apifyRun ? 0 : await registerIngestSeeds(env.db, handles, {
     investigationId: ctx.investigationId,
     platform: 'twitter',
     basisStatement: 'Uploaded via Apify Twitter ingest',
@@ -324,7 +333,7 @@ export async function extractTwitterIngest(
   ctx: RunTwitterIngestPipelineContext,
   archived: Pick<IngestArchivePhase, 'configurationByExtractor'>
 ): Promise<IngestExtractPhase> {
-  const handles = ctx.handles ?? extractAllHandlesFromApifyTwitter(ctx.payload);
+  const handles = ctx.handles ?? apifyTwitterIngestHandles(ctx.payload, Boolean(ctx.apifyRun));
   const accountExtractors = hasNetworkData(ctx.payload)
     ? TWITTER_ACCOUNT_EXTRACTORS
     : TWITTER_ACCOUNT_EXTRACTORS.filter((extractor) => !NETWORK_EXTRACTORS.includes(extractor));

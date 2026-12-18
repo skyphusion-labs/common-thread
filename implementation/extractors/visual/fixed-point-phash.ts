@@ -1,3 +1,6 @@
+// Fixed-point pHash (paper §6.2.5). Use the bounded decoder's RGBA bytes.
+export const FIXED_POINT_PHASH_PREFIX = 'v2:';
+
 // Cosine basis for 32 samples and frequencies 0 through 7, scaled by 4096.
 // The DC row includes its normalization. Keep these integers checked in.
 const basis = [
@@ -54,7 +57,7 @@ const basis = [
 const sampleSize = 32;
 const frequencies = basis.length;
 
-export function fixedPointPhash(rgba, width, height) {
+export function fixedPointPhash(rgba: Uint8Array, width: number, height: number): string {
   const rows = new Float64Array(sampleSize * frequencies);
   for (let y = 0; y < sampleSize; y++) {
     const srcY = Math.floor((y + 0.5) * height / sampleSize);

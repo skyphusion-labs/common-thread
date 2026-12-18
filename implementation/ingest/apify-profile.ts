@@ -8,7 +8,9 @@
 
 import { putOnce } from './put-once';
 import { ingestArchiveStoreFor, manifestStoreFor, type ArchiveManifestBinding } from './manifest-env';
-import type { ParsedTweet } from './apify-twitter-parser';
+import { extractAllHandlesFromApifyTwitter, type ParsedTweet } from './apify-twitter-parser';
+import { extractNetworkListsFromPayload } from './apify-network-lists';
+import { flattenPayloadItems, isRecord } from './platform-detect';
 import { APIFY_TWITTER_TIMELINE_TOOL } from './apify-timeline';
 
 export const APIFY_TWITTER_PROFILE_TOOL = 'apify-twitter-profile';
@@ -121,4 +123,20 @@ function profileRichness(profile: Record<string, unknown>): number {
 export function isApifyTwitterProfileEntry(tool: string): boolean {
   const t = tool.toLowerCase();
   return t.includes('profile') && !t.includes(APIFY_TWITTER_TIMELINE_TOOL);
+}
+
+export function importedTwitterProfiles(payload: unknown): AccountProfile[] {
+  return flattenPayloadItems(payload).flatMap((row) =>
+    isRecord(row) && typeof row.account === 'string' && isRecord(row.importedProfile)
+      ? [{ account: row.account, profile: row.importedProfile }] : []);
+}
+
+export function apifyTwitterIngestHandles(payload: unknown, completedRun: boolean): string[] {
+  const handles = extractAllHandlesFromApifyTwitter(payload);
+  if (!completedRun) return handles;
+  return [...new Set([
+    ...handles,
+    ...importedTwitterProfiles(payload).map(({ account }) => account),
+    ...extractNetworkListsFromPayload(payload).map(({ account }) => account),
+  ])].sort();
 }

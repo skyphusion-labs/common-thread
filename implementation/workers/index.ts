@@ -48,6 +48,7 @@ import {
   insertSeedIfActive,
   softDeleteSeedIfActive,
   updateInvestigationMetadataIfActive,
+  lockActiveInvestigation,
 } from '../investigations/write-guard';
 import { purgeInvestigation } from '../investigations/purge';
 import { sealInvestigation } from '../investigations/seal';
@@ -64,6 +65,10 @@ import {
   seedCapExceeded,
 } from './resource-caps';
 import { flattenIngestItems } from '../ingest/collect-limit';
+import {
+  ApifyRunImportError, loadApifyImportScope, MAX_APIFY_IMPORT_ITEMS,
+  parseApifyRunRequest, prepareCompletedApifyRun,
+} from '../ingest/apify-run-import';
 import { readRequestBytes } from './request-body';
 import { isValidInvestigationId, packetPdfFilename } from '../archive/paths';
 import { checkInvestigationCreateCap } from './create-cap';
@@ -81,6 +86,7 @@ import {
   EmptyApifyIngestError,
   ApifyPlatformMismatchError,
   ingestApify,
+  resolveCompletedApifyJob,
   ingestApifyPlatform,
   TWITTER_ACCOUNT_EXTRACTORS,
   TWITTER_PAIR_EXTRACTORS,
@@ -166,7 +172,7 @@ export interface Env {
    * anonymous caller. Credential-less attribution then returns 400 byok_required.
    */
   PUBLIC_BYOK_ONLY?: string;
-  HOSTED_MAINTENANCE?: string;
+  HOSTED_MAINTENANCE?: string | number | boolean;
   SIGNER_PUBLIC_KEY?: string;
   /** In-Worker Ed25519 signing key (base64 seed) for detached evidence-packet
    * signing (§8.1.3). Optional: when unset, packets export unsigned. Provide
@@ -465,6 +471,12 @@ const ROUTES: Route[] = [
   { method: 'GET', pattern: /^\/investigations\/([^/]+)\/packet\/([^/]+)$/, handler: handlePacket },
 
   // === Apify ingest (Twitter, Instagram, Reddit) ===
+  {
+    method: 'POST',
+    pattern: /^\/investigations\/([^/]+)\/ingest\/apify-run$/,
+    auth: { requireWrite: true },
+    handler: handleCompletedApifyRun,
+  },
   { method: 'POST', pattern: /^\/investigations\/([^/]+)\/ingest\/apify$/, auth: { requireWrite: true }, handler: handleIngestApifyAuto },
   ...APIFY_PLATFORMS.map((platform): Route => ({
     method: 'POST',
@@ -1419,6 +1431,58 @@ async function handlePacket(ctx: RouteContext): Promise<Response> {
   return jsonResponse(packet);
 }
 
+/** Preview or import a bounded, scoped dataset from an existing Apify run (§3.1, §5.4, §5.5). */
+async function handleCompletedApifyRun(ctx: RouteContext): Promise<Response> {
+  const { env, request, investigationId } = ctx;
+  const capHash = ctx.auth!.access_token_hash;
+  const encKey = ctx.encKey ?? null;
+  const send = (data: unknown, status = 200) => {
+    const response = jsonResponse(data, status);
+    response.headers.set('Cache-Control', 'no-store');
+    return response;
+  };
+
+  try {
+    const body = await parseJsonBody<unknown>(request, 2048);
+    if (body instanceof Response) return body;
+    const selection = parseApifyRunRequest(body);
+    const token = request.headers.get('X-Apify-Api-Token') ?? '';
+    if (!/^[!-~]{1,2700}$/.test(token)) {
+      return send({ code: 'apify_token_required', error: 'Enter an Apify token with access to the run and dataset.' }, 400);
+    }
+    const db = resolveDatabase(env.DB);
+    const initial = await db.withTransaction(async (tx) => {
+      const { generation } = await lockActiveInvestigation(tx, investigationId, capHash);
+      const { jobId, existing } = await resolveCompletedApifyJob(tx, investigationId, generation, selection.runId);
+      if (existing) return { jobId, status: existing.status };
+      return { scope: await loadApifyImportScope(tx, investigationId, encKey, selection) };
+    });
+    if ('jobId' in initial) return send({ jobId: initial.jobId, status: initial.status, replayed: true });
+
+    const limit = Math.min(resolveResourceCaps(env).maxIngestItems, MAX_APIFY_IMPORT_ITEMS);
+    const { items, provenance, digest } = await prepareCompletedApifyRun(selection.runId, token, initial.scope, limit);
+    if (!selection.previewDigest) return send({ provenance, previewDigest: digest });
+    if (selection.previewDigest !== digest) {
+      throw new ApifyRunImportError('stale_apify_preview', 409, 'The dataset or scope changed. Review the import again.');
+    }
+    if (!items.length) {
+      throw new ApifyRunImportError('empty_apify_import', 422, 'No evidence rows matched the active seeds and selected dates.');
+    }
+
+    const result = await ingestApifyPlatform(selection.platform, env, investigationId, items, {
+      encKey, expectedAccessTokenHash: capHash,
+      accessToken: extractAccessToken(request, ctx.url) ?? undefined,
+      completedApifyRun: { provenance, selection, scope: initial.scope.identity },
+    });
+    return send({
+      jobId: result.jobId, replayed: result.replayed ?? false,
+    }, result.delegatedToWorkflow ? 202 : 200);
+  } catch (error) {
+    if (error instanceof ApifyRunImportError) return send({ code: error.code, error: error.message }, error.status);
+    return mapIngestError(error);
+  }
+}
+
 async function handleIngestApifyAuto(ctx: RouteContext): Promise<Response> {
   return runIngestUpload(ctx, ingestApify);
 }
@@ -1673,8 +1737,8 @@ function readOnlyResponse(): Response {
 }
 
 /** Parse a JSON request body with the shared size limit and typed errors. */
-async function parseJsonBody<T>(request: Request): Promise<T | Response> {
-  const buf = await readRequestBytes(request);
+async function parseJsonBody<T>(request: Request, maxBytes?: number): Promise<T | Response> {
+  const buf = await readRequestBytes(request, maxBytes);
   if (buf instanceof Response) return buf;
   try {
     return JSON.parse(new TextDecoder().decode(buf)) as T;
@@ -1686,9 +1750,9 @@ async function parseJsonBody<T>(request: Request): Promise<T | Response> {
   }
 }
 
-/** Parse a wrangler string var as a boolean flag ("true"/"1", case-insensitive). */
-function isTruthyFlag(value: string | undefined): boolean {
-  const flag = (value ?? '').trim().toLowerCase();
+/** Parse a Wrangler var as a boolean flag ("true"/"1", case-insensitive). */
+function isTruthyFlag(value: string | number | boolean | undefined): boolean {
+  const flag = String(value ?? '').trim().toLowerCase();
   return flag === 'true' || flag === '1';
 }
 
@@ -1701,7 +1765,7 @@ function isTruthyFlag(value: string | undefined): boolean {
  */
 function isHostedCreationClosed(env: Pick<Env, 'ENVIRONMENT' | 'HOSTED_MAINTENANCE'>): boolean {
   if (env.ENVIRONMENT === 'production') {
-    return (env.HOSTED_MAINTENANCE ?? '').trim() !== '0';
+    return String(env.HOSTED_MAINTENANCE ?? '').trim() !== '0';
   }
   return isTruthyFlag(env.HOSTED_MAINTENANCE);
 }

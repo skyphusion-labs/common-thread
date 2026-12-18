@@ -1,4 +1,4 @@
-import module from './target/wasm32-unknown-unknown/release/ct_image_probe.wasm';
+import module from '#image-decoder-wasm';
 import { probe, probeImageFeatures, verifyLimit } from './probe.mjs';
 export default {
   async fetch(request) {

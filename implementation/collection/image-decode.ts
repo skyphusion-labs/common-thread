@@ -1,47 +1,20 @@
-/**
- * Image decode helpers for the collection layer.
- *
- * Uses createImageBitmap and OffscreenCanvas when the runtime provides them.
- * Encoded image decoding is unavailable in the current Workers and Node runtimes.
- */
-
+import imageDecoderModule from '#image-decoder-wasm';
 import { sha256 } from '../archive/hash';
 import { parseJpegExif, type ParsedExif } from '../extractors/visual/exif-parser';
 import { computeHistogram } from '../extractors/visual/color-palette';
 import { dhash, dhashToHex } from '../extractors/visual/dhash';
-import { phash, phashToHex } from '../extractors/visual/phash';
+import { FIXED_POINT_PHASH_PREFIX, fixedPointPhash } from '../extractors/visual/fixed-point-phash';
 import { checkImagePixelCount, readImageDimensions } from './image-dimensions';
 import { MAX_IMAGE_FETCH_BYTES, validateImageFetchUrl } from './safe-image-url';
 
 export interface FetchedImageFeatures {
-  decodeStatus: 'decoded' | 'unavailable' | 'failed';
+  decodeStatus: 'decoded' | 'failed';
   dhash: string | null;
   phash: string | null;
   sha256: string | null;
   exif: ParsedExif | null;
   paletteHist: Map<number, number> | null;
 }
-
-type WorkersCanvas = {
-  width: number;
-  height: number;
-  getContext(type: '2d'): {
-    drawImage(image: { width: number; height: number }, dx: number, dy: number): void;
-    getImageData(sx: number, sy: number, sw: number, sh: number): { data: Uint8ClampedArray };
-  } | null;
-};
-
-type WorkersImageBitmap = {
-  width: number;
-  height: number;
-  close(): void;
-};
-
-const workersGlobal = globalThis as unknown as {
-  Blob?: new (parts: Uint8Array[]) => { readonly size: number };
-  createImageBitmap?: (source: { readonly size: number }) => Promise<WorkersImageBitmap>;
-  OffscreenCanvas?: new (width: number, height: number) => WorkersCanvas;
-};
 
 const MAX_IMAGE_BYTES = MAX_IMAGE_FETCH_BYTES;
 const FETCH_TIMEOUT_MS = 15_000;
@@ -52,55 +25,60 @@ export interface DecodedImage {
   height: number;
 }
 
-export class ImageDecoderUnavailableError extends Error {
-  override name = 'ImageDecoderUnavailableError';
+interface ImageDecoderExports {
+  memory: WebAssembly.Memory;
+  input_buffer(length: number): number;
+  decode(): number;
+  output_buffer(): number;
 }
 
-/**
- * Decode image bytes to an RGBA buffer via createImageBitmap.
- */
-export async function decodeImageBytesToRgba(bytes: Uint8Array): Promise<DecodedImage> {
-  if (bytes.length === 0) {
-    throw new Error('decodeImageBytesToRgba: empty input');
-  }
-  if (bytes.length > MAX_IMAGE_BYTES) {
-    throw new Error(`decodeImageBytesToRgba: image exceeds ${MAX_IMAGE_BYTES} bytes`);
-  }
+// One instance per isolate. Its linear memory (up to 48 MiB) is reused by
+// every decode instead of lingering until GC for each image. The returned RGBA
+// view aliases this memory, so callers must finish with it before the next
+// decode; extractDownloadedImageFeatures does, in one synchronous section.
+let sharedDecoder: ImageDecoderExports | null = null;
 
-  if (!workersGlobal.createImageBitmap || !workersGlobal.OffscreenCanvas || !workersGlobal.Blob) {
-    throw new ImageDecoderUnavailableError('Image APIs unavailable in this runtime');
+function acquireDecoder(): ImageDecoderExports {
+  if (!sharedDecoder) {
+    const { exports } = new WebAssembly.Instance(imageDecoderModule);
+    sharedDecoder = exports as unknown as ImageDecoderExports;
   }
+  return sharedDecoder;
+}
 
-  // Paper §4.5.1: derive hashes only when the encoded input can pass a pixel
-  // bound before the decoder runs. Keep byte hashes for skipped images.
+function discardDecoder(): void {
+  sharedDecoder = null;
+}
+
+/** Decode one bounded static PNG or JPEG to RGBA (paper §4.5.1). */
+function decodeImageBytesToRgba(bytes: Uint8Array): DecodedImage {
+  if (bytes.length > MAX_IMAGE_BYTES) throw new Error('Encoded image exceeds the byte limit');
   const dimensions = readImageDimensions(bytes);
   if (!dimensions) throw new Error('Unsupported or invalid image dimensions');
   checkImagePixelCount(dimensions);
-  const blob = new workersGlobal.Blob([bytes]);
+  // The JPEG decoder can return pixels even when the end marker is missing.
+  if (bytes[0] === 0xff && (bytes.at(-2) !== 0xff || bytes.at(-1) !== 0xd9)) {
+    throw new Error('JPEG does not end with an end-of-image marker');
+  }
 
-  const bitmap = await workersGlobal.createImageBitmap(blob);
+  const decoder = acquireDecoder();
   try {
-    const width = bitmap.width;
-    const height = bitmap.height;
-    checkImagePixelCount({ width, height });
-    if (width * height !== dimensions.width * dimensions.height) {
-      throw new Error('Decoded image dimensions differ from the header');
+    const input = decoder.input_buffer(bytes.byteLength);
+    if (!input) throw new Error('Image decoder declined the input');
+    new Uint8Array(decoder.memory.buffer, input, bytes.byteLength).set(bytes);
+
+    const size = decoder.decode();
+    if (size !== dimensions.width * dimensions.height * 4) {
+      throw new Error('Image decoder did not return the expected RGBA bytes');
     }
 
-    const canvas = new workersGlobal.OffscreenCanvas(width, height);
-    const ctx = canvas.getContext('2d');
-    if (!ctx) {
-      throw new Error('decodeImageBytesToRgba: 2d context unavailable');
-    }
-    ctx.drawImage(bitmap, 0, 0);
-    const imageData = ctx.getImageData(0, 0, width, height);
-    return {
-      rgba: new Uint8Array(imageData.data.buffer, imageData.data.byteOffset, imageData.data.byteLength),
-      width,
-      height,
-    };
-  } finally {
-    bitmap.close();
+    const rgba = new Uint8Array(decoder.memory.buffer, decoder.output_buffer(), size);
+    return { rgba, ...dimensions };
+  } catch (error) {
+    // A trapped instance must never be reused, and a failed decode can leave
+    // buffers behind, so drop the instance and let the next image start fresh.
+    discardDecoder();
+    throw error;
   }
 }
 
@@ -143,13 +121,15 @@ export async function fetchUrlImageFeatures(url: string): Promise<FetchedImageFe
 /** Derive image features from a complete, byte-capped download (§4.5.1). */
 export async function extractDownloadedImageFeatures(
   bytes: Uint8Array,
-  decode: (bytes: Uint8Array) => Promise<DecodedImage> = decodeImageBytesToRgba
+  decode: (bytes: Uint8Array) => DecodedImage = decodeImageBytesToRgba
 ): Promise<FetchedImageFeatures> {
   const contentHash = await sha256(bytes);
   const exif = parseJpegExif(bytes);
 
   try {
-    const { rgba, width, height } = await decode(bytes);
+    // Keep decoding and all RGBA reads synchronous. An isolate runs this
+    // section for one image at a time, and no decoded pixels cross an await.
+    const { rgba, width, height } = decode(bytes);
     let paletteHist: Map<number, number> | null = null;
     try {
       paletteHist = computeHistogram(rgba, width, height);
@@ -159,14 +139,14 @@ export async function extractDownloadedImageFeatures(
     return {
       decodeStatus: 'decoded',
       dhash: dhashToHex(dhash(rgba, width, height)),
-      phash: phashToHex(phash(rgba, width, height)),
+      phash: FIXED_POINT_PHASH_PREFIX + fixedPointPhash(rgba, width, height),
       sha256: contentHash,
       exif,
       paletteHist,
     };
-  } catch (err) {
+  } catch {
     return {
-      decodeStatus: err instanceof ImageDecoderUnavailableError ? 'unavailable' : 'failed',
+      decodeStatus: 'failed',
       dhash: null,
       phash: null,
       sha256: contentHash,

@@ -5,7 +5,7 @@ import worker from '../../implementation/workers/index';
 import { sha256 } from '../../implementation/archive/hash';
 import { ManifestStore } from '../../implementation/archive/manifest';
 import { pathForHash } from '../../implementation/archive/paths';
-import { decodeImageBytesToRgba, fetchUrlImageFeatures } from '../../implementation/collection/image-decode';
+import { fetchUrlImageFeatures } from '../../implementation/collection/image-decode';
 import { readImageDimensions } from '../../implementation/collection/image-dimensions';
 import { parseApifyTwitterItems } from '../../implementation/ingest/apify-twitter-parser';
 import { aggregateParsedTweetsByAccount } from '../../implementation/ingest/apify-timeline';
@@ -34,35 +34,6 @@ describe('Apify profile and media corpus ingest', () => {
   ), (character) => character.charCodeAt(0));
   const imageUrl = 'https://pbs.twimg.com/media/fixture.png';
 
-  it('checks encoded dimensions before decoding or allocating a canvas', async () => {
-    const bitmap = { width: 1, height: 1, close: vi.fn() };
-    const decode = vi.fn(async () => bitmap);
-    const output = new Uint8ClampedArray([1, 2, 3, 255]);
-    const canvas = vi.fn(function () {
-      return { getContext: () => ({ drawImage: vi.fn(), getImageData: () => ({ data: output }) }) };
-    });
-    vi.stubGlobal('createImageBitmap', decode);
-    vi.stubGlobal('OffscreenCanvas', canvas);
-    try {
-      const overLimit = fixturePng.slice();
-      // Only the dimension gate sees this header fixture.
-      new DataView(overLimit.buffer).setUint32(16, 4_000_001);
-      await expect(decodeImageBytesToRgba(overLimit)).rejects.toThrow('decoded pixel limit');
-      await expect(decodeImageBytesToRgba(new Uint8Array([1, 2, 3]))).rejects.toThrow('image dimensions');
-      expect(decode).not.toHaveBeenCalled();
-      expect(canvas).not.toHaveBeenCalled();
-
-      await expect(decodeImageBytesToRgba(fixturePng)).resolves.toEqual({
-        width: 1, height: 1, rgba: new Uint8Array(output),
-      });
-      expect(decode).toHaveBeenCalledOnce();
-      expect(canvas).toHaveBeenCalledWith(1, 1);
-      expect(bitmap.close).toHaveBeenCalledOnce();
-    } finally {
-      vi.unstubAllGlobals();
-    }
-  });
-
   it('reads JPEG frame dimensions and rejects a truncated scan header', () => {
     const header = new Uint8Array([
       0xff, 0xd8,
@@ -73,18 +44,13 @@ describe('Apify profile and media corpus ingest', () => {
     expect(readImageDimensions(header.slice(0, -1))).toBeNull();
   });
 
-  it('reports an unavailable decoder and still fingerprints downloaded bytes', async () => {
-    vi.stubGlobal('createImageBitmap', undefined);
+  it('computes pHash when fetching a normal PNG', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response(fixturePng)));
     try {
-      await expect(decodeImageBytesToRgba(fixturePng))
-        .rejects.toMatchObject({ name: 'ImageDecoderUnavailableError' });
       expect(await fetchUrlImageFeatures(imageUrl)).toMatchObject({
-        decodeStatus: 'unavailable',
-        dhash: null,
-        phash: null,
-        paletteHist: null,
-        sha256: expect.stringMatching(/^[0-9a-f]{64}$/),
+        decodeStatus: 'decoded',
+        phash: expect.stringMatching(/^v2:[0-9a-f]{16}$/),
+        sha256: await sha256(fixturePng),
       });
     } finally {
       vi.unstubAllGlobals();
@@ -97,7 +63,6 @@ describe('Apify profile and media corpus ingest', () => {
       tweet_id: String(i),
     }));
     const download = vi.fn(async () => new Response(fixturePng));
-    vi.stubGlobal('createImageBitmap', undefined);
     vi.stubGlobal('fetch', download);
     try {
       const { imageDecodeCoverage } = await enrichPostedImageCorpora([{
@@ -114,71 +79,75 @@ describe('Apify profile and media corpus ingest', () => {
     }
   });
 
-  it.each(['unavailable', 'failed'] as const)(
-    'archives the image SHA-256 and records coverage when the decoder is %s',
-    async (status) => {
-      const investigationId = `image-decode-coverage-${crypto.randomUUID()}`;
-      const db = testDb();
-      const { accessToken } = await createInvestigation(db, { id: investigationId });
-      const rejectImage = vi.fn(async () => {
-        throw new Error('Synthetic decoder rejection');
-      });
-      vi.stubGlobal('createImageBitmap', status === 'failed' ? rejectImage : undefined);
-      vi.stubGlobal('OffscreenCanvas', vi.fn());
-      const download = vi.fn(async () => new Response(fixturePng));
-      vi.stubGlobal('fetch', download);
-      try {
-        const response = await worker.fetch(
-          new Request(`http://localhost/investigations/${investigationId}/ingest/apify-twitter`, {
-            method: 'POST',
-            headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
-            body: JSON.stringify([{
-              type: 'tweet',
-              id: '101',
-              url: 'https://x.com/alice_synth/status/101',
-              author: { userName: 'alice_synth' },
-              createdAt: '2026-01-01T12:00:00.000Z',
-              text: 'Synthetic image post',
-              media: [{ media_url_https: imageUrl }],
-            }]),
-          }),
-          env
-        );
-        expect(response.status).toBe(200);
-        expect(download).toHaveBeenCalledOnce();
-        expect(rejectImage).toHaveBeenCalledTimes(status === 'failed' ? 1 : 0);
-      } finally {
-        vi.unstubAllGlobals();
-      }
-
-      const manifest = new ManifestStore({ bucket: env.ARCHIVE, investigationId });
-      const entries = await manifest.list();
-      const imageCorpus = entries.find(entry => entry.mimeType === 'application/x-image-hash-corpus');
-      expect(imageCorpus).toBeDefined();
-      const artifact = await env.ARCHIVE.get(pathForHash(imageCorpus!.hash, 'json'));
-      expect(artifact).not.toBeNull();
-      expect(JSON.parse(await artifact!.text())).toEqual({
-        hashes: [{ url: imageUrl, tweet_id: '101', sha256: await sha256(fixturePng) }],
-      });
-
-      const row = await db.prepare(
-        "SELECT configuration_json FROM extractor_runs WHERE investigation_id = ? AND extractor_name = 'posted_image_corpus'"
-      ).bind(investigationId).first<{ configuration_json: string }>();
-      expect(JSON.parse(row!.configuration_json)).toMatchObject({
-        image_decode: {
-          fetch_attempts: 1,
-          skipped_by_cap: 0,
-          downloaded: 1,
-          decoder_unavailable: status === 'unavailable' ? 1 : 0,
-          decode_failed: status === 'failed' ? 1 : 0,
-          dhash_null_rate: 1,
-          phash_null_rate: 1,
-          posted_downloaded: 1,
-          posted_palette_null_rate: 1,
-        },
-      });
+  it('archives image fingerprints and records coverage for accepted and declined images', async () => {
+    const investigationId = `image-decode-coverage-${crypto.randomUUID()}`;
+    const db = testDb();
+    const { accessToken } = await createInvestigation(db, { id: investigationId });
+    const declinedUrl = 'https://pbs.twimg.com/media/truncated.png';
+    const truncated = fixturePng.subarray(0, -2);
+    const download = vi.fn(async (url: string) =>
+      new Response(url === declinedUrl ? truncated : fixturePng)
+    );
+    vi.stubGlobal('fetch', download);
+    try {
+      const response = await worker.fetch(
+        new Request(`http://localhost/investigations/${investigationId}/ingest/apify-twitter`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify([{
+            type: 'tweet',
+            id: '101',
+            url: 'https://x.com/alice_synth/status/101',
+            author: { userName: 'alice_synth' },
+            createdAt: '2026-01-01T12:00:00.000Z',
+            text: 'Synthetic image post',
+            media: [{ media_url_https: imageUrl }, { media_url_https: declinedUrl }],
+          }]),
+        }),
+        env
+      );
+      expect(response.status).toBe(200);
+      expect(download).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.unstubAllGlobals();
     }
-  );
+
+    const manifest = new ManifestStore({ bucket: env.ARCHIVE, investigationId });
+    const entries = await manifest.list();
+    const imageCorpus = entries.find(entry => entry.mimeType === 'application/x-image-hash-corpus');
+    expect(imageCorpus).toBeDefined();
+    const artifact = await env.ARCHIVE.get(pathForHash(imageCorpus!.hash, 'json'));
+    expect(artifact).not.toBeNull();
+    expect(JSON.parse(await artifact!.text())).toEqual({
+      hashes: [
+        {
+          url: imageUrl,
+          tweet_id: '101',
+          sha256: await sha256(fixturePng),
+          dhash: expect.stringMatching(/^[0-9a-f]{16}$/),
+          phash: expect.stringMatching(/^v2:[0-9a-f]{16}$/),
+        },
+        { url: declinedUrl, tweet_id: '101', sha256: await sha256(truncated) },
+      ],
+    });
+
+    const row = await db.prepare(
+      "SELECT configuration_json FROM extractor_runs WHERE investigation_id = ? AND extractor_name = 'posted_image_corpus'"
+    ).bind(investigationId).first<{ configuration_json: string }>();
+    expect(JSON.parse(row!.configuration_json)).toMatchObject({
+      image_decode: {
+        fetch_attempts: 2,
+        skipped_by_cap: 0,
+        downloaded: 2,
+        decoder_unavailable: 0,
+        decode_failed: 1,
+        dhash_null_rate: 0.5,
+        phash_null_rate: 0.5,
+        posted_downloaded: 2,
+        posted_palette_null_rate: 0.5,
+      },
+    });
+  });
 
   // Reads the uncommitted twitter_scrapes/ probe corpus; skips visibly in CI
   // where the fixture is absent (see helpers/fixtures.ts, #46).

@@ -1,3 +1,4 @@
+import type { ApifyImportProvenance } from './apify-run-import';
 /**
  * Real operations behind the ingest Workflow steps (#379, PR B2).
  *
@@ -39,7 +40,7 @@ import { WORKFLOW_EXECUTOR } from '../attribution/workflow-ops';
 import { appendKeySource } from './manifest-env';
 import { completeIngestJob, failIngestJob } from './jobs';
 import { APIFY_PLATFORM_ADAPTERS, APIFY_PLATFORMS } from './platform-adapters';
-import { splitApifyPayload, type DetectedPlatform } from './platform-detect';
+import { splitApifyPayload, splitValidatedApifyRun, type DetectedPlatform } from './platform-detect';
 import {
   IngestRefusal,
   type ArchiveOutput,
@@ -152,7 +153,14 @@ export function createIngestOps(db: DatabaseClient, rawEnv: IngestOpsEnv): Inges
     const stored = await openArchiveStore(archive, params.investigationId, encKey).get(rawHash, 'json');
     if (!stored) throw new IngestRefusal('no_export');
     const payload = JSON.parse(new TextDecoder().decode(stored.bytes)) as unknown;
-    return { rawHash, split: splitApifyPayload(payload) };
+    // Only the completed-run route creates these job IDs and archive envelopes.
+    const apifyRun = params.jobId.startsWith('apify_run_')
+      ? (payload as { apify_run: ApifyImportProvenance }).apify_run
+      : undefined;
+    return {
+      rawHash, apifyRun,
+      split: apifyRun?.platform ? splitValidatedApifyRun(payload, apifyRun.platform) : splitApifyPayload(payload),
+    };
   }
 
   function pipelineEnv() {
@@ -196,11 +204,12 @@ export function createIngestOps(db: DatabaseClient, rawEnv: IngestOpsEnv): Inges
       const encKey = await lockAndOpenKey(params);
       if (!isPlatform(batch.platform)) throw new IngestRefusal('no_export');
       return refusing(() => withJobHeartbeat(db, 'ingest_jobs', params.jobId, async () => {
-        const { rawHash, split } = await loadExport(params, encKey);
+        const { rawHash, split, apifyRun } = await loadExport(params, encKey);
         const phase = await APIFY_PLATFORM_ADAPTERS[batch.platform as DetectedPlatform].archive(pipelineEnv(), {
           investigationId: params.investigationId,
           payload: split[batch.platform as DetectedPlatform],
           rawHash,
+          apifyRun,
           jobId: params.jobId,
           now: clock.startedAt,
           encKey,
@@ -223,7 +232,7 @@ export function createIngestOps(db: DatabaseClient, rawEnv: IngestOpsEnv): Inges
       const encKey = await lockAndOpenKey(params);
       if (!isPlatform(batch.platform)) throw new IngestRefusal('no_export');
       return refusing(() => withJobHeartbeat(db, 'ingest_jobs', params.jobId, async () => {
-        const { rawHash, split } = await loadExport(params, encKey);
+        const { rawHash, split, apifyRun } = await loadExport(params, encKey);
         const phase = await APIFY_PLATFORM_ADAPTERS[batch.platform as DetectedPlatform].extract(pipelineEnv(), {
           investigationId: params.investigationId,
           payload: split[batch.platform as DetectedPlatform],
@@ -234,6 +243,7 @@ export function createIngestOps(db: DatabaseClient, rawEnv: IngestOpsEnv): Inges
           skipComplete: true,
           requireRunningJob: true,
           stepKey: batch.stepName,
+          apifyRun,
         }, archived);
         return {
           extractorRuns:

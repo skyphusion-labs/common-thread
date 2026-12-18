@@ -1,6 +1,6 @@
 import { ManifestStore } from '../archive/manifest';
 import { openArchiveStore, type R2BucketLike } from '../archive/store';
-import type { DatabaseClient } from '../db';
+import type { DatabaseClient, TransactionHandle } from '../db';
 import { lockIngestWrite } from './jobs';
 import { MANIFEST_LOCK_BOUND_MS, ManifestBusyError } from '../archive/manifest-coordinator-client';
 
@@ -69,14 +69,14 @@ export function appendKeySource(jobId: string, stepName: string): AppendKeySourc
  * then, because the coordinator checks its own record (§3.1.1). Artifact
  * writes can leave an unreferenced encrypted object.
  */
-function guardInvestigationWrite(
+export function guardInvestigationWrite(
   db: DatabaseClient,
   investigationId: string,
   expectedAccessTokenHash?: string,
   runningIngestJobId?: string,
   boundMs: number = MANIFEST_LOCK_BOUND_MS
 ) {
-  return <T>(write: (generation: string) => Promise<T>): Promise<T> => db.withTransaction(async (transaction) => {
+  return <T>(write: (generation: string, transaction: TransactionHandle) => Promise<T>): Promise<T> => db.withTransaction(async (transaction) => {
     const { generation } = await lockIngestWrite(
       transaction, investigationId, expectedAccessTokenHash, runningIngestJobId
     );
@@ -88,7 +88,7 @@ function guardInvestigationWrite(
       );
     });
     try {
-      return await Promise.race([write(generation), bound]);
+      return await Promise.race([write(generation, transaction), bound]);
     } finally {
       if (timer !== undefined) clearTimeout(timer);
     }

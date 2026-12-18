@@ -1,4 +1,4 @@
-/** Limit a single RGBA copy to 16 MB. The decoder and canvas can each hold a copy. */
+/** Limit the decoded RGBA pixels to 16 MB. */
 export const MAX_IMAGE_DECODE_PIXELS = 4_000_000;
 
 type Dimensions = { width: number; height: number };

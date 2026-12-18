@@ -11,6 +11,7 @@ ahead if you've already done a step.
 
 - **macOS or Linux** (bash or zsh). Windows is not a supported platform for local development or deployment.
 - Node.js 18 or later
+- Rustup for the backend image decoder build
 - A Cloudflare account with Workers, R2, and Hyperdrive enabled
 - A MySQL 8+ instance (local Docker, PlanetScale, or another managed MySQL)
 - Wrangler authenticated to your account (`wrangler login`)
@@ -21,6 +22,8 @@ ahead if you've already done a step.
 git clone https://github.com/SkyPhusion/common-thread
 cd common-thread
 npm install
+rustup toolchain install 1.92.0 --profile minimal --target wasm32-unknown-unknown
+npm run build:image-decoder
 cp wrangler.toml.example wrangler.toml
 cp web/wrangler.toml.example web/wrangler.toml
 ```

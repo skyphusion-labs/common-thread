@@ -18,8 +18,8 @@ import { describe, expect, it } from 'vitest';
 
 const WORKFLOW = join(process.cwd(), '.github/workflows/deploy.yml');
 
-const CF_REF = /secrets\.CLOUDFLARE_|^\s*CLOUDFLARE_[A-Z0-9_]*\s*:/;
-const WHOLE_SECRETS = /toJSON\(\s*secrets\s*\)|secrets\s*\[|secrets:\s*inherit/;
+const CF_REF = /secrets\.CLOUDFLARE_|^\s*CLOUDFLARE_[A-Z0-9_]*\s*:/i;
+const WHOLE_SECRETS = /toJSON\(\s*secrets\s*\)|secrets\s*\[|secrets:\s*inherit/i;
 
 function indentOf(line: string): number {
   return line.length - line.trimStart().length;
@@ -87,6 +87,14 @@ export function findMisplacedCloudflareSecrets(yml: string): string[] {
 describe('deploy.yml Cloudflare credential placement (#398)', () => {
   const real = readFileSync(WORKFLOW, 'utf8');
 
+  it('skips npm lifecycle scripts in both deploy jobs (#486)', () => {
+    const [, production, operator] = real.split(/^  (?:production|operator):$/m);
+    for (const job of [production, operator]) {
+      const installs = job.match(/^\s*- run: npm ci(?: .*)?$/gm) ?? [];
+      expect(installs.map((line) => line.trim())).toEqual(['- run: npm ci --ignore-scripts']);
+    }
+  });
+
   it('finds the credentials it is meant to police in the real workflow', () => {
     // Guards the walker against a vacuous pass: four deploy steps carry two each.
     const count = real.split('\n').filter((l) => CF_REF.test(l) && !/^\s*#/.test(l)).length;
@@ -119,6 +127,14 @@ describe('deploy.yml Cloudflare credential placement (#398)', () => {
       expect(findMisplacedCloudflareSecrets(broken).join('\n')).toMatch(/job or workflow level env/);
     });
 
+    it('a lowercase secret reference in the operator job env', () => {
+      const broken = mutate(
+        '    environment: operator\n',
+        '    environment: operator\n    env:\n      CF_TOKEN: ${{ secrets.cloudflare_operator_api_token }}\n'
+      );
+      expect(findMisplacedCloudflareSecrets(broken).join('\n')).toMatch(/job or workflow level env/);
+    });
+
     it('a workflow level env', () => {
       const broken = mutate(
         'permissions:\n  contents: read\n',
@@ -129,24 +145,24 @@ describe('deploy.yml Cloudflare credential placement (#398)', () => {
 
     it('the env of a step that does not deploy', () => {
       const broken = mutate(
-        '      - run: npm ci\n\n      - name: Deploy backend',
-        '      - run: npm ci\n        env:\n          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}\n\n      - name: Deploy backend'
+        '      - run: npm ci --ignore-scripts\n\n      - name: Deploy backend',
+        '      - run: npm ci --ignore-scripts\n        env:\n          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}\n\n      - name: Deploy backend'
       );
       expect(findMisplacedCloudflareSecrets(broken).join('\n')).toMatch(/does not run wrangler deploy/);
     });
 
     it('a credential passed as a with input', () => {
       const broken = mutate(
-        "          node-version: '22'\n          cache: npm\n      - run: npm ci\n\n      - name: Deploy backend",
-        "          node-version: '22'\n          cache: npm\n          token: ${{ secrets.CLOUDFLARE_API_TOKEN }}\n      - run: npm ci\n\n      - name: Deploy backend"
+        "          node-version: '22'\n          cache: npm\n      - run: npm ci --ignore-scripts\n\n      - name: Deploy backend",
+        "          node-version: '22'\n          cache: npm\n          token: ${{ secrets.CLOUDFLARE_API_TOKEN }}\n      - run: npm ci --ignore-scripts\n\n      - name: Deploy backend"
       );
       expect(findMisplacedCloudflareSecrets(broken).join('\n')).toMatch(/not in an env block/);
     });
 
-    it('the whole secrets object', () => {
+    it.each(['toJSON', 'tojson'])('the whole secrets object via %s', (serialize) => {
       const broken = mutate(
         '          GH_REF: ${{ github.ref }}\n',
-        '          GH_REF: ${{ github.ref }}\n          ALL: ${{ toJSON(secrets) }}\n'
+        '          GH_REF: ${{ github.ref }}\n          ALL: ${{ ' + serialize + '(secrets) }}\n'
       );
       expect(findMisplacedCloudflareSecrets(broken).join('\n')).toMatch(/whole secrets object/);
     });

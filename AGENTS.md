@@ -41,7 +41,11 @@ Point it at your own deployment.
 
 ## How to work
 
+Install Rust 1.92 with the Wasm target and build the decoder before you test
+or deploy the backend. See [docs/SETUP.md](docs/SETUP.md).
+
 ```bash
+npm run build:image-decoder
 npm test
 npm run typecheck
 npm run dev
@@ -120,7 +124,9 @@ A merge to `main` does not deploy.
 [.github/workflows/deploy.yml](.github/workflows/deploy.yml) runs on a `v*` tag (`v` plus digits).
 The tag should match root `package.json`.
 Read [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) before you tag.
-Self-host deploys leave `HOSTED_MAINTENANCE` unset.
+Self-host deploys outside the `production` environment can leave
+`HOSTED_MAINTENANCE` unset. If `ENVIRONMENT` is `production`, set
+`HOSTED_MAINTENANCE = "0"` to enable investigation creation.
 
 Image workflows publish container images on a `v*` tag or on `workflow_dispatch`.
 A bare push to `main` does not publish them.
