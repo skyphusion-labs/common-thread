@@ -68,9 +68,11 @@ These single-machine measurements include WebAssembly instance creation.
 They omit feature hashing, body buffering, and production CPU accounting.
 Two overlapping requests completed in local workerd. The test reports
 linear memory per instance. It does not measure the isolate's memory
-under load. Keep this build out of ingest until the runtime CPU and memory
-budgets are checked with representative inputs and the ingest rejection
-path preserves SHA-256 and coverage with the selected decoder. The zune
+under load. The probe creates one instance per request, so it overstates
+the memory that ingest holds. Ingest shares one instance per isolate (see
+the decision below). The ingest rejection path preserves SHA-256 and
+coverage with the selected decoder; runtime CPU budgets for
+representative inputs are not measured. The zune
 probe runs the shared feature extraction path and checks that accepted
 fixtures get perceptual hashes and palette data. A grayscale rejection and
 a pixel-limit rejection keep SHA-256 and report a failed decode in both
@@ -158,10 +160,12 @@ and its input buffers. The PNG and JPEG test did not measure two
 progressive JPEGs in one isolate.
 [Workers memory limit](https://developers.cloudflare.com/workers/platform/limits/#memory)
 
-Keep this decoder in the probe until load tests show that the full feature
-path fits the CPU and memory budgets. Measure peak memory with concurrent
-progressive JPEGs in one isolate, or limit each isolate to one active
-image feature extraction before validation.
+This probe cost does not apply to ingest, which keeps one instance per
+isolate and runs the decode and all pixel reads in one synchronous section.
+Peak decoder memory there is bounded by the single 48 MiB instance, however
+many images or requests overlap. Two things stay unmeasured: the total
+isolate memory (JavaScript heap, input buffers and the retained Wasm memory)
+under production load, and CPU time on representative inputs.
 
 ### Concurrent progressive JPEGs
 
@@ -200,7 +204,14 @@ Default Twitter ingest uses the bounded zune build in
 Wrangler includes the compiled module in the API Worker bundle. Node loads
 the same build from disk. Decode and feature extraction run synchronously
 from the Wasm allocation through the last pixel read, so an isolate handles
-one image at a time in that section.
+one image at a time in that section. Ingest keeps one Wasm instance at module
+scope and reuses its linear memory for every image, so a burst of images does
+not leave a separate allocation per image waiting for garbage collection.
+After any error in the decode path, including a Wasm trap, the code drops
+that instance and the next image gets a fresh one. A trapped instance is
+never reused. The instance keeps its largest allocation (up to 48 MiB) for
+the life of the isolate. No test measures that retained size against the
+128 MB isolate limit.
 
 The fixed-point pHash remains stable across runtimes for the tested gradient
 images. The floating-point algorithm produced different hashes for the same

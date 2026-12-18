@@ -32,6 +32,24 @@ interface ImageDecoderExports {
   output_buffer(): number;
 }
 
+// One instance per isolate. Its linear memory (up to 48 MiB) is reused by
+// every decode instead of lingering until GC for each image. The returned RGBA
+// view aliases this memory, so callers must finish with it before the next
+// decode; extractDownloadedImageFeatures does, in one synchronous section.
+let sharedDecoder: ImageDecoderExports | null = null;
+
+function acquireDecoder(): ImageDecoderExports {
+  if (!sharedDecoder) {
+    const { exports } = new WebAssembly.Instance(imageDecoderModule);
+    sharedDecoder = exports as unknown as ImageDecoderExports;
+  }
+  return sharedDecoder;
+}
+
+function discardDecoder(): void {
+  sharedDecoder = null;
+}
+
 /** Decode one bounded static PNG or JPEG to RGBA (paper §4.5.1). */
 function decodeImageBytesToRgba(bytes: Uint8Array): DecodedImage {
   if (bytes.length > MAX_IMAGE_BYTES) throw new Error('Encoded image exceeds the byte limit');
@@ -43,19 +61,25 @@ function decodeImageBytesToRgba(bytes: Uint8Array): DecodedImage {
     throw new Error('JPEG does not end with an end-of-image marker');
   }
 
-  const { exports } = new WebAssembly.Instance(imageDecoderModule);
-  const decoder = exports as unknown as ImageDecoderExports;
-  const input = decoder.input_buffer(bytes.byteLength);
-  if (!input) throw new Error('Image decoder declined the input');
-  new Uint8Array(decoder.memory.buffer, input, bytes.byteLength).set(bytes);
+  const decoder = acquireDecoder();
+  try {
+    const input = decoder.input_buffer(bytes.byteLength);
+    if (!input) throw new Error('Image decoder declined the input');
+    new Uint8Array(decoder.memory.buffer, input, bytes.byteLength).set(bytes);
 
-  const size = decoder.decode();
-  if (size !== dimensions.width * dimensions.height * 4) {
-    throw new Error('Image decoder did not return the expected RGBA bytes');
+    const size = decoder.decode();
+    if (size !== dimensions.width * dimensions.height * 4) {
+      throw new Error('Image decoder did not return the expected RGBA bytes');
+    }
+
+    const rgba = new Uint8Array(decoder.memory.buffer, decoder.output_buffer(), size);
+    return { rgba, ...dimensions };
+  } catch (error) {
+    // A trapped instance must never be reused, and a failed decode can leave
+    // buffers behind, so drop the instance and let the next image start fresh.
+    discardDecoder();
+    throw error;
   }
-
-  const rgba = new Uint8Array(decoder.memory.buffer, decoder.output_buffer(), size);
-  return { rgba, ...dimensions };
 }
 
 /**
