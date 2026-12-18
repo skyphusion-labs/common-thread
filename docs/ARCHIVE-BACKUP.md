@@ -72,8 +72,9 @@ not queryable.
 rclone check r2:common-thread-archive s3:common-thread-archive-backup
 ```
 
-Optionally verify manifest signatures offline with the archive signing tools
-in this repo.
+Manifest signatures exist only if an operator wrote them with `ManifestSigner`
+(`implementation/archive/signing.ts`); the Worker never writes one. This repo
+has no command-line tool for them. `rclone check` compares bytes, not signatures.
 
 ### 4. Restore drill
 

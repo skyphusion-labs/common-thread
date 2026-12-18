@@ -26,7 +26,7 @@ scope. Trust this file and `main` over chat history.
 | Engagement reply/repost/quote (§4.4.3-4) | Active when ≥2 accounts | Event + pair extractors |
 | Response latency (§4.2.2) | Active when configured | `PATCH /investigations/:id/metadata` + web UI (`triggering_events`) |
 | Perceptual image overlap (§4.5.1-3) and color palette (§4.5.6) | Active for supported images | Default Twitter ingest decodes bounded static PNG and JPEG in Workers and Node. See [API.md](API.md#post-investigationsidingestapify-twitter) for the limits. |
-| Evidence packet JSON/Markdown/PDF/A + Ed25519 (§8.1) | Active | `docs/API.md`, `docs/PDF-A.md` |
+| Evidence packet JSON/Markdown/PDF (PDF/A-2b requested, not validated as conformant) + Ed25519 packet signing when a key is set (§8.1) | Active | `docs/API.md`, `docs/PDF-A.md` |
 | Async attribution job path | Active | `202` + `GET .../attribution-jobs/:job_id` |
 | `DELETE /investigations/:id` (active only) | Active | Manifest sidecars purged; `sha256/` retained |
 | Prompt version registry | Active | `docs/PROMPT-VERSIONS.md` |

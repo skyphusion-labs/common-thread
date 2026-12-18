@@ -1,7 +1,10 @@
 # PDF/A output and validation (§8.1.2)
 
-Evidence packets export as **PDF/A-2b** by default via the self-hosted
-`containers/pdf-worker/` pipeline (wkhtmltopdf → Ghostscript).
+Evidence packets export as PDF through the self-hosted
+`containers/pdf-worker/` pipeline (wkhtmltopdf → Ghostscript). The pipeline
+requests **PDF/A-2b** from Ghostscript (`-dPDFA=2`). Nothing here proves that
+an exported file conforms to PDF/A-2b: CI checks one fixed sample, and it
+accepts a known veraPDF failure (see below).
 
 ## Default profile
 
@@ -37,8 +40,9 @@ npm run validate:pdfa
 ```
 
 CI job `pdfa-validation` runs `npm run validate:pdfa` on every push/PR to
-`main`. The script always verifies the render pipeline produces a valid PDF;
-veraPDF full PDF/A-2b compliance is required when the toolchain supports it.
+`main`. The script renders one fixed sample page and checks that the output
+starts with `%PDF`. It then runs veraPDF on that sample. It fails on any veraPDF
+failure except the known baseline below. It does not validate a real packet.
 
 **Known baseline (v1):** wkhtmltopdf + Ghostscript may fail veraPDF clause
 6.2.4.3 (DeviceRGB output intent). CI treats that specific single-rule failure
