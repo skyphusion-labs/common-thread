@@ -98,6 +98,18 @@ describe('deploy.yml wiring', () => {
     expect(operator).toContain('Deploy operator web (common-thread-ops-web)');
   });
 
+  it('requires the operator token before each Wrangler deploy', () => {
+    const deploySteps = operator.split(/^      - /m).filter((step) =>
+      /^\s*npx wrangler deploy --env operator\b/m.test(step)
+    );
+    expect(deploySteps).toHaveLength(2);
+    for (const step of deploySteps) {
+      const guard = step.search(/^\s*: "\$\{CLOUDFLARE_API_TOKEN:\?[^}]+\}"$/m);
+      expect(guard).toBeGreaterThanOrEqual(0);
+      expect(guard).toBeLessThan(step.search(/^\s*npx wrangler deploy --env operator\b/m));
+    }
+  });
+
   it('requires the active approval environment and its marker before deploying', () => {
     expect(production).toContain(
       "environment: ${{ needs.verify.outputs.maintenance == '0' && 'production-active' || 'production-maintenance' }}"
