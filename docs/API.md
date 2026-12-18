@@ -889,6 +889,12 @@ The hosted container tier is suspended, so `format=pdf` on the hosted API is not
 The `markdown` field is the canonical form of the packet; PDF is a derived view.
 Pair and investigation packets list cited signals whose rows could not be
 loaded in `missing_signal_ids` and in the Markdown appendix.
+`manifest_signature_status` follows the same rule as `GET /verify`: with
+`SIGNER_PRIVATE_KEY` set, `valid_signatures` counts only records by the
+deployment key, `untrusted_signatures` counts valid records by any other key,
+and `key_checked` is `true`. With no key set, `key_checked` is `false` and the
+key is not compared.
+
 Per §8.1.3, when a signing key (`SIGNER_PRIVATE_KEY`) is configured the default
 JSON packet also carries a **detached Ed25519 signature** over that canonical
 Markdown in `packet_signature` (`{ algorithm, publicKey, packetSha256, signedAt,

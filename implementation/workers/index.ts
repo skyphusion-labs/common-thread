@@ -26,7 +26,7 @@ export { ManifestCoordinator } from '../archive/manifest-coordinator';
 export { AttributionWorkflow } from '../attribution/workflow';
 // Workflow that runs ingest (#379). Same export rule.
 export { IngestWorkflow } from '../ingest/workflow';
-import { ManifestSigner, derivePublicKey } from '../archive/signing';
+import { ManifestSigner, classifyManifestSignatures } from '../archive/signing';
 import { execute, query, queryOne, readCommittedRow, resolveDatabase } from '../db';
 import type { InvestigationRow } from '../schema/db-types';
 import {
@@ -904,28 +904,15 @@ async function handleVerify(ctx: RouteContext): Promise<Response> {
   // With a deployment key, only a record by that key counts. A valid record by
   // another key is reported as untrusted: a bucket write can add one. With no
   // key the Worker has nothing to compare to, and says so (keyChecked false).
-  let deploymentKey: string | null = null;
-  if (env.SIGNER_PRIVATE_KEY) {
-    try {
-      deploymentKey = await derivePublicKey(env.SIGNER_PRIVATE_KEY);
-    } catch (err) {
-      console.error('deployment key unusable for verify', err instanceof Error ? err.name : 'error');
-    }
-  }
-  const trusted = (r: (typeof results)[number]) =>
-    r.valid && (deploymentKey === null || r.signature.publicKey === deploymentKey);
-  const validCount = results.filter(trusted).length;
-  const untrustedCount = deploymentKey === null
-    ? 0
-    : results.filter((r) => r.valid && r.signature.publicKey !== deploymentKey).length;
+  const status = await classifyManifestSignatures(results, env.SIGNER_PRIVATE_KEY);
 
   return jsonResponse({
     investigationId,
-    keyChecked: deploymentKey !== null,
+    keyChecked: status.keyChecked,
     totalSignatures: results.length,
-    validSignatures: validCount,
-    untrustedSignatures: untrustedCount,
-    allValid: results.length > 0 && validCount === results.length,
+    validSignatures: status.trustedCount,
+    untrustedSignatures: status.untrustedCount,
+    allValid: results.length > 0 && status.trustedCount === results.length,
   });
 }
 

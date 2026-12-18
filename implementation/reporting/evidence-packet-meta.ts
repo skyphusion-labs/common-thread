@@ -53,6 +53,10 @@ export interface EvidencePacket {
   manifest_signature_status: {
     total_signatures: number;
     valid_signatures: number;
+    /** True when the deployment key was compared (SIGNER_PRIVATE_KEY set). Older packets omit this. */
+    key_checked?: boolean;
+    /** Valid records by a key other than the deployment key. Older packets omit this. */
+    untrusted_signatures?: number;
     signatures: Array<{
       signer_id?: string;
       signed_at: string;

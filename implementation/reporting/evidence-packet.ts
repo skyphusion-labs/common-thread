@@ -9,7 +9,7 @@
 
 import type { R2Bucket } from '@cloudflare/workers-types';
 import { ManifestStore } from '../archive/manifest';
-import { ManifestSigner } from '../archive/signing';
+import { ManifestSigner, classifyManifestSignatures } from '../archive/signing';
 import type { PacketSignature } from '../archive/signing';
 import { signPacketMarkdown } from './packet-signing';
 import { parseAttributionMetadata } from '../investigations/attribution-metadata';
@@ -286,6 +286,7 @@ export async function buildEvidencePacket(
 
   const signer = new ManifestSigner({ bucket: archive, investigationId });
   const signatureResults = await signer.verifyAll();
+  const sigStatus = await classifyManifestSignatures(signatureResults, packetSigner?.privateKey);
 
   const narrative = {
     claims: run.output.claims ?? [],
@@ -337,12 +338,16 @@ export async function buildEvidencePacket(
     manifest_extract: manifestExtract,
     manifest_signature_status: {
       total_signatures: signatureResults.length,
-      valid_signatures: signatureResults.filter((r) => r.valid).length,
-      signatures: signatureResults.map((r) => ({
+      valid_signatures: sigStatus.trustedCount,
+      key_checked: sigStatus.keyChecked,
+      untrusted_signatures: sigStatus.untrustedCount,
+      signatures: signatureResults.map((r, i) => ({
         signer_id: r.signature.signerId,
         signed_at: r.signature.signedAt,
-        valid: r.valid,
-        reason: r.reason,
+        valid: sigStatus.trusted[i],
+        reason: r.valid && !sigStatus.trusted[i]
+          ? 'Signed by a key other than the deployment key'
+          : r.reason,
       })),
     },
     methodology_metadata: methodologyMetadata,
@@ -486,6 +491,7 @@ export async function buildInvestigationEvidencePacket(
 
   const signer = new ManifestSigner({ bucket: archive, investigationId });
   const signatureResults = await signer.verifyAll();
+  const sigStatus = await classifyManifestSignatures(signatureResults, options.packetSigner?.privateKey);
 
   const bandSummary = countBands(runSummaries.map((r) => r.confidence_band));
 
@@ -529,12 +535,16 @@ export async function buildInvestigationEvidencePacket(
     manifest_extract: manifestExtract,
     manifest_signature_status: {
       total_signatures: signatureResults.length,
-      valid_signatures: signatureResults.filter((r) => r.valid).length,
-      signatures: signatureResults.map((r) => ({
+      valid_signatures: sigStatus.trustedCount,
+      key_checked: sigStatus.keyChecked,
+      untrusted_signatures: sigStatus.untrustedCount,
+      signatures: signatureResults.map((r, i) => ({
         signer_id: r.signature.signerId,
         signed_at: r.signature.signedAt,
-        valid: r.valid,
-        reason: r.reason,
+        valid: sigStatus.trusted[i],
+        reason: r.valid && !sigStatus.trusted[i]
+          ? 'Signed by a key other than the deployment key'
+          : r.reason,
       })),
     },
     methodology_metadata: methodologyMetadata,

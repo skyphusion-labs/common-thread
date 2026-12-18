@@ -325,6 +325,39 @@ describe('manifest signing at seal', () => {
       expect((await verify(id, headers)).allValid).toBe(true);
     });
 
+    it('a swapped self-signed sidecar is untrusted in both packets; no key reads key_checked false', async () => {
+      const dep = await generateKeyPair();
+      const attacker = await generateKeyPair();
+      const e = { ...env, SIGNER_PRIVATE_KEY: dep.privateKey };
+      const { id, headers } = await setup();
+      await addRun(id);
+      await seal(id, headers, e);
+
+      await env.ARCHIVE.put(investigationManifestPath(id), new TextEncoder().encode(line(id, 7)));
+      const forged = await signManifest(attacker.privateKey, await manifestSha256(env.ARCHIVE, id));
+      await env.ARCHIVE.put(
+        investigationSignaturesPath(id),
+        new TextEncoder().encode(JSON.stringify(forged) + '\n')
+      );
+
+      type Status = { key_checked?: boolean; valid_signatures: number; untrusted_signatures?: number };
+      const get = async (path: string, ee: Env) => {
+        const res = await worker.fetch(new Request(`http://localhost${path}`, { headers }), ee);
+        expect(res.status).toBe(200);
+        return ((await res.json()) as { manifest_signature_status: Status }).manifest_signature_status;
+      };
+      const runId = (await testDb().prepare('SELECT MAX(id) AS id FROM attribution_runs WHERE investigation_id = ?')
+        .bind(id).first<{ id: number }>())!.id;
+      for (const path of [`/investigations/${id}/packet`, `/investigations/${id}/packet/${runId}`]) {
+        expect(await get(path, e)).toMatchObject({
+          key_checked: true,
+          valid_signatures: 0,
+          untrusted_signatures: 1,
+        });
+        expect(await get(path, env)).toMatchObject({ key_checked: false });
+      }
+    });
+
     it('does not sign the open manifest of an active investigation', async () => {
       const { privateKey } = await generateKeyPair();
       const { id, headers } = await setup();

@@ -595,3 +595,38 @@ export class ManifestSigner {
     });
   }
 }
+
+/**
+ * Apply the deployment-key rule to manifest verification results. With a
+ * private key, only a valid record by its public key is trusted; a valid record
+ * by another key is untrusted (a bucket write can add one). With no usable key
+ * nothing is compared: `keyChecked` is false and every valid record is trusted.
+ * Used by GET /verify and by both evidence-packet builders.
+ */
+export async function classifyManifestSignatures(
+  results: VerificationResult[],
+  deploymentPrivateKey?: string
+): Promise<{
+  keyChecked: boolean;
+  trustedCount: number;
+  untrustedCount: number;
+  trusted: boolean[];
+}> {
+  let deploymentKey: string | null = null;
+  if (deploymentPrivateKey) {
+    try {
+      deploymentKey = await derivePublicKey(deploymentPrivateKey);
+    } catch {
+      deploymentKey = null;
+    }
+  }
+  const trusted = results.map(
+    (r) => r.valid && (deploymentKey === null || r.signature.publicKey === deploymentKey)
+  );
+  return {
+    keyChecked: deploymentKey !== null,
+    trustedCount: trusted.filter(Boolean).length,
+    untrustedCount: results.filter((r, i) => r.valid && !trusted[i]).length,
+    trusted,
+  };
+}
