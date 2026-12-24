@@ -2,11 +2,46 @@
 
 ## Unreleased
 
+## v0.9.1
+
+Apply migration 0026 before you deploy the Worker (`docs/DEPLOYMENT.md`).
+
+- An attribution Workflow job is bound to the pairs and the manifest it was
+  planned on (#528). The `plan` step stores a digest on the job row
+  (`attribution_jobs.plan_sha256`, migration 0026). Each batch and the last step
+  compute it again and stop the job if the account set or the manifest changed.
+  A job that was planned before the upgrade has no stored plan. It ends as
+  `failed`, the rows it already wrote stay, and you start attribution again. A
+  job whose stored options cannot be read is now refused; before, it ran on
+  every seed account.
+- Each write of a Workflow to a job row names the job, its investigation, its
+  status and its executor (#528). A job that completes changes its status and
+  deletes its key salt in one transaction. The recovery sweep runs every
+  statement even when an earlier one fails, so a failed update cannot keep the
+  key salt of an ended job.
+- Attribution reads its pair list, and the run list and control accounts for the
+  final cluster composition, inside a transaction, so these reads cannot come
+  from the Hyperdrive cache (#528).
+- The database must run at the isolation level `REPEATABLE READ`, the MySQL
+  default (#528). `docs/ENCRYPTION-AT-REST.md` says why.
+- A failed extractor run stores a fixed message with an error code (#529).
+  Before, it stored the text of the error, which could hold collected values.
+- The batches that write account and pair features now also have a limit on
+  provenance rows (#529). A feature row with more than the limit is written
+  alone. In these batches, two account identifiers that the database collation
+  finds equal (for example, a difference in case only) are one account. The
+  later row supersedes the earlier one, and nothing is deleted.
+- `DELETE /investigations/:id` answers `409` with the code
+  `purge_manifest_conflict` when a manifest record blocks the purge (#529).
+  Before, it answered `500`. The runbook is in `docs/DEPLOYMENT.md`.
+  A purge also deletes the Workflow key salts of the investigation in its first
+  step, so they are gone even when a later step fails.
+- Dependency updates (#526, #527).
 - The PDF renderer writes its temporary files in a private `mkdtemp` directory,
   and the Twitter scrape test reads each fixture once (#530).
 - Test suites that never decode an image now load without the Rust image
   decoder build (#518). Before, any suite that reached `image-decode.ts`
-  (the signing suite, through the Worker entrypoint) failed to load on a seat
+  (the signing suite, through the Worker entrypoint) failed to load in a checkout
   with no `target/` wasm. When the build is absent and `CI` is unset,
   `vitest.config.mts` aliases `#image-decoder-wasm` to an inert stand-in, and
   the decoder suites fail at the first decode. CI builds the decoder first and
