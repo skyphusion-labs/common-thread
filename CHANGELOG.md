@@ -31,6 +31,12 @@ Apply migration 0027 before you deploy the Worker (`docs/DEPLOYMENT.md`).
     Before, it skipped the artifact and ended `completed`. Its input count is now
     the number of artifacts it read, not the number of manifest entries.
 
+### Fixed
+
+- An inline ingest whose manifest write passes its time limit now answers `503`
+  `busy_retry` with `Retry-After`, not `500`. Part of the ingest can be stored;
+  read `docs/API.md` (Ingest) before you retry.
+
 ## v0.9.1
 
 Apply migration 0026 before you deploy the Worker (`docs/DEPLOYMENT.md`).

@@ -3,7 +3,8 @@ import { findLoginMaterial } from '../../implementation/ingest/apify-run-import'
 import worker, { type Env } from '../../implementation/workers/index';
 import { createIngestOps } from '../../implementation/ingest/workflow-ops';
 import type { IngestWorkflowParams } from '../../implementation/ingest/workflow-steps';
-import { fakeCoordinatorNamespace } from '../helpers/fake-coordinator';
+import { fakeCoordinatorNamespace, gatedBucket } from '../helpers/fake-coordinator';
+import { investigationManifestPath } from '../../implementation/archive/paths';
 import { ManifestStore } from '../../implementation/archive/manifest';
 import { openArchiveStore } from '../../implementation/archive/store';
 import { addSeedAccount, createInvestigation } from '../helpers/db';
@@ -584,3 +585,18 @@ it('never echoes a secret-shaped ancestor key, and skips user-chosen customLabel
   expect(findLoginMaterial('UaMkJSpiRgiJDWVML', labels)).toBeNull();
   expect(findLoginMaterial('UaMkJSpiRgiJDWVML', { customLabels: { password_reset: 'x', token_expired: 'y' } })).toBeNull();
 });
+
+// The inline ingest bound is 10 s and no setting changes it.
+it('answers 503 busy_retry when the manifest append passes its time limit', async () => {
+  const { id, db, dispatch } = await setup();
+  provide([post('1')]);
+  const { previewDigest } = await (await dispatch()).json();
+  const gate = gatedBucket(env.ARCHIVE, { holdPutOf: investigationManifestPath(id) });
+
+  const response = await dispatch(previewDigest, { MANIFEST_COORDINATOR: fakeCoordinatorNamespace(gate.bucket) });
+  gate.release();
+  expect(response.status).toBe(503);
+  expect(await response.json()).toMatchObject({ code: 'busy_retry' });
+  expect(await db.prepare('SELECT status FROM ingest_jobs WHERE investigation_id = ?').bind(id).first())
+    .toMatchObject({ status: 'failed' });
+}, 40_000);

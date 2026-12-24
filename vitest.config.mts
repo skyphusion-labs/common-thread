@@ -111,6 +111,8 @@ const nodeSuites = [
   'tests/archive/dual-write.test.ts',
   'tests/ingest/apify-artifacts-ingest.test.ts',
   'tests/ingest/apify-run-import.test.ts',
+  // Ingest against a manifest append past its time limit (#543).
+  'tests/ingest/busy-retry.test.ts',
   'tests/ingest/apify-timeline-ingest.test.ts',
   'tests/ingest/instagram-reddit-ingest.test.ts',
   'tests/ingest/platform-detect.test.ts',
@@ -133,6 +135,8 @@ const nodeSuites = [
   'tests/investigation/delete-investigation.test.ts',
   // Order of manifest append, seal and purge across MySQL, R2 and the coordinator (#376).
   'tests/investigation/manifest-ordering.test.ts',
+  // Each guard of an overtaken DELETE, one at a time (#543).
+  'tests/investigation/purge-guards.test.ts',
   'tests/reasoner/ai-gateway.test.ts',
   'tests/reasoner/reasoner.test.ts',
   'tests/reasoner/runner.test.ts',
