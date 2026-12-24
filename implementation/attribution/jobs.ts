@@ -31,12 +31,17 @@ export async function claimAttributionJob(
   return result.meta.changes === 1;
 }
 
-/** Complete a running job owned by this container. */
+/**
+ * Complete a running job owned by this container. A Workflow passes its
+ * investigation too, and a transaction handle, so the status change and the
+ * salt delete commit together (#528).
+ */
 export async function completeAttributionJob(
-  db: DatabaseClient,
+  db: Pick<DatabaseClient, 'prepare'>,
   jobId: string,
   pairCount: number,
-  containerName: string
+  containerName: string,
+  investigationId?: string
 ): Promise<boolean> {
   const now = new Date().toISOString();
   const result = await db
@@ -46,36 +51,43 @@ export async function completeAttributionJob(
            completed_at = ?,
            pair_count = ?,
            error_message = NULL
-       WHERE job_id = ? AND status = 'running' AND container_name = ?`
+       WHERE job_id = ? AND status = 'running' AND container_name = ?${
+         investigationId === undefined ? '' : ' AND investigation_id = ?'}`
     )
-    .bind(now, pairCount, jobId, containerName)
+    .bind(now, pairCount, jobId, containerName, ...(investigationId === undefined ? [] : [investigationId]))
     .run();
-  if (result.meta.changes === 1) await deleteWorkflowKeyHandoff(db, jobId);
+  if (result.meta.changes === 1) await deleteWorkflowKeyHandoff(db, jobId, investigationId);
   return result.meta.changes === 1;
 }
 
-/** Fail an owned running job. Use null for an unclaimed dispatch failure. */
+/**
+ * Fail an owned running job. Use null for an unclaimed dispatch failure. Never
+ * takes the investigation lock: a job of a sealed investigation must still end.
+ */
 export async function failAttributionJob(
-  db: DatabaseClient,
+  db: Pick<DatabaseClient, 'prepare'>,
   jobId: string,
   errorMessage: string,
-  containerName: string | null
+  containerName: string | null,
+  investigationId?: string
 ): Promise<boolean> {
   const now = new Date().toISOString();
   const result = await db
     .prepare(
       `UPDATE attribution_jobs
        SET status = 'failed', completed_at = ?, error_message = ?
-       WHERE job_id = ? AND status = ? AND container_name <=> ?`
+       WHERE job_id = ? AND status = ? AND container_name <=> ?${
+         investigationId === undefined ? '' : ' AND investigation_id = ?'}`
     )
     .bind(
       now,
       sanitizeJobErrorMessage(errorMessage),
       jobId,
       containerName === null ? 'queued' : 'running',
-      containerName
+      containerName,
+      ...(investigationId === undefined ? [] : [investigationId])
     )
     .run();
-  if (result.meta.changes === 1) await deleteWorkflowKeyHandoff(db, jobId);
+  if (result.meta.changes === 1) await deleteWorkflowKeyHandoff(db, jobId, investigationId);
   return result.meta.changes === 1;
 }

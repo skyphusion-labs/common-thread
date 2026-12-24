@@ -838,6 +838,15 @@ Poll async attribution job status.
 **Response `200`**: `{ job: { status, pair_count, error_message, … } }`
 (`error_message` is sanitized; SQL/driver strings are replaced with a generic line.)
 
+`pair_count` is the number of rows the job wrote, counted at the end. It is not
+the number of planned pairs. A job over `n` accounts plans `n(n-1)/2` pairs; if
+`pair_count` is lower, some pairs have no row.
+
+A job stops as `failed` when the account set or the manifest changes while it
+runs, when it has no stored pair plan (it was planned before an upgrade), or when
+its stored options cannot be read. Rows already written stay. Start attribution
+again.
+
 ### `GET /investigations/:id/runs`
 
 Requires capability token.

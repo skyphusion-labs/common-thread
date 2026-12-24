@@ -1,4 +1,4 @@
-import { expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { DatabaseClient } from '../../implementation/db';
 import { completeIngestJob } from '../../implementation/ingest/jobs';
 import { completeAttributionJob } from '../../implementation/attribution/jobs';
@@ -117,4 +117,79 @@ it('reconciles only unfinished extractor runs owned by a failed ingest job', asy
     { id: live, status: 'running', ingest_job_id: healthy },
     { id: standalone, status: 'running', ingest_job_id: null },
   ]);
+});
+
+describe('#528 N8: every sweep statement runs, and the first error is the one thrown', () => {
+  /** An ended job of each kind whose key salt is still there. */
+  async function endedJobsWithSalt() {
+    const db = testDb();
+    const investigationId = `recovery-salt-${crypto.randomUUID()}`;
+    await createInvestigation(db, { id: investigationId });
+    const now = new Date().toISOString();
+    for (const kind of ['ingest', 'attribution'] as const) {
+      const jobId = `${kind}-${crypto.randomUUID()}`;
+      await db.prepare(
+        `INSERT INTO ${kind}_jobs (job_id, investigation_id, status, created_at${kind === 'ingest' ? ', provider' : ''})
+         VALUES (?, ?, 'failed', ?${kind === 'ingest' ? ", 'twitter'" : ''})`
+      ).bind(jobId, investigationId, now).run();
+      await db.prepare(
+        'INSERT INTO workflow_key_handoffs (job_id, workflow_kind, investigation_id, job_salt, created_at) VALUES (?, ?, ?, ?, ?)'
+      ).bind(jobId, kind, investigationId, 'c2FsdA==', now).run();
+    }
+    return async () => ((await db.prepare(
+      'SELECT workflow_kind FROM workflow_key_handoffs WHERE investigation_id = ? ORDER BY workflow_kind'
+    ).bind(investigationId).all<{ workflow_kind: string }>()).results ?? []).map((r) => r.workflow_kind);
+  }
+
+  /** Throws the given error once for the first statement that matches each pattern. */
+  function failing(...faults: Array<[RegExp, Error]>): DatabaseClient {
+    const real = testDb();
+    const left = [...faults];
+    return {
+      prepare: (sql) => {
+        const i = left.findIndex(([pattern]) => pattern.test(sql));
+        if (i >= 0) throw left.splice(i, 1)[0][1];
+        return real.prepare(sql);
+      },
+      withTransaction: (run) => real.withTransaction(run),
+    };
+  }
+
+  const boom = (text: string, code: string) => Object.assign(new Error(text), { code });
+
+  it('the reconcile throws: the salts still go, and its error is thrown', async () => {
+    const salts = await endedJobsWithSalt();
+    expect(await salts()).toEqual(['attribution', 'ingest']);
+    await expect(recoverStalledJobs(failing([/extractor_runs/, boom('reconcile', 'ER_A')]))).rejects.toThrow('reconcile');
+    expect(await salts()).toEqual([]);
+  });
+
+  it('a job UPDATE throws: the salts still go, and its error is thrown', async () => {
+    const salts = await endedJobsWithSalt();
+    await expect(recoverStalledJobs(failing([/UPDATE ingest_jobs/, boom('update', 'ER_A')]))).rejects.toThrow('update');
+    expect(await salts()).toEqual([]);
+  });
+
+  it('a job UPDATE and a salt delete throw: the first error wins, the second is logged as codes only', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      await expect(recoverStalledJobs(failing(
+        [/UPDATE ingest_jobs/, boom('update', 'ER_A')],
+        [/DELETE h FROM workflow_key_handoffs/, boom('delete secret-value', 'ER_LOCK_DEADLOCK')]
+      ))).rejects.toThrow('update');
+      const logged = JSON.stringify(error.mock.calls);
+      expect(logged).toContain('ER_LOCK_DEADLOCK');
+      expect(logged).not.toContain('secret-value');
+    } finally {
+      error.mockRestore();
+    }
+  });
+
+  it('the salt delete of one kind throws: the other kind still loses its salts', async () => {
+    const salts = await endedJobsWithSalt();
+    await expect(recoverStalledJobs(failing([/DELETE h FROM workflow_key_handoffs/, boom('delete', 'ER_A')]))).rejects.toThrow('delete');
+    expect(await salts()).toEqual(['ingest']);
+    await recoverStalledJobs(testDb());
+    expect(await salts()).toEqual([]);
+  });
 });

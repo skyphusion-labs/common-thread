@@ -3,7 +3,7 @@
 Migrations **0001 through 0006** are folded into the base schema at
 [`mysql-schema.sql`](../mysql-schema.sql). Fresh installs via
 `npm run db:migrate` or the docker-entrypoint init hook already include
-everything through schema version **0025**.
+everything through schema version **0026**.
 
 `npm run db:migrate` applies the squashed schema, then runs any pending
 incremental scripts (same pattern as vivijure's `wrangler d1 migrations apply`:
@@ -33,6 +33,7 @@ databases that were created before those columns landed:
 | `0023_attribution_run_idempotency.sql` | `job_id`, `pair_key` and a unique key so a replayed Workflow pair writes nothing (#379) |
 | `0024_extractor_run_step_key.sql` | `step_key` and a unique key so a replayed ingest Workflow step finds its extractor run (#379) |
 | `0025_investigation_sealed_manifest_hash.sql` | `sealed_manifest_sha256`: the manifest hash at seal, kept in MySQL so the Worker never signs a changed manifest (#511) |
+| `0026_attribution_job_plan.sql` | `plan_sha256`: digest of the pair plan of an attribution Workflow job, so a changed account set or manifest stops the job (#528) |
 
 Pause seed writes before applying migration 0015 so new duplicate rows
 cannot arrive between cleanup and index creation. Apply it before deploying
@@ -55,6 +56,9 @@ generations during purge.
 Apply migration 0022 before deploying the Worker that creates Workflow key
 handoffs. It adds a table only; the previous Worker ignores it. Purge deletes
 from the table, so deploy the Worker that knows it after the migration, never before.
+
+Apply migration 0026 before deploying the Worker that binds attribution jobs to
+their pair plan. The previous Worker ignores the column.
 
 For an existing database, run `node scripts/apply-mysql-migrations.mjs`
 with `MYSQL_URL` set, or apply the pending migrations in order:
@@ -79,6 +83,7 @@ mysql -h HOST -u USER -p common_thread < mysql-migrations/0022_workflow_key_hand
 mysql -h HOST -u USER -p common_thread < mysql-migrations/0023_attribution_run_idempotency.sql
 mysql -h HOST -u USER -p common_thread < mysql-migrations/0024_extractor_run_step_key.sql
 mysql -h HOST -u USER -p common_thread < mysql-migrations/0025_investigation_sealed_manifest_hash.sql
+mysql -h HOST -u USER -p common_thread < mysql-migrations/0026_attribution_job_plan.sql
 ```
 
 Verify:

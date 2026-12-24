@@ -16,20 +16,25 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fetchMock } from '../helpers/undici-mock';
 
+/** The manifest hash the step code reads. A test changes it to stand for new evidence. */
+const manifest = vi.hoisted(() => ({ hash: 'a'.repeat(64) as string | null }));
+
 vi.mock('../../implementation/archive/manifest', () => ({
   ManifestStore: class {
     constructor(_opts: unknown) {}
-    async manifestHash(): Promise<string> {
-      return 'a'.repeat(64);
+    async manifestHash(): Promise<string | null> {
+      return manifest.hash;
     }
   },
 }));
 
 import type { DatabaseClient } from '../../implementation/db';
 import { errorCodes } from '../../implementation/error-codes';
-import { createWorkflowKeyHandoff, openWorkflowKeyHandoff, WorkflowHandoffInactiveError } from '../../implementation/crypto/workflow-handoff';
+import { createWorkflowKeyHandoff, deleteEndedWorkflowKeyHandoffs, openWorkflowKeyHandoff, WorkflowHandoffInactiveError } from '../../implementation/crypto/workflow-handoff';
 import { hashAccessToken } from '../../implementation/investigations/access';
 import { sealInvestigation } from '../../implementation/investigations/seal';
+import { claimAttributionJob, completeAttributionJob, failAttributionJob } from '../../implementation/attribution/jobs';
+import { attributionPlanValue } from '../../implementation/attribution/plan-binding';
 import { createAttributionOps, type AttributionOpsEnv } from '../../implementation/attribution/workflow-ops';
 import {
   ATTRIBUTION_PARAM_FIELDS,
@@ -184,6 +189,7 @@ beforeAll(() => {
 });
 
 beforeEach(() => {
+  manifest.hash = 'a'.repeat(64);
   originalFetch = globalThis.fetch;
   fetchSpy = vi.spyOn(globalThis, 'fetch');
 });
@@ -598,5 +604,432 @@ describe('F2: the running-job check sits in the write transaction (MUST 5)', () 
     expect(calls).toBe(2); // no model call after the job ended
     expect(await runRows(s)).toHaveLength(1);
     expect(await job(s)).toMatchObject({ status: 'failed' });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// #528: the steps are bound to their plan, job and investigation.
+// ---------------------------------------------------------------------------
+
+/** Calls `onSql` for each statement; what it returns, if anything, is prepared instead. */
+function watchedDb(onSql: (sql: string, inTx: boolean) => D1PreparedLike | void): DatabaseClient {
+  const real = testDb();
+  return {
+    prepare: (sql) => (onSql(sql, false) as never) ?? real.prepare(sql),
+    withTransaction: (run) => real.withTransaction((tx) => run({
+      ...tx,
+      prepare: (sql: string) => (onSql(sql, true) as never) ?? tx.prepare(sql),
+    })),
+  };
+}
+type D1PreparedLike = { bind: (...args: unknown[]) => { run: () => Promise<{ meta: { changes: number } }> } };
+
+/** Same number of accounts, another account. */
+async function renameSeed(s: Scenario, index = 0): Promise<void> {
+  const out = await testDb().prepare(
+    'UPDATE seed_accounts SET account_identifier = ? WHERE investigation_id = ? AND account_identifier = ?'
+  ).bind(`renamed-${s.investigationId.slice(-6)}`, s.investigationId, s.accounts[index]).run();
+  expect(out.meta.changes).toBe(1);
+}
+
+async function planValue(s: Scenario): Promise<string | null> {
+  const r = await testDb().prepare('SELECT plan_sha256 FROM attribution_jobs WHERE job_id = ?')
+    .bind(s.jobId).first<{ plan_sha256: string | null }>();
+  return r?.plan_sha256 ?? null;
+}
+
+async function setPlanValue(s: Scenario, value: string | null): Promise<void> {
+  await testDb().prepare('UPDATE attribution_jobs SET plan_sha256 = ? WHERE job_id = ?').bind(value, s.jobId).run();
+}
+
+async function metadata(s: Scenario): Promise<string | null> {
+  const r = await testDb().prepare('SELECT metadata_json FROM investigations WHERE id = ?')
+    .bind(s.investigationId).first<{ metadata_json: string | null }>();
+  return r?.metadata_json ?? null;
+}
+
+async function planned(opts: { accounts?: number; encrypted?: boolean } = {}, db: DatabaseClient = testDb()) {
+  const s = await scenario(opts);
+  const ops = createAttributionOps(db, opsEnv);
+  await ops.claim(s.params);
+  const plan = await ops.plan(s.params);
+  return { s, ops, plan };
+}
+
+const PAIR_LIST_SQL = /SELECT DISTINCT account_identifier, platform\s+FROM seed_accounts/;
+
+describe('#528 N1: a batch and finish refuse when the plan changed', () => {
+  it('a seed renamed after plan, same count: the first batch refuses and writes nothing', async () => {
+    const { s, ops, plan } = await planned();
+    await renameSeed(s);
+    await expect(ops.runBatch(s.params, 0, plan)).rejects.toMatchObject({ code: 'plan_changed' });
+    expect(await runRows(s)).toHaveLength(0);
+  });
+
+  it('a seed swapped between two batches: the second batch refuses, the job fails, earlier rows stay', async () => {
+    const s = await scenario({ accounts: 4 });
+    const step = new ReplayStep(async (name) => { if (name === 'pairs 0') await renameSeed(s, 3); });
+    await expect(runAttributionWorkflow(deps(createAttributionOps(testDb(), opsEnv)), s.params, step))
+      .rejects.toThrow('The account set or the manifest changed during the job. Attribution stopped.');
+    expect(step.attempts.get('pairs 1')).toBe(1); // a refusal is not retried
+    expect(await runRows(s)).toHaveLength(PAIRS_PER_STEP);
+    expect(await job(s)).toMatchObject({ status: 'failed' });
+  });
+
+  it('a seed swapped after the last batch: finish refuses and writes no metadata', async () => {
+    const { s, ops, plan } = await planned({ accounts: 3 });
+    await ops.runBatch(s.params, 0, plan);
+    const before = await metadata(s);
+    await renameSeed(s);
+    await expect(ops.finish(s.params, plan)).rejects.toMatchObject({ code: 'plan_changed' });
+    expect(await runRows(s)).toHaveLength(3);
+    expect(await metadata(s)).toBe(before);
+    expect(await job(s)).toMatchObject({ status: 'running' });
+  });
+
+  it('a seed swapped after the metadata was written: the completion refuses', async () => {
+    let swap: (() => Promise<void>) | undefined;
+    const real = testDb();
+    let wroteMetadata = false;
+    const db: DatabaseClient = {
+      prepare: (sql) => real.prepare(sql),
+      withTransaction: async (run) => {
+        const out = await real.withTransaction((tx) => run({
+          ...tx,
+          prepare: (sql: string) => {
+            if (/UPDATE investigations\s+SET metadata_json/.test(sql)) wroteMetadata = true;
+            return tx.prepare(sql);
+          },
+        }));
+        if (wroteMetadata && swap) { const go = swap; swap = undefined; await go(); }
+        return out;
+      },
+    };
+    const { s, ops, plan } = await planned({ accounts: 3 }, db);
+    await ops.runBatch(s.params, 0, plan);
+    swap = () => renameSeed(s);
+    await expect(ops.finish(s.params, plan)).rejects.toMatchObject({ code: 'plan_changed' });
+    expect(wroteMetadata).toBe(true);
+    expect(await job(s)).toMatchObject({ status: 'running', pair_count: null });
+  });
+
+  it('too few seeds left is a changed plan, not a retried error', async () => {
+    const { s, ops, plan } = await planned({ accounts: 2 });
+    await testDb().prepare('UPDATE seed_accounts SET removed_at = ? WHERE investigation_id = ? AND account_identifier = ?')
+      .bind(new Date().toISOString(), s.investigationId, s.accounts[0]).run();
+    await expect(ops.runBatch(s.params, 0, plan)).rejects.toMatchObject({ code: 'plan_changed' });
+  });
+
+  it('a manifest that changed after plan: the batch and finish refuse', async () => {
+    const { s, ops, plan } = await planned({ accounts: 3 });
+    for (const hash of ['b'.repeat(64), null]) {
+      manifest.hash = hash;
+      await expect(ops.runBatch(s.params, 0, plan)).rejects.toMatchObject({ code: 'plan_changed' });
+      await expect(ops.finish(s.params, plan)).rejects.toMatchObject({ code: 'plan_changed' });
+    }
+    expect(await runRows(s)).toHaveLength(0);
+  });
+
+  it('the manifest hash in the step output is compared on its own', async () => {
+    const { s, ops, plan } = await planned({ accounts: 3 });
+    // The stored value still matches the current manifest; only the step output disagrees.
+    await expect(ops.runBatch(s.params, 0, { ...plan, manifestHash: 'b'.repeat(64) }))
+      .rejects.toMatchObject({ code: 'plan_changed' });
+    expect(await runRows(s)).toHaveLength(0);
+  });
+
+  it('the stored value covers the manifest hash on its own', async () => {
+    const { s, ops, plan } = await planned({ accounts: 3 });
+    // The step output matches the current manifest; only the stored value disagrees.
+    manifest.hash = 'b'.repeat(64);
+    await expect(ops.runBatch(s.params, 0, { ...plan, manifestHash: 'b'.repeat(64) }))
+      .rejects.toMatchObject({ code: 'plan_changed' });
+    expect(await runRows(s)).toHaveLength(0);
+  });
+
+  it('the plan value depends on the job, the investigation, the manifest, each pair and their order', async () => {
+    const scope = { jobId: 'j1', investigationId: 'i1' };
+    const p = (a: string, b: string) => ({ account_a: a, account_b: b, platform_a: 'x', platform_b: 'x' });
+    const pairs = [p('a', 'b'), p('a', 'c')];
+    const values = await Promise.all([
+      attributionPlanValue(scope, 'm1', pairs),
+      attributionPlanValue({ ...scope, jobId: 'j2' }, 'm1', pairs),
+      attributionPlanValue({ ...scope, investigationId: 'i2' }, 'm1', pairs),
+      attributionPlanValue(scope, 'm2', pairs),
+      attributionPlanValue(scope, 'm1', [p('a', 'b'), p('a', 'd')]),
+      attributionPlanValue(scope, 'm1', [pairs[1], pairs[0]]),
+    ]);
+    expect(new Set(values).size).toBe(6);
+    expect(values[0]).toMatch(/^[0-9a-f]{64}$/);
+    expect(await attributionPlanValue(scope, 'm1', pairs)).toBe(values[0]);
+  });
+});
+
+describe('#528 N2 and N6: the reads that decide run in a transaction', () => {
+  it('the seed list of plan, each batch and finish, the run list, the count and the done check', async () => {
+    const log: { sql: string; inTx: boolean }[] = [];
+    const { s, ops, plan } = await planned({ accounts: 3 }, watchedDb((sql, inTx) => { log.push({ sql, inTx }); }));
+    const read = (pattern: RegExp) => log.filter((l) => pattern.test(l.sql)).map((l) => l.inTx);
+    expect(read(PAIR_LIST_SQL)).toEqual([true]);
+    log.length = 0;
+    await ops.runBatch(s.params, 0, plan);
+    expect(read(PAIR_LIST_SQL)).toEqual([true]);
+    expect(read(/SELECT id FROM attribution_runs WHERE job_id = \? AND pair_key = \?/)).not.toContain(false);
+    expect(read(/SELECT id FROM attribution_runs WHERE job_id = \? AND pair_key = \?/).length).toBeGreaterThan(0);
+    log.length = 0;
+    await ops.finish(s.params, plan);
+    expect(read(PAIR_LIST_SQL)).toEqual([true, true]); // before the metadata and before the completion
+    expect(read(/SELECT COUNT\(\*\) AS n FROM attribution_runs/)).toEqual([true]);
+    expect(read(/confidence_band\s+FROM attribution_runs/)).toEqual([true]);
+  });
+});
+
+describe('#528 N3: the plan value lives on the job row only and is written once', () => {
+  it('the plan output is exactly the manifest hash and the pair count; no step output or log holds the value', async () => {
+    const s = await scenario({ accounts: 3 });
+    const logs: unknown[] = [];
+    const spies = (['log', 'warn', 'error', 'info'] as const).map((m) =>
+      vi.spyOn(console, m).mockImplementation((...a: unknown[]) => { logs.push(a); }));
+    const step = new ReplayStep();
+    try {
+      await runAttributionWorkflow(deps(createAttributionOps(testDb(), opsEnv)), s.params, step);
+    } finally {
+      spies.forEach((spy) => spy.mockRestore());
+    }
+    expect(step.cache.get('plan')).toEqual({ manifestHash: 'a'.repeat(64), pairCount: 3 });
+    const value = await planValue(s);
+    expect(value).toMatch(/^[0-9a-f]{64}$/);
+    expect(JSON.stringify([s.params, ...step.cache.values(), logs])).not.toContain(value!);
+  });
+
+  it('a replayed plan with the same seeds returns the same output; with other seeds it refuses and keeps the value', async () => {
+    const { s, ops, plan } = await planned({ accounts: 3 });
+    const value = await planValue(s);
+    expect(value).not.toBeNull();
+    expect(await ops.plan(s.params)).toEqual(plan);
+    await renameSeed(s);
+    await expect(ops.plan(s.params)).rejects.toMatchObject({ code: 'plan_changed' });
+    expect(await planValue(s)).toBe(value);
+  });
+
+  it('a plan write that changes no row refuses', async () => {
+    const s = await scenario({ accounts: 2 });
+    const ops = createAttributionOps(watchedDb((sql) => (/SET plan_sha256 = \?/.test(sql)
+      ? { bind: () => ({ run: async () => ({ meta: { changes: 0 } }) }) } : undefined)), opsEnv);
+    await ops.claim(s.params);
+    await expect(ops.plan(s.params)).rejects.toMatchObject({ code: 'job_not_running' });
+  });
+});
+
+describe('#528 N4: a running job with no stored plan is refused', () => {
+  it('the batch and finish refuse with plan_unbound, write nothing and do not bind late', async () => {
+    const { s, ops, plan } = await planned({ accounts: 3 });
+    await setPlanValue(s, null);
+    await expect(ops.runBatch(s.params, 0, plan)).rejects.toMatchObject({ code: 'plan_unbound' });
+    await expect(ops.finish(s.params, plan)).rejects.toMatchObject({ code: 'plan_unbound' });
+    expect(await runRows(s)).toHaveLength(0);
+    expect(await planValue(s)).toBeNull();
+  });
+
+  it('a job in flight over the upgrade: failed once, salt gone, written rows stay', async () => {
+    const s = await scenario({ accounts: 4, encrypted: true });
+    const step = new ReplayStep(async (name) => { if (name === 'pairs 0') await setPlanValue(s, null); });
+    await expect(runAttributionWorkflow(deps(createAttributionOps(testDb(), opsEnv)), s.params, step))
+      .rejects.toThrow('The job has no stored pair plan. Attribution stopped. Start attribution again.');
+    expect(step.attempts.get('pairs 1')).toBe(1);
+    expect(await job(s)).toMatchObject({ status: 'failed' });
+    expect(await saltRows(s)).toBe(0);
+    expect(await runRows(s)).toHaveLength(PAIRS_PER_STEP);
+  });
+});
+
+describe('#528 N5: every job-row write names the job, the investigation, the status and the executor', () => {
+  it('ids that do not belong together change nothing: job A stays running with its salt', async () => {
+    const { s: a, ops, plan } = await planned({ accounts: 3, encrypted: true });
+    const b = await scenario({ accounts: 3 });
+    const mixed: AttributionWorkflowParams = { jobId: a.jobId, investigationId: b.investigationId };
+    await ops.fail(mixed, 'stop');
+    await expect(ops.runBatch(mixed, 0, plan)).rejects.toMatchObject({ code: 'job_not_running' });
+    await expect(ops.finish(mixed, plan)).rejects.toMatchObject({ code: 'job_not_running' });
+    expect(await completeAttributionJob(testDb(), a.jobId, 1, 'workflow', b.investigationId)).toBe(false);
+    expect(await job(a)).toMatchObject({ status: 'running', error_message: null });
+    expect(await saltRows(a)).toBe(1);
+    expect(await runRows(a)).toHaveLength(0);
+    expect(await runRows(b)).toHaveLength(0);
+  });
+
+  it('a queued job of another investigation is not failed either', async () => {
+    const a = await scenario({ accounts: 2, encrypted: true });
+    const b = await scenario({ accounts: 2 });
+    await createAttributionOps(testDb(), opsEnv).fail({ jobId: a.jobId, investigationId: b.investigationId }, 'stop');
+    expect(await failAttributionJob(testDb(), a.jobId, 'stop', null, b.investigationId)).toBe(false);
+    expect(await job(a)).toMatchObject({ status: 'queued' });
+    expect(await saltRows(a)).toBe(1);
+  });
+
+  it('a job another executor runs is not claimed, failed or completed', async () => {
+    const s = await scenario({ accounts: 2 });
+    expect(await claimAttributionJob(testDb(), s.jobId, s.investigationId, 'inline-executor')).toBe(true);
+    const ops = createAttributionOps(testDb(), opsEnv);
+    await expect(ops.claim(s.params)).rejects.toMatchObject({ code: 'job_not_running' });
+    await ops.fail(s.params, 'stop');
+    expect(await completeAttributionJob(testDb(), s.jobId, 1, 'workflow', s.investigationId)).toBe(false);
+    expect(await job(s)).toMatchObject({ status: 'running', container_name: 'inline-executor' });
+  });
+
+  it('a job of a sealed investigation still ends: fail takes no investigation lock', async () => {
+    const { s } = await planned({ accounts: 2 });
+    await testDb().prepare("UPDATE investigations SET status = 'sealed' WHERE id = ?").bind(s.investigationId).run();
+    const log: string[] = [];
+    await createAttributionOps(watchedDb((sql) => { log.push(sql); }), opsEnv).fail(s.params, 'stop');
+    expect(await job(s)).toMatchObject({ status: 'failed' });
+    expect(log.length).toBeGreaterThan(0);
+    expect(log.every((sql) => !/\binvestigations\b/.test(sql) && !/FOR UPDATE/i.test(sql))).toBe(true);
+  });
+});
+
+describe('#528 N6: finish writes only for its own running job, in one completion transaction', () => {
+  /** Runs `hook` once, right after the first transaction that follows `arm()`. */
+  function afterNextTx(hook: () => Promise<void>) {
+    const real = testDb();
+    let armed = false;
+    const db: DatabaseClient = {
+      prepare: (sql) => real.prepare(sql),
+      withTransaction: async (run) => {
+        const out = await real.withTransaction(run);
+        if (armed) { armed = false; await hook(); }
+        return out;
+      },
+    };
+    return { db, arm: () => { armed = true; } };
+  }
+
+  it('a job the sweep failed after the step opened: no metadata, refused, not completed', async () => {
+    let current: Scenario | undefined;
+    const { db, arm } = afterNextTx(async () => {
+      await testDb().prepare("UPDATE attribution_jobs SET heartbeat_at = '2000-01-01T00:00:00.000Z' WHERE job_id = ?").bind(current!.jobId).run();
+      await recoverStalledJobs(testDb());
+    });
+    const { s, ops, plan } = await planned({ accounts: 3 }, db);
+    current = s;
+    await ops.runBatch(s.params, 0, plan);
+    const before = await metadata(s);
+    arm();
+    await expect(ops.finish(s.params, plan)).rejects.toMatchObject({ code: 'job_not_running' });
+    expect(await metadata(s)).toBe(before);
+    expect(await job(s)).toMatchObject({ status: 'failed' });
+  });
+
+  it('a throw between the job UPDATE and the salt delete leaves the job running, and the retry completes it', async () => {
+    let crash = false;
+    const { s, ops, plan } = await planned({ accounts: 3, encrypted: true }, watchedDb((sql) => {
+      if (crash && /DELETE FROM workflow_key_handoffs/.test(sql)) { crash = false; throw new Error('injected'); }
+    }));
+    await ops.runBatch(s.params, 0, plan);
+    crash = true;
+    await expect(ops.finish(s.params, plan)).rejects.toThrow('injected');
+    expect(await job(s)).toMatchObject({ status: 'running', pair_count: null });
+    expect(await saltRows(s)).toBe(1);
+    expect(await ops.finish(s.params, plan)).toEqual({ pairCount: 3 });
+    expect(await job(s)).toMatchObject({ status: 'completed', pair_count: 3 });
+    expect(await saltRows(s)).toBe(0);
+  });
+
+  it('a completion that changes no row is a refusal, never a success', async () => {
+    let lose = false;
+    const { s, ops, plan } = await planned({ accounts: 2 }, watchedDb((sql) => (lose && /SET status = 'completed'/.test(sql)
+      ? { bind: () => ({ run: async () => ({ meta: { changes: 0 } }) }) } : undefined)));
+    await ops.runBatch(s.params, 0, plan);
+    lose = true;
+    await expect(ops.finish(s.params, plan)).rejects.toMatchObject({ code: 'job_not_running' });
+    expect(await job(s)).toMatchObject({ status: 'running' });
+  });
+});
+
+describe('#528 N7: a deadlock or a lock timeout is retried, never a refusal', () => {
+  it.each([
+    ['ER_LOCK_DEADLOCK', 1213, 'pairs 0', /INSERT INTO attribution_runs/],
+    ['ER_LOCK_WAIT_TIMEOUT', 1205, 'plan', /SET plan_sha256 = \?/],
+    ['ER_LOCK_DEADLOCK', 1213, 'finish', /DELETE FROM workflow_key_handoffs/],
+  ] as const)('%s (%i) once in %s: the step runs again and the job completes', async (code, errno, name, pattern) => {
+    const s = await scenario({ accounts: 3, encrypted: true });
+    let fired = false;
+    const db = watchedDb((sql) => {
+      if (!fired && pattern.test(sql)) {
+        fired = true;
+        throw Object.assign(new Error('lock'), { code, errno });
+      }
+    });
+    const step = new ReplayStep();
+    expect(await runAttributionWorkflow(deps(createAttributionOps(db, opsEnv)), s.params, step)).toEqual({ pairCount: 3 });
+    expect(step.attempts.get(name)).toBe(2);
+    expect(await runRows(s)).toHaveLength(3);
+    expect(await job(s)).toMatchObject({ status: 'completed' });
+  });
+});
+
+describe('#528 N7: the completion against the sweep, on two connections', () => {
+  it('the sweep holds the salt and waits for the job row: the job still completes and the salt goes', async () => {
+    const s = await scenario({ accounts: 2, encrypted: true });
+    const real = testDb();
+    let sweep: Promise<unknown> | undefined;
+    let waited = false; // checked at the end: a throw here would only make the step run again
+    // Completion holds the job row. Start the salt delete of the sweep on another connection and
+    // go on only when MySQL reports that it waits for a lock.
+    const startSweep = async () => {
+      sweep = deleteEndedWorkflowKeyHandoffs(real).then(() => null, (err) => err);
+      for (let i = 0; i < 200 && !waited; i++) {
+        // Not information_schema.innodb_trx: its cache never refreshes under a fast poll.
+        const w = await real.prepare(
+          "SELECT COUNT(*) AS c FROM performance_schema.data_lock_waits w JOIN performance_schema.data_locks l ON l.ENGINE_LOCK_ID = w.REQUESTING_ENGINE_LOCK_ID WHERE l.OBJECT_NAME = 'attribution_jobs'"
+        ).first<{ c: number }>();
+        waited = Number(w?.c) > 0;
+        if (!waited) await new Promise((done) => setTimeout(done, 10));
+      }
+    };
+    const db: DatabaseClient = {
+      prepare: (sql) => real.prepare(sql),
+      withTransaction: (run) => real.withTransaction((tx) => run({
+        ...tx,
+        prepare: (sql: string) => {
+          const statement = tx.prepare(sql);
+          if (sweep || !/DELETE FROM workflow_key_handoffs/.test(sql)) return statement;
+          return {
+            bind: (...args: unknown[]) => ({
+              run: async () => { await startSweep(); return statement.bind(...args as never[]).run(); },
+            }),
+          } as never;
+        },
+      })),
+    };
+    const step = new ReplayStep();
+    expect(await runAttributionWorkflow(deps(createAttributionOps(db, opsEnv)), s.params, step)).toEqual({ pairCount: 1 });
+    const sweepError = await sweep as { errno?: number } | null;
+    expect(waited).toBe(true);
+    // A real deadlock: InnoDB ends one side with errno 1213. A step that loses runs again.
+    const stepLost = step.attempts.get('finish') === 2;
+    expect([stepLost, sweepError?.errno === 1213].filter(Boolean)).toHaveLength(1);
+    await recoverStalledJobs(testDb());
+    expect(await job(s)).toMatchObject({ status: 'completed', pair_count: 1 });
+    expect(await saltRows(s)).toBe(0);
+  });
+});
+
+describe('#528 SHOULD 1: job options that cannot be read are refused, not taken as all seeds', () => {
+  it.each(['{not json', '[]', 'null', '7', '{"accountFilter":"one"}', '{"accountFilter":[1]}'])('%s', async (json) => {
+    const s = await scenario({ accounts: 3 });
+    await testDb().prepare('UPDATE attribution_jobs SET options_json = ? WHERE job_id = ?').bind(json, s.jobId).run();
+    await expect(runAttributionWorkflow(deps(createAttributionOps(testDb(), opsEnv)), s.params, new ReplayStep()))
+      .rejects.toThrow('The job options are not readable. Attribution stopped.');
+    expect(await runRows(s)).toHaveLength(0);
+    expect(await job(s)).toMatchObject({ status: 'failed' });
+  });
+
+  it('an account filter still limits the pairs', async () => {
+    const s = await scenario({ accounts: 4 });
+    await testDb().prepare('UPDATE attribution_jobs SET options_json = ? WHERE job_id = ?')
+      .bind(JSON.stringify({ accountFilter: s.accounts.slice(0, 2) }), s.jobId).run();
+    expect(await runAttributionWorkflow(deps(createAttributionOps(testDb(), opsEnv)), s.params, new ReplayStep()))
+      .toEqual({ pairCount: 1 });
   });
 });

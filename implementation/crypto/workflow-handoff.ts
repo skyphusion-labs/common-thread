@@ -33,6 +33,7 @@
  */
 
 import { isTransactionHandle, type DatabaseClient, type TransactionHandle } from '../db';
+import { runAllThenThrowFirst } from '../error-codes';
 import { InvestigationAccessError } from '../investigations/access';
 import { exportInvestigationKeyBytes } from './investigation-key';
 
@@ -229,12 +230,19 @@ export async function openWorkflowKeyHandoffInTransaction(
   }
 }
 
-/** Delete one job's salt. After this the blob is dead. Safe to repeat. */
+/**
+ * Delete one job's salt. After this the blob is dead. Safe to repeat. A
+ * Workflow passes its investigation, so ids that do not belong together delete
+ * nothing.
+ */
 export async function deleteWorkflowKeyHandoff(
   db: Pick<DatabaseClient, 'prepare'>,
-  jobId: string
+  jobId: string,
+  investigationId?: string
 ): Promise<void> {
-  await db.prepare('DELETE FROM workflow_key_handoffs WHERE job_id = ?').bind(jobId).run();
+  await db.prepare(
+    `DELETE FROM workflow_key_handoffs WHERE job_id = ?${investigationId === undefined ? '' : ' AND investigation_id = ?'}`
+  ).bind(jobId, ...(investigationId === undefined ? [] : [investigationId])).run();
 }
 
 /** Delete every salt of an investigation (seal and purge). Safe to repeat. */
@@ -251,7 +259,8 @@ export async function deleteWorkflowKeyHandoffsForInvestigation(
  * older than HANDOFF_MAX_AGE_MS. The recovery sweep calls this so a job that
  * ended through a path with no hook (a terminated instance, a crashed Worker)
  * still loses its salt. A running job with a stale heartbeat is failed by the
- * same sweep first, so it falls under "not queued".
+ * same sweep first, so it falls under "not queued". The two kinds are
+ * independent: a throw on one does not keep the salts of the other.
  */
 export async function deleteEndedWorkflowKeyHandoffs(
   db: Pick<DatabaseClient, 'prepare'>,
@@ -259,7 +268,8 @@ export async function deleteEndedWorkflowKeyHandoffs(
 ): Promise<number> {
   const tooOld = new Date(now.getTime() - HANDOFF_MAX_AGE_MS).toISOString();
   let deleted = 0;
-  for (const kind of Object.keys(JOB_TABLE) as WorkflowKind[]) {
+  const kinds = Object.keys(JOB_TABLE) as WorkflowKind[];
+  await runAllThenThrowFirst('Another Workflow key salt delete failed:', kinds.map((kind) => async () => {
     const result = await db.prepare(
       `DELETE h FROM workflow_key_handoffs h
         WHERE h.workflow_kind = ?
@@ -270,6 +280,6 @@ export async function deleteEndedWorkflowKeyHandoffs(
                  AND (j.status = 'queued' OR (j.status = 'running' AND j.heartbeat_at IS NOT NULL))))`
     ).bind(kind, tooOld).run();
     deleted += result.meta.changes;
-  }
+  }));
   return deleted;
 }

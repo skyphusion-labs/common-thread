@@ -335,6 +335,8 @@ CREATE TABLE attribution_jobs (
   investigation_id  VARCHAR(255) NOT NULL,
   status            VARCHAR(32) NOT NULL,
   options_json      TEXT,
+  -- Digest of the pair plan of a Workflow job (migration 0026). Never served.
+  plan_sha256       CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NULL,
   pair_count        INT,
   container_name    VARCHAR(255),
   started_at        VARCHAR(64),
@@ -382,5 +384,5 @@ CREATE TABLE schema_metadata (
 ) ENGINE=InnoDB;
 
 INSERT INTO schema_metadata (`key`, value, updated_at) VALUES
-  ('schema_version', '0025', '1970-01-01T00:00:00.000Z'),
+  ('schema_version', '0026', '1970-01-01T00:00:00.000Z'),
   ('schema_initialized_at', '1970-01-01T00:00:00.000Z', '1970-01-01T00:00:00.000Z');

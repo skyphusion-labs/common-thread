@@ -2,7 +2,7 @@
  * Attribution-derived investigation metadata persisted in metadata_json.
  */
 
-import type { DatabaseClient } from '../db';
+import type { DatabaseClient, TransactionHandle } from '../db';
 import type { InvestigationComposition } from '../reasoner/cluster-composition';
 import type { InvestigationLanguageProfile } from '../reasoner/investigation-language';
 import { packTextCell, readTextCell } from '../crypto/feature-cells';
@@ -60,11 +60,14 @@ export async function persistAttributionMetadata(
   investigationId: string,
   fields: AttributionMetadataFields,
   encKey: CryptoKey | null = null,
-  expectedAccessTokenHash?: string
+  expectedAccessTokenHash?: string,
+  /** The job check of a Workflow step. Runs after the lock and before the first plain read. */
+  guard?: (transaction: TransactionHandle) => Promise<void>
 ): Promise<void> {
   // Paper §3.1: merge derived metadata only while the investigation is writable.
   await db.withTransaction(async (transaction) => {
     await lockActiveInvestigation(transaction, investigationId, expectedAccessTokenHash);
+    await guard?.(transaction);
     const row = await transaction
       .prepare('SELECT metadata_json FROM investigations WHERE id = ?')
       .bind(investigationId)

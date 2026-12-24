@@ -96,7 +96,7 @@ new_sqlite_classes = ["ManifestCoordinator"]
 # Server-key attribution runs as an instance of AttributionWorkflow. BYOK
 # attribution never creates one. Ingest runs as an instance of IngestWorkflow
 # when INGEST_WORKFLOW is bound; it needs the MANIFEST_COORDINATOR binding too.
-# Apply migrations 0022, 0023 and 0024 BEFORE deploying a Worker with these
+# Apply migrations 0022, 0023, 0024 and 0026 BEFORE deploying a Worker with these
 # bindings.
 [[workflows]]
 binding = "ATTRIBUTION_WORKFLOW"
@@ -284,7 +284,7 @@ enabled = true
 # PDF_SECRET          — VPC PDF container auth (?format=pdf)
 # WORKFLOW_HANDOFF_SECRET -- wraps the investigation key in Workflow params (#379).
 #                        Its own secret (at least 32 characters); never reuse another secret.
-#                        Needs migrations 0022, 0023 and 0024 first. Not a binding: no wrangler.toml entry.
+#                        Needs migrations 0022, 0023, 0024 and 0026 first. Not a binding: no wrangler.toml entry.
 
 # =============================================================================
 # Operator (env.operator) -- account owner PRIVATE keyless attribution instance

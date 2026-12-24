@@ -53,7 +53,7 @@ import {
   TWITTER_EVENT_EXTRACTORS,
   TWITTER_ENGAGEMENT_PAIR_EXTRACTORS,
 } from './twitter-extractors';
-import { completeIngestJob, recordIngestManifestHashes } from './jobs';
+import { completeIngestJob, recordIngestManifestHashes, recordWorkflowManifestHashes } from './jobs';
 import type { ApifyImportProvenance } from './apify-run-import';
 import { readTextCell } from '../crypto/feature-cells';
 
@@ -87,6 +87,8 @@ export interface RunTwitterIngestPipelineContext {
   appendKeys?: AppendKeySource;
   /** Names the extractor runs of this call inside a Workflow step (#379). */
   stepKey?: string;
+  /** Set by the ingest Workflow: its executor name, checked on each job-row write (#528). */
+  jobExecutor?: string;
 }
 
 /**
@@ -313,7 +315,13 @@ export async function archiveTwitterIngest(
     runningIngestJobId: archiveEnv.runningIngestJobId,
   });
 
-  await recordIngestManifestHashes(env.db, ctx.jobId, ctx.investigationId, manifestHashes);
+  if (ctx.jobExecutor) {
+    await recordWorkflowManifestHashes(
+      env.db, ctx.jobId, { investigationId: ctx.investigationId, containerName: ctx.jobExecutor }, manifestHashes
+    );
+  } else {
+    await recordIngestManifestHashes(env.db, ctx.jobId, ctx.investigationId, manifestHashes);
+  }
 
   return {
     tweetsProcessed: parsedTweets.length,

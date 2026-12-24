@@ -7,6 +7,15 @@
  * in the same transaction, as the first plain read after the lock, so a seal
  * that committed before the lock is seen (REPEATABLE READ takes its snapshot at
  * the first plain read).
+ *
+ * The job is bound to its plan (#528). `plan` stores a digest of the ordered
+ * pairs and the manifest hash on the job row. Each batch and `finish` compute it
+ * again and refuse on a difference. Those reads run inside a transaction, so
+ * they never come from the Hyperdrive cache.
+ *
+ * Lock order in every transaction here: investigation row, job row, salt row,
+ * evidence rows. A deadlock or lock timeout (errno 1213, 1205) is an ordinary
+ * error: the step is retried.
  */
 
 import { resolveArchiveBucket } from '../archive/dual-write';
@@ -19,8 +28,11 @@ import { InvestigationAccessError } from '../investigations/access';
 import { lockActiveInvestigation } from '../investigations/write-guard';
 import {
   attributionPairKey,
+  EMPTY_MANIFEST_ERROR,
   finalizeAttribution,
-  planAttribution,
+  loadPlannedPairs,
+  PairListError,
+  readAttributionManifestHash,
   runAttributionPairs,
   type AttributionJobBinding,
   type PlannedPair,
@@ -29,6 +41,7 @@ import {
 import { parseAllowedGatewayHosts, resolveAttributionCredentials } from '../reasoner/credentials';
 import { withJobHeartbeat, JOB_UTC_TIMESTAMP_SQL, RUNNING_CUTOFF_SQL } from '../workers/job-recovery';
 import { completeAttributionJob, failAttributionJob } from './jobs';
+import { attributionPlanValue } from './plan-binding';
 import {
   AttributionRefusal,
   PAIRS_PER_STEP,
@@ -67,6 +80,27 @@ interface JobOptions {
   skipTriage?: boolean;
   maxRetries?: number;
   randomizationSeed?: string;
+}
+
+/**
+ * Parse options_json. A value that cannot be read is refused: without its
+ * account filter the job would run on every seed.
+ */
+function parseOptions(json: string | null | undefined): JobOptions {
+  let value: unknown;
+  try {
+    value = JSON.parse(json ?? '{}');
+  } catch {
+    throw new AttributionRefusal('options_unreadable');
+  }
+  const filter = (value as JobOptions | null)?.accountFilter;
+  if (
+    value === null || typeof value !== 'object' || Array.isArray(value) ||
+    (filter !== undefined && !(Array.isArray(filter) && filter.every((a) => typeof a === 'string')))
+  ) {
+    throw new AttributionRefusal('options_unreadable');
+  }
+  return value as JobOptions;
 }
 
 /** Turn the errors that mean "stop" into refusals. Anything else passes through. */
@@ -115,35 +149,35 @@ export function createAttributionOps(db: DatabaseClient, rawEnv: AttributionOpsE
   }
 
   /**
-   * Lock, check the job, open the key. Returns null for a plaintext investigation.
+   * Lock, check the job, open the key, read the run options. The key is null for
+   * a plaintext investigation.
    * An encrypted investigation with no usable blob is refused: never a plaintext write (MUST 10).
    */
-  async function lockAndOpenKey(params: AttributionWorkflowParams): Promise<CryptoKey | null> {
+  async function openStep(
+    params: AttributionWorkflowParams
+  ): Promise<{ encKey: CryptoKey | null; options: JobOptions }> {
     return refusing(() => db.withTransaction(async (tx) => {
       await lockActiveInvestigation(tx, params.investigationId);
       await touchRunningJob(tx, params);
-      if (params.sealedKey) {
-        if (!env.WORKFLOW_HANDOFF_SECRET) throw new AttributionRefusal('no_key');
-        return openWorkflowKeyHandoffInTransaction(tx, env.WORKFLOW_HANDOFF_SECRET, params.sealedKey, {
-          investigationId: params.investigationId,
-          jobId: params.jobId,
-          kind: 'attribution',
-        });
-      }
-      if (await isEncrypted(tx, params.investigationId)) throw new AttributionRefusal('no_key');
-      return null;
+      const encKey = await openKey(tx, params);
+      const row = await tx.prepare(
+        'SELECT options_json FROM attribution_jobs WHERE job_id = ? AND investigation_id = ?'
+      ).bind(params.jobId, params.investigationId).first<{ options_json: string | null }>();
+      return { encKey, options: parseOptions(row?.options_json) };
     }));
   }
 
-  async function loadOptions(params: AttributionWorkflowParams): Promise<JobOptions> {
-    const row = await db.prepare(
-      'SELECT options_json FROM attribution_jobs WHERE job_id = ? AND investigation_id = ?'
-    ).bind(params.jobId, params.investigationId).first<{ options_json: string | null }>();
-    try {
-      return row?.options_json ? (JSON.parse(row.options_json) as JobOptions) : {};
-    } catch {
-      return {};
+  async function openKey(tx: TransactionHandle, params: AttributionWorkflowParams): Promise<CryptoKey | null> {
+    if (params.sealedKey) {
+      if (!env.WORKFLOW_HANDOFF_SECRET) throw new AttributionRefusal('no_key');
+      return openWorkflowKeyHandoffInTransaction(tx, env.WORKFLOW_HANDOFF_SECRET, params.sealedKey, {
+        investigationId: params.investigationId,
+        jobId: params.jobId,
+        kind: 'attribution',
+      });
     }
+    if (await isEncrypted(tx, params.investigationId)) throw new AttributionRefusal('no_key');
+    return null;
   }
 
   function runnerEnv(): ReasonerRunnerEnv {
@@ -174,27 +208,59 @@ export function createAttributionOps(db: DatabaseClient, rawEnv: AttributionOpsE
   function binding(params: AttributionWorkflowParams): AttributionJobBinding {
     return {
       jobId: params.jobId,
-      guard: (tx) => touchRunningJob(tx as TransactionHandle, params),
+      guard: (tx) => touchRunningJob(tx, params),
       isDone: async (left, right, manifestHash) => {
         const key = await attributionPairKey(left, right);
-        const row = await db.prepare(
+        // In a transaction: a cached miss would pay for the model calls again.
+        const row = await db.withTransaction((tx) => tx.prepare(
           'SELECT id FROM attribution_runs WHERE job_id = ? AND pair_key = ? AND manifest_hash_at_run = ?'
-        ).bind(params.jobId, key, manifestHash).first();
+        ).bind(params.jobId, key, manifestHash).first());
         return row !== null;
       },
     };
   }
 
-  async function plannedPairs(
+  async function storedPlanValue(tx: TransactionHandle, params: AttributionWorkflowParams): Promise<string | null> {
+    const row = await tx.prepare(
+      'SELECT plan_sha256 FROM attribution_jobs WHERE job_id = ? AND investigation_id = ?'
+    ).bind(params.jobId, params.investigationId).first<{ plan_sha256: string | null }>();
+    return row?.plan_sha256 ?? null;
+  }
+
+  /** The pairs as they are now. An account set that makes no pair list any more has changed. */
+  async function currentPairs(
+    tx: TransactionHandle,
     params: AttributionWorkflowParams,
-    encKey: CryptoKey | null,
     options: JobOptions
-  ): Promise<{ manifestHash: string; pairs: PlannedPair[] }> {
-    return planAttribution(runnerEnv(), {
-      investigationId: params.investigationId,
-      accountFilter: options.accountFilter,
-      encKey,
-    });
+  ): Promise<PlannedPair[]> {
+    try {
+      return await loadPlannedPairs(tx, params.investigationId, options.accountFilter);
+    } catch (err) {
+      if (err instanceof PairListError) throw new AttributionRefusal('plan_changed');
+      throw err;
+    }
+  }
+
+  /**
+   * Refuse unless the pairs and the manifest are still the ones the job was
+   * planned on. Call it after the investigation lock and the job check. A job
+   * with no stored value (planned by an older version) is refused, never bound late.
+   */
+  async function requirePlan(
+    tx: TransactionHandle,
+    params: AttributionWorkflowParams,
+    options: JobOptions,
+    manifestHash: string | null,
+    plan: PlanOutput
+  ): Promise<PlannedPair[]> {
+    const stored = await storedPlanValue(tx, params);
+    if (stored === null) throw new AttributionRefusal('plan_unbound');
+    if (manifestHash === null || manifestHash !== plan.manifestHash) throw new AttributionRefusal('plan_changed');
+    const pairs = await currentPairs(tx, params, options);
+    if (pairs.length !== plan.pairCount || await attributionPlanValue(params, manifestHash, pairs) !== stored) {
+      throw new AttributionRefusal('plan_changed');
+    }
+    return pairs;
   }
 
   return {
@@ -205,7 +271,7 @@ export function createAttributionOps(db: DatabaseClient, rawEnv: AttributionOpsE
           `UPDATE attribution_jobs
               SET status = 'running', started_at = ${JOB_UTC_TIMESTAMP_SQL},
                   heartbeat_at = ${JOB_UTC_TIMESTAMP_SQL}, container_name = ?
-            WHERE job_id = ? AND investigation_id = ? AND status = 'queued'`
+            WHERE job_id = ? AND investigation_id = ? AND status = 'queued' AND container_name IS NULL`
         ).bind(WORKFLOW_EXECUTOR, params.jobId, params.investigationId).run();
         if (claimed.meta.changes !== 1) {
           // A retry of this step, or a restart of a running job, finds it already ours.
@@ -218,26 +284,54 @@ export function createAttributionOps(db: DatabaseClient, rawEnv: AttributionOpsE
     },
 
     async plan(params): Promise<PlanOutput> {
-      const encKey = await lockAndOpenKey(params);
-      const options = await loadOptions(params);
-      const plan = await refusing(() => plannedPairs(params, encKey, options));
-      return { manifestHash: plan.manifestHash, pairCount: plan.pairs.length };
+      const { encKey, options } = await openStep(params);
+      const { investigationId } = params;
+      return refusing(async () => {
+        runnerEnv(); // no server credentials: refuse before the job is planned
+        const manifestHash = await readAttributionManifestHash(env, { investigationId, encKey });
+        if (!manifestHash) throw new Error(EMPTY_MANIFEST_ERROR);
+        return db.withTransaction(async (tx) => {
+          await lockActiveInvestigation(tx, investigationId);
+          await touchRunningJob(tx, params);
+          const stored = await storedPlanValue(tx, params);
+          if (stored !== null) {
+            // A replay of this step. Compare, never overwrite.
+            const pairs = await currentPairs(tx, params, options);
+            if (await attributionPlanValue(params, manifestHash, pairs) !== stored) {
+              throw new AttributionRefusal('plan_changed');
+            }
+            return { manifestHash, pairCount: pairs.length };
+          }
+          const pairs = await loadPlannedPairs(tx, investigationId, options.accountFilter);
+          const written = await tx.prepare(
+            `UPDATE attribution_jobs SET plan_sha256 = ?
+              WHERE job_id = ? AND investigation_id = ? AND status = 'running' AND container_name = ?
+                AND plan_sha256 IS NULL`
+          ).bind(
+            await attributionPlanValue(params, manifestHash, pairs),
+            params.jobId, investigationId, WORKFLOW_EXECUTOR
+          ).run();
+          if (written.meta.changes !== 1) throw new AttributionRefusal('job_not_running');
+          return { manifestHash, pairCount: pairs.length };
+        });
+      });
     },
 
     async runBatch(params, batchIndex, plan): Promise<BatchOutput> {
-      const encKey = await lockAndOpenKey(params);
-      const options = await loadOptions(params);
+      const { encKey, options } = await openStep(params);
+      const { investigationId } = params;
       return refusing(() => withJobHeartbeat(db, 'attribution_jobs', params.jobId, async () => {
-        const current = await plannedPairs(params, encKey, options);
-        // The same pairs and the same manifest as the plan, or the job stops.
-        if (current.pairs.length !== plan.pairCount || current.manifestHash !== plan.manifestHash) {
-          throw new AttributionRefusal('plan_changed');
-        }
-        const slice = current.pairs.slice(batchIndex * PAIRS_PER_STEP, (batchIndex + 1) * PAIRS_PER_STEP);
+        const manifestHash = await readAttributionManifestHash(env, { investigationId, encKey });
+        const pairs = await db.withTransaction(async (tx) => {
+          await lockActiveInvestigation(tx, investigationId);
+          await touchRunningJob(tx, params);
+          return requirePlan(tx, params, options, manifestHash, plan);
+        });
+        const slice = pairs.slice(batchIndex * PAIRS_PER_STEP, (batchIndex + 1) * PAIRS_PER_STEP);
         const summaries = await runAttributionPairs(
           runnerEnv(),
           {
-            investigationId: params.investigationId,
+            investigationId,
             accountFilter: options.accountFilter,
             skipTriage: options.skipTriage,
             maxRetries: options.maxRetries,
@@ -249,31 +343,47 @@ export function createAttributionOps(db: DatabaseClient, rawEnv: AttributionOpsE
           slice
         );
         return { written: summaries.length, skipped: slice.length - summaries.length };
-      }));
+      }, { investigationId, containerName: WORKFLOW_EXECUTOR }));
     },
 
     async finish(params, plan): Promise<FinishOutput> {
-      const encKey = await lockAndOpenKey(params);
-      const options = await loadOptions(params);
-      await refusing(() => finalizeAttribution(runnerEnv(), {
-        investigationId: params.investigationId,
-        accountFilter: options.accountFilter,
-        encKey,
-      }));
-      const counted = await db.prepare(
-        'SELECT COUNT(*) AS n FROM attribution_runs WHERE job_id = ? AND manifest_hash_at_run = ?'
-      ).bind(params.jobId, plan.manifestHash).first<{ n: number }>();
-      const pairCount = Number(counted?.n ?? 0);
-      // completeAttributionJob deletes the salt row with the status change.
-      const completed = await completeAttributionJob(db, params.jobId, pairCount, WORKFLOW_EXECUTOR);
-      if (!completed) throw new AttributionRefusal('job_not_running');
-      return { pairCount };
+      const { encKey, options } = await openStep(params);
+      const { investigationId } = params;
+      return refusing(async () => {
+        const manifestHash = await readAttributionManifestHash(env, { investigationId, encKey });
+        /** The running job and its plan, in the transaction that writes. */
+        const guard = async (tx: TransactionHandle) => {
+          await touchRunningJob(tx, params);
+          await requirePlan(tx, params, options, manifestHash, plan);
+        };
+        await finalizeAttribution(runnerEnv(), {
+          investigationId,
+          accountFilter: options.accountFilter,
+          encKey,
+          job: { ...binding(params), guard },
+        });
+        // One transaction: a throw in any statement leaves the job running with its salt.
+        return db.withTransaction(async (tx) => {
+          await lockActiveInvestigation(tx, investigationId);
+          await guard(tx);
+          const counted = await tx.prepare(
+            'SELECT COUNT(*) AS n FROM attribution_runs WHERE job_id = ? AND manifest_hash_at_run = ?'
+          ).bind(params.jobId, plan.manifestHash).first<{ n: number }>();
+          const pairCount = Number(counted?.n ?? 0);
+          // Deletes the salt row with the status change.
+          if (!(await completeAttributionJob(tx, params.jobId, pairCount, WORKFLOW_EXECUTOR, investigationId))) {
+            throw new AttributionRefusal('job_not_running');
+          }
+          return { pairCount };
+        });
+      });
     },
 
     async fail(params, message) {
-      // Owned running job first; a job that never started is still queued.
-      if (!(await failAttributionJob(db, params.jobId, message, WORKFLOW_EXECUTOR))) {
-        await failAttributionJob(db, params.jobId, message, null);
+      // Owned running job first; a job that never started is still queued. No investigation
+      // lock: a job of a sealed or purging investigation must still end.
+      if (!(await failAttributionJob(db, params.jobId, message, WORKFLOW_EXECUTOR, params.investigationId))) {
+        await failAttributionJob(db, params.jobId, message, null, params.investigationId);
       }
     },
   };

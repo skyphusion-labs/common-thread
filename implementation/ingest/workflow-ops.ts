@@ -35,7 +35,7 @@ import {
 import type { DatabaseClient, TransactionHandle } from '../db';
 import { InvestigationAccessError } from '../investigations/access';
 import { lockActiveInvestigation } from '../investigations/write-guard';
-import { JOB_UTC_TIMESTAMP_SQL, RUNNING_CUTOFF_SQL, withJobHeartbeat } from '../workers/job-recovery';
+import { JOB_UTC_TIMESTAMP_SQL, RUNNING_CUTOFF_SQL, withJobHeartbeat, type JobOwner } from '../workers/job-recovery';
 import { WORKFLOW_EXECUTOR } from '../attribution/workflow-ops';
 import { appendKeySource } from './manifest-env';
 import { completeIngestJob, failIngestJob } from './jobs';
@@ -107,6 +107,11 @@ export function createIngestOps(db: DatabaseClient, rawEnv: IngestOpsEnv): Inges
     if (result.meta.changes !== 1) throw new IngestRefusal('job_not_running');
   }
 
+  /** What each job-row write of this instance names, next to the job id and the status. */
+  function owner(params: IngestWorkflowParams): JobOwner {
+    return { investigationId: params.investigationId, containerName: WORKFLOW_EXECUTOR };
+  }
+
   async function isEncrypted(tx: TransactionHandle, investigationId: string): Promise<boolean> {
     const row = await tx.prepare('SELECT crypto_version FROM investigations WHERE id = ?')
       .bind(investigationId).first<{ crypto_version: string | null }>();
@@ -176,7 +181,7 @@ export function createIngestOps(db: DatabaseClient, rawEnv: IngestOpsEnv): Inges
           `UPDATE ingest_jobs
               SET status = 'running', started_at = ${JOB_UTC_TIMESTAMP_SQL},
                   heartbeat_at = ${JOB_UTC_TIMESTAMP_SQL}, container_name = ?
-            WHERE job_id = ? AND investigation_id = ? AND status = 'queued'`
+            WHERE job_id = ? AND investigation_id = ? AND status = 'queued' AND container_name IS NULL`
         ).bind(WORKFLOW_EXECUTOR, params.jobId, params.investigationId).run();
         if (claimed.meta.changes !== 1) {
           // A retry of this step, or a restart of a running job, finds it already ours.
@@ -215,6 +220,7 @@ export function createIngestOps(db: DatabaseClient, rawEnv: IngestOpsEnv): Inges
           encKey,
           skipComplete: true,
           requireRunningJob: true,
+          jobExecutor: WORKFLOW_EXECUTOR,
           appendKeys: appendKeySource(params.jobId, batch.stepName),
         });
         return {
@@ -224,7 +230,7 @@ export function createIngestOps(db: DatabaseClient, rawEnv: IngestOpsEnv): Inges
           seedsRegistered: phase.seedsRegistered,
           configurationByExtractor: phase.configurationByExtractor,
         };
-      }));
+      }, owner(params)));
     },
 
     async extract(params, clock, batch, archived): Promise<ExtractOutput> {
@@ -242,6 +248,7 @@ export function createIngestOps(db: DatabaseClient, rawEnv: IngestOpsEnv): Inges
           encKey,
           skipComplete: true,
           requireRunningJob: true,
+          jobExecutor: WORKFLOW_EXECUTOR,
           stepKey: batch.stepName,
           apifyRun,
         }, archived);
@@ -250,24 +257,25 @@ export function createIngestOps(db: DatabaseClient, rawEnv: IngestOpsEnv): Inges
             (phase.accountExtractorRuns?.length ?? 0) + (phase.eventExtractorRuns?.length ?? 0) +
             (phase.pairExtractorRuns?.length ?? 0) + (phase.engagementPairExtractorRuns?.length ?? 0),
         };
-      }));
+      }, owner(params)));
     },
 
     async finish(params, batches): Promise<FinishOutput> {
+      // One transaction: the seal check, the running job, the status change and
+      // the salt delete. A throw in any of them leaves the job running.
       await refusing(() => db.withTransaction(async (tx) => {
         await lockActiveInvestigation(tx, params.investigationId);
         await touchRunningJob(tx, params);
+        await completeIngestJob(tx, params.jobId, [], true, owner(params));
       }));
-      // completeIngestJob deletes the salt row with the status change. A job that
-      // stopped running between the check and here throws the lost-claim error.
-      await refusing(() => completeIngestJob(db, params.jobId, [], true));
       return { batches };
     },
 
     async fail(params, message) {
-      // A running job first; a job that never started is still queued.
-      if (!(await failIngestJob(db, params.jobId, message, 'running', params.investigationId))) {
-        await failIngestJob(db, params.jobId, message, 'queued', params.investigationId);
+      // Our own running job first; a job that never started is still queued and has no
+      // executor. No investigation lock: a job of a sealed investigation must still end.
+      if (!(await failIngestJob(db, params.jobId, message, 'running', params.investigationId, WORKFLOW_EXECUTOR))) {
+        await failIngestJob(db, params.jobId, message, 'queued', params.investigationId, null);
       }
     },
   };

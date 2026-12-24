@@ -30,6 +30,8 @@ import { appendKeySource, manifestStoreFor } from '../../implementation/ingest/m
 import { manifestEntryIdentity } from '../../implementation/archive/manifest';
 import { archiveExifCorpora } from '../../implementation/ingest/apify-exif-corpus';
 import { openArchiveStore } from '../../implementation/archive/store';
+import { completeIngestJob, recordWorkflowManifestHashes } from '../../implementation/ingest/jobs';
+import { recordJobHeartbeat } from '../../implementation/workers/job-recovery';
 import { createIngestOps, type IngestOpsEnv } from '../../implementation/ingest/workflow-ops';
 import {
   GENERIC_INGEST_STEP_ERROR,
@@ -824,26 +826,32 @@ describe('F3: the ingest step guards each have a test that goes red without them
     expect(await job(a)).toEqual(before); // not even a heartbeat from the foreign id
   });
 
-  it('finish refuses a job that stopped running after the check and before it completed the job', async () => {
+  it('finish refuses a completion that changes no row', async () => {
     const s = await scenario();
     const real = testDb();
-    let armed = false;
+    // The check and the completion share one transaction, so only the completion itself can miss.
     const db: DatabaseClient = {
       prepare: (sql) => real.prepare(sql),
-      withTransaction: async (run) => {
-        const out = await real.withTransaction(run);
-        if (armed) {
-          armed = false; // the sweep fails the job right after finish checked it
-          await real.prepare("UPDATE ingest_jobs SET status = 'failed' WHERE job_id = ?").bind(s.jobId).run();
-        }
-        return out;
-      },
+      withTransaction: (run) => real.withTransaction((tx) => run({
+        ...tx,
+        prepare: (sql: string) => (/SET status = 'completed'/.test(sql)
+          ? { bind: () => ({ run: async () => ({ meta: { changes: 0 } }) }) } as never
+          : tx.prepare(sql)),
+      })),
     };
     const ops = createIngestOps(db, s.opsEnv);
     await ops.claim(s.params);
-    armed = true;
     await expect(ops.finish(s.params, 1)).rejects.toMatchObject({ code: 'job_not_running' });
-    expect(await job(s)).toMatchObject({ status: 'failed' }); // never flipped to completed
+    expect(await job(s)).toMatchObject({ status: 'running' }); // never flipped to completed
+  });
+
+  it('finish refuses a job the sweep failed before its transaction', async () => {
+    const s = await scenario();
+    const ops = createIngestOps(testDb(), s.opsEnv);
+    await ops.claim(s.params);
+    await testDb().prepare("UPDATE ingest_jobs SET status = 'failed' WHERE job_id = ?").bind(s.jobId).run();
+    await expect(ops.finish(s.params, 1)).rejects.toMatchObject({ code: 'job_not_running' });
+    expect(await job(s)).toMatchObject({ status: 'failed' });
   });
 
   it('a seal after the last extract step: finish is refused once, and the job does not complete', async () => {
@@ -857,5 +865,67 @@ describe('F3: the ingest step guards each have a test that goes red without them
       .rejects.toThrow('Investigation is read-only. Ingest stopped.');
     expect(step.attempts.get('finish')).toBe(1);
     expect(await job(s)).toMatchObject({ status: 'failed' });
+  });
+});
+
+describe('#528 N5 and N6: a Workflow writes only the row of its own job', () => {
+  it('fail with the job of A under the id of B leaves A running with its salt', async () => {
+    const a = await scenario({ encrypted: true });
+    const b = await scenario();
+    const ops = createIngestOps(testDb(), a.opsEnv);
+    await ops.claim(a.params);
+    await ops.fail({ jobId: a.jobId, investigationId: b.investigationId } as IngestWorkflowParams, 'stop');
+    expect(await job(a)).toMatchObject({ status: 'running', error_message: null });
+    expect(await saltRows(a)).toBe(1);
+  });
+
+  it('a running inline job is not claimed, failed, completed or rewritten by a Workflow with its ids', async () => {
+    const s = await scenario();
+    // The inline claim leaves container_name NULL.
+    await testDb().prepare("UPDATE ingest_jobs SET status = 'running', heartbeat_at = ? WHERE job_id = ?")
+      .bind(new Date().toISOString(), s.jobId).run();
+    const row = () => testDb().prepare('SELECT * FROM ingest_jobs WHERE job_id = ?').bind(s.jobId).first();
+    const before = await row();
+    const ops = createIngestOps(testDb(), s.opsEnv);
+    const owner = { investigationId: s.investigationId, containerName: 'workflow' };
+    await expect(ops.claim(s.params)).rejects.toMatchObject({ code: 'job_not_running' });
+    await ops.fail(s.params, 'stop');
+    await expect(ops.finish(s.params, 1)).rejects.toMatchObject({ code: 'job_not_running' });
+    await expect(completeIngestJob(testDb(), s.jobId, [], true, owner)).rejects.toThrow('Ingest job lost its running claim.');
+    await expect(recordWorkflowManifestHashes(testDb(), s.jobId, owner, ['f'.repeat(64)])).rejects.toThrow('Running ingest job not found.');
+    expect(await recordJobHeartbeat(testDb(), 'ingest_jobs', s.jobId, owner)).toBe(false);
+    expect(await row()).toEqual(before);
+  });
+
+  it('a whole run records manifest hashes only through the statement that names its executor', async () => {
+    const s = await scenario();
+    const real = testDb();
+    const seen: { sql: string; inTx: boolean }[] = [];
+    const db: DatabaseClient = {
+      prepare: (sql) => { seen.push({ sql, inTx: false }); return real.prepare(sql); },
+      withTransaction: (run) => real.withTransaction((tx) => run({
+        ...tx, prepare: (sql: string) => { seen.push({ sql, inTx: true }); return tx.prepare(sql); },
+      })),
+    };
+    await runIngestWorkflow(deps(createIngestOps(db, s.opsEnv)), s.params, new ReplayStep());
+    const writes = seen.filter((q) => /UPDATE ingest_jobs/.test(q.sql));
+    expect(writes.some((q) => /SET manifest_hashes/.test(q.sql))).toBe(true);
+    for (const q of writes) {
+      for (const part of [/job_id = \?/, /investigation_id = \?/, /status = '(queued|running)'/, /container_name (=|<=>|IS)/]) {
+        expect(q.sql).toMatch(part);
+      }
+    }
+  });
+
+  it('a throw between the job UPDATE and the salt delete leaves the job running, and the retry completes it', async () => {
+    const s = await scenario({ encrypted: true });
+    const ops = createIngestOps(crashOnce(testDb(), /DELETE FROM workflow_key_handoffs/), s.opsEnv);
+    await ops.claim(s.params);
+    await expect(ops.finish(s.params, 1)).rejects.toThrow('injected');
+    expect(await job(s)).toMatchObject({ status: 'running' });
+    expect(await saltRows(s)).toBe(1);
+    await ops.finish(s.params, 1);
+    expect(await job(s)).toMatchObject({ status: 'completed' });
+    expect(await saltRows(s)).toBe(0);
   });
 });

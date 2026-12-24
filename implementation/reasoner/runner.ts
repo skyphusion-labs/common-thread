@@ -33,7 +33,7 @@ import { loadActiveSeedAccounts } from '../investigations/seeds';
 import { lockActiveInvestigation } from '../investigations/write-guard';
 import { ManifestStore } from '../archive/manifest';
 import { sha256 } from '../archive/hash';
-import type { DatabaseClient } from '../db';
+import type { DatabaseClient, TransactionHandle } from '../db';
 import {
   canonicalPlatformedPair,
 } from '../schema/db-types';
@@ -146,12 +146,13 @@ export interface RunAttributionOptions {
 }
 
 /**
- * Binds the run to one Workflow job. `guard` runs inside each row's write
- * transaction, after the investigation lock, and throws to refuse the write.
+ * Binds the run to one Workflow job. `guard` runs inside each write transaction
+ * (a run row, the final metadata), after the investigation lock and before the
+ * first plain read, and throws to refuse the write.
  */
 export interface AttributionJobBinding {
   jobId: string;
-  guard(transaction: Pick<DatabaseClient, 'prepare'>): Promise<void>;
+  guard(transaction: TransactionHandle): Promise<void>;
   /** True when this pair already has its row for this manifest hash. Skips the model calls on a retry. */
   isDone(
     left: { account: string; platform: string },
@@ -221,9 +222,9 @@ export interface AttributionPlan {
 }
 
 /**
- * Seal check, manifest hash and the ordered pair list. Writes nothing.
- * A Workflow runs this once and keeps the result, so every batch of the job
- * sees the same pairs and the same manifest hash.
+ * Seal check, manifest hash and the ordered pair list. Writes nothing. The
+ * inline path uses it. A Workflow reads the same parts under its job lock and
+ * binds them to the job row (attribution/workflow-ops.ts).
  */
 export async function planAttribution(
   env: ReasonerRunnerEnv,
@@ -234,29 +235,49 @@ export async function planAttribution(
     lockActiveInvestigation(transaction, options.investigationId, options.expectedAccessTokenHash)
   );
 
-  const manifest = new ManifestStore({
+  const manifestHash = await readAttributionManifestHash(env, options);
+  if (!manifestHash) throw new Error(EMPTY_MANIFEST_ERROR);
+  const pairs = await env.DB.withTransaction((transaction) =>
+    loadPlannedPairs(transaction, options.investigationId, options.accountFilter)
+  );
+  return { manifestHash, pairs };
+}
+
+export const EMPTY_MANIFEST_ERROR =
+  'Cannot run attribution against empty manifest. Collect artifacts and run extractors first.';
+
+/** The account set cannot make a pair list: too few accounts, or one that does not resolve. */
+export class PairListError extends Error {}
+
+/** Manifest hash of the investigation, or null for an empty manifest. */
+export function readAttributionManifestHash(
+  env: Pick<ReasonerRunnerEnv, 'ARCHIVE'>,
+  options: Pick<RunAttributionOptions, 'investigationId' | 'encKey'>
+): Promise<string | null> {
+  return new ManifestStore({
     bucket: env.ARCHIVE,
     investigationId: options.investigationId,
     encKey: options.encKey ?? null,
-  });
-  const manifestHash = await manifest.manifestHash();
-  if (!manifestHash) {
-    throw new Error(
-      'Cannot run attribution against empty manifest. Collect artifacts and run extractors first.'
-    );
-  }
+  }).manifestHash();
+}
 
+/**
+ * The ordered pair list of an investigation. Takes a transaction handle on
+ * purpose: a plain SELECT can come from the Hyperdrive cache and then hide a
+ * seed that changed (#528).
+ */
+export async function loadPlannedPairs(
+  transaction: TransactionHandle,
+  investigationId: string,
+  accountFilter?: string[]
+): Promise<PlannedPair[]> {
   const candidates =
-    options.accountFilter && options.accountFilter.length > 0
-      ? await resolveAccountPlatforms(
-          env.DB,
-          options.investigationId,
-          [...new Set(options.accountFilter)].sort()
-        )
-      : await loadActiveSeedAccounts(env.DB, options.investigationId);
+    accountFilter && accountFilter.length > 0
+      ? await resolveAccountPlatforms(transaction, investigationId, [...new Set(accountFilter)].sort())
+      : await loadActiveSeedAccounts(transaction, investigationId);
 
   if (candidates.length < 2) {
-    throw new Error(
+    throw new PairListError(
       `Attribution requires at least 2 accounts; got ${candidates.length}`
     );
   }
@@ -273,7 +294,7 @@ export async function planAttribution(
       });
     }
   }
-  return { manifestHash, pairs };
+  return pairs;
 }
 
 /** Run the given pairs and write one attribution_runs row per pair. */
@@ -515,19 +536,22 @@ export async function finalizeAttribution(
   options: RunAttributionOptions
 ): Promise<void> {
   const encKey = options.encKey ?? null;
-  const controlAccounts = await loadControlAccounts(env.DB, options.investigationId);
+  // The run list and the control flags decide the stored composition, so they are
+  // read in a transaction: a plain SELECT can come from the Hyperdrive cache.
+  const { controlAccounts, runRows } = await env.DB.withTransaction(async (transaction) => ({
+    controlAccounts: await loadControlAccounts(transaction, options.investigationId),
+    runRows: await transaction
+      .prepare(
+        `SELECT id, account_a, account_b, platform_a, platform_b, confidence_band
+         FROM attribution_runs
+         WHERE investigation_id = ?
+         ORDER BY id ASC`
+      )
+      .bind(options.investigationId)
+      .all<CompositionRunInput>(),
+  }));
   const controlKeys = new Set(controlAccounts.map((c) => `${c.platform}:${c.account}`));
   const languageProfile = await determineInvestigationLanguage(env.DB, options.investigationId, encKey);
-
-  const runRows = await env.DB
-    .prepare(
-      `SELECT id, account_a, account_b, platform_a, platform_b, confidence_band
-       FROM attribution_runs
-       WHERE investigation_id = ?
-       ORDER BY id ASC`
-    )
-    .bind(options.investigationId)
-    .all<CompositionRunInput>();
 
   const composition = composeInvestigationClusters(
     runRows.results ?? [],
@@ -542,7 +566,8 @@ export async function finalizeAttribution(
       cluster_composition: composition,
     },
     encKey,
-    options.expectedAccessTokenHash
+    options.expectedAccessTokenHash,
+    options.job?.guard
   );
 }
 
@@ -1232,7 +1257,7 @@ async function loadTimeBounds(
 }
 
 async function loadControlAccounts(
-  db: DatabaseClient,
+  db: Pick<DatabaseClient, 'prepare'>,
   investigationId: string
 ): Promise<Array<{ account: string; platform: string }>> {
   const res = await db
@@ -1257,7 +1282,7 @@ async function loadControlAccounts(
 // ---------------------------------------------------------------------------
 
 async function resolveAccountPlatforms(
-  db: DatabaseClient,
+  db: Pick<DatabaseClient, 'prepare'>,
   investigationId: string,
   accounts: string[]
 ): Promise<Array<{ account: string; platform: string }>> {
@@ -1311,7 +1336,7 @@ async function resolveAccountPlatforms(
 
   const stillUnresolved = accounts.filter(a => !resolvedIds.has(a));
   if (stillUnresolved.length > 0) {
-    throw new Error(
+    throw new PairListError(
       `Cannot resolve platform for accounts in investigation '${investigationId}': ` +
         `[${stillUnresolved.join(', ')}]. ` +
         `Account must exist in seed_accounts (current or historical) or in ` +
