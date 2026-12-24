@@ -1,5 +1,5 @@
 import { deleteEndedWorkflowKeyHandoffs } from '../crypto/workflow-handoff';
-import type { DatabaseClient } from '../db';
+import { type DatabaseClient, withDatabaseConnection } from '../db';
 import { errorCodes, runAllThenThrowFirst } from '../error-codes';
 
 type JobTable = 'ingest_jobs' | 'attribution_jobs';
@@ -68,14 +68,55 @@ export async function withJobHeartbeat<T>(
   }
 }
 
+/** When a job of one state is stale, and what recovery writes on it. */
+interface StaleRule {
+  where: string;
+  values: unknown[];
+  orderBy: 'created_at' | 'heartbeat_at';
+  completedAt: string;
+  completedAtValues: unknown[];
+  message: string;
+}
+
+/**
+ * Fail at most RECOVERY_BATCH_SIZE stale jobs of one table. The next pass takes
+ * the rest.
+ *
+ * An UPDATE that finds its rows through a status index also locks the first row
+ * past its range. That row can be a live job. The UPDATE then waits for it and
+ * meanwhile stops inserts of new jobs (#549). So read the ids with no lock, in
+ * a transaction so Hyperdrive cannot serve them from its cache. Then update
+ * each id by its primary key. The UPDATE checks the rule again, because a job
+ * can report progress or end after the read. Returns the number of rows changed.
+ */
+async function failStaleJobs(db: DatabaseClient, table: JobTable, rule: StaleRule): Promise<number> {
+  return withDatabaseConnection(db, async (scoped) => {
+    const { results } = await scoped.withTransaction((tx) => tx.prepare(
+      `SELECT job_id FROM ${table} WHERE ${rule.where}
+       ORDER BY ${rule.orderBy} LIMIT ${RECOVERY_BATCH_SIZE}`
+    ).bind(...rule.values).all<{ job_id: string }>());
+    let changed = 0;
+    for (const { job_id } of results ?? []) {
+      // The hint keeps the optimizer off the status indexes.
+      const result = await scoped.prepare(
+        `UPDATE /*+ INDEX(${table} PRIMARY) */ ${table}
+         SET status = 'failed', completed_at = ${rule.completedAt}, error_message = ?
+         WHERE job_id = ? AND ${rule.where}`
+      ).bind(...rule.completedAtValues, rule.message, job_id, ...rule.values).run();
+      changed += result.meta.changes;
+    }
+    return changed;
+  });
+}
+
 /**
  * Fail stale jobs without redispatching or touching evidence from a partial run.
  *
  * Every statement runs even when an earlier one throws, so a failed job UPDATE
  * or reconcile cannot keep the key salts of ended jobs alive (#528). The salt
- * delete stays last, after the stale jobs were failed. Each statement stands
- * alone, with no transaction around them: the salt delete takes salt rows and
- * then reads job rows, the reverse of a completing job.
+ * delete stays last, after the stale jobs were failed. No transaction holds two
+ * of the writes: the salt delete takes salt rows and then reads job rows, the
+ * reverse of a completing job.
  */
 export async function recoverStalledJobs(db: DatabaseClient, now = new Date()): Promise<number> {
   const completedAt = now.toISOString();
@@ -84,22 +125,26 @@ export async function recoverStalledJobs(db: DatabaseClient, now = new Date()): 
   const tasks: Array<() => Promise<void>> = [];
   for (const table of JOB_TABLES) {
     tasks.push(async () => {
-      const queued = await db.prepare(
-        `UPDATE ${table} SET status = 'failed', completed_at = ?, error_message = ?
-         WHERE status = 'queued' AND created_at < ?
-         ORDER BY created_at LIMIT ${RECOVERY_BATCH_SIZE}`
-      ).bind(completedAt, 'Job did not start before its dispatch deadline.', queuedBefore).run();
-      recovered += queued.meta.changes;
+      recovered += await failStaleJobs(db, table, {
+        where: "status = 'queued' AND created_at < ?",
+        values: [queuedBefore],
+        orderBy: 'created_at',
+        completedAt: '?',
+        completedAtValues: [completedAt],
+        message: 'Job did not start before its dispatch deadline.',
+      });
     });
 
     // A null heartbeat denotes a legacy executor. It never opted in to expiry.
     tasks.push(async () => {
-      const running = await db.prepare(
-        `UPDATE ${table} SET status = 'failed', completed_at = ${JOB_UTC_TIMESTAMP_SQL}, error_message = ?
-         WHERE status = 'running' AND heartbeat_at < ${RUNNING_CUTOFF_SQL}
-         ORDER BY heartbeat_at LIMIT ${RECOVERY_BATCH_SIZE}`
-      ).bind('Job stopped reporting progress. Retry the request.').run();
-      recovered += running.meta.changes;
+      recovered += await failStaleJobs(db, table, {
+        where: `status = 'running' AND heartbeat_at < ${RUNNING_CUTOFF_SQL}`,
+        values: [],
+        orderBy: 'heartbeat_at',
+        completedAt: JOB_UTC_TIMESTAMP_SQL,
+        completedAtValues: [],
+        message: 'Job stopped reporting progress. Retry the request.',
+      });
     });
   }
   tasks.push(() => reconcileExtractorRuns(db));
