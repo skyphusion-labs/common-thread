@@ -15,9 +15,14 @@ Apply migration 0026 before you deploy the Worker (`docs/DEPLOYMENT.md`).
   job whose stored options cannot be read is now refused; before, it ran on
   every seed account.
 - Each write of a Workflow to a job row names the job, its investigation, its
-  status and its executor (#528). The end of a job and the delete of its key
-  salt commit together. The recovery sweep runs every statement even when an
-  earlier one fails, so a failed update cannot keep the key salt of an ended job.
+  status and its executor (#528). A job that completes changes its status and
+  deletes its key salt in one transaction. The recovery sweep runs every
+  statement even when an earlier one fails, so a failed update cannot keep the
+  key salt of an ended job.
+- Attribution reads its pair list, run list and control accounts inside a
+  transaction, so these reads cannot come from the Hyperdrive cache (#528).
+- The database must run at the isolation level `REPEATABLE READ`, the MySQL
+  default (#528). `docs/ENCRYPTION-AT-REST.md` says why.
 - A failed extractor run stores a fixed message with an error code (#529).
   Before, it stored the text of the error, which could hold collected values.
 - Feature rows are written in batches with a limit on rows and on provenance
