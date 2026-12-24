@@ -274,8 +274,9 @@ export async function deleteWorkflowKeyHandoffsForInvestigation(
  *
  * One run deletes at most HANDOFF_SWEEP_BATCH_SIZE salts of each kind, oldest
  * first. Only salts to delete are selected, so later runs take the rest. A
- * failed delete skips the later salts of its kind until the next run. The two
- * kinds are independent: a throw on one does not keep the salts of the other.
+ * failed delete does not skip the other salts: the run tries each one, then
+ * throws the first error and logs the later ones as codes only. The two kinds
+ * are independent: a throw on one does not keep the salts of the other.
  */
 export async function deleteEndedWorkflowKeyHandoffs(
   db: DatabaseClient,
@@ -296,7 +297,7 @@ export async function deleteEndedWorkflowKeyHandoffs(
         `SELECT h.job_id FROM workflow_key_handoffs h WHERE ${unneeded}
           ORDER BY h.created_at, h.job_id LIMIT ${HANDOFF_SWEEP_BATCH_SIZE}`
       ).bind(kind, tooOld).all<{ job_id: string }>());
-      for (const { job_id } of results ?? []) {
+      await runAllThenThrowFirst('Another Workflow key salt delete failed:', (results ?? []).map(({ job_id }) => async () => {
         deleted += await scoped.withTransaction(async (tx) => {
           const still = await tx.prepare(
             `SELECT h.job_id FROM workflow_key_handoffs h WHERE h.job_id = ? AND ${unneeded}`
@@ -305,7 +306,7 @@ export async function deleteEndedWorkflowKeyHandoffs(
           const result = await tx.prepare('DELETE FROM workflow_key_handoffs WHERE job_id = ?').bind(job_id).run();
           return result.meta.changes;
         });
-      }
+      }));
     })));
   return deleted;
 }

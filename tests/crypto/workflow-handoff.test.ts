@@ -4,7 +4,7 @@
  * Node-db project: the salt lives in MySQL. Each test uses its own ids.
  */
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { withDatabaseConnection, type DatabaseClient } from '../../implementation/db';
 import { createInvestigation } from '../helpers/db';
 import { testDb } from '../helpers/test-env';
@@ -608,4 +608,53 @@ describe('#555: what the salt sweep deletes and what it waits for', () => {
     }
     expect(await handoffRows('investigation_id', investigationId)).toBe(0);
   }, 30_000);
+
+  // The read of job ids and the second check are made to give fixed ids, so that sweeps of other
+  // test files cannot change the result. The transactions and the deletes run on MySQL.
+  it('tries each salt of a kind when a delete fails, and throws the first error', async () => {
+    const ids = { ingest: ['fault-a', 'fault-b', 'fault-c'], attribution: ['fault-d'] };
+    const faults: Record<string, string> = { 'fault-a': 'ER_FIRST', 'fault-b': 'ER_LATER' };
+    const tried: string[] = [];
+    const real = testDb();
+    const client: DatabaseClient = {
+      prepare: (sql) => real.prepare(sql),
+      withTransaction: (run) => real.withTransaction((tx) => run({
+        ...tx,
+        prepare: (sql: string) => {
+          const statement = tx.prepare(sql);
+          if (/^DELETE FROM workflow_key_handoffs/.test(sql)) {
+            return {
+              bind: (id: string) => ({
+                run: async () => {
+                  tried.push(id);
+                  if (faults[id]) throw Object.assign(new Error(`collected-value ${id}`), { code: faults[id] });
+                  return statement.bind(id).run();
+                },
+              }),
+            } as never;
+          }
+          if (/ORDER BY h\.created_at/.test(sql)) {
+            return {
+              bind: (kind: keyof typeof ids) => ({ all: async () => ({ results: ids[kind].map((job_id) => ({ job_id })) }) }),
+            } as never;
+          }
+          if (/WHERE h\.job_id = \?/.test(sql)) {
+            return { bind: (job_id: string) => ({ first: async () => ({ job_id }) }) } as never;
+          }
+          return statement;
+        },
+      })),
+    };
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      await expect(deleteEndedWorkflowKeyHandoffs(client)).rejects.toMatchObject({ code: 'ER_FIRST' });
+      expect(tried).toEqual([...ids.ingest, ...ids.attribution]);
+      const logged = JSON.stringify(error.mock.calls);
+      expect(error.mock.calls).toHaveLength(1);
+      expect(logged).toContain('ER_LATER');
+      expect(logged).not.toContain('collected-value');
+    } finally {
+      error.mockRestore();
+    }
+  });
 });

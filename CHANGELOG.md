@@ -12,7 +12,8 @@ Apply migration 0027 before you deploy the Worker (`docs/DEPLOYMENT.md`).
   a locked live job that had a salt, and it could deadlock with a job that
   completed. Now it reads the job ids without row locks, checks each salt again
   and deletes it by its primary key. One run deletes at most 100 salts of each
-  kind, oldest first. Later runs take the rest.
+  kind, oldest first. Later runs take the rest. A failed delete of one salt no
+  longer skips the later salts of its kind.
 - Attribution reads the basis statements, the time bounds, the control flags,
   the language profile and the account sample sizes in one database transaction
   (#544). The last step reads the run list, the control flags and the language
