@@ -26,10 +26,11 @@ Apply migration 0026 before you deploy the Worker (`docs/DEPLOYMENT.md`).
   default (#528). `docs/ENCRYPTION-AT-REST.md` says why.
 - A failed extractor run stores a fixed message with an error code (#529).
   Before, it stored the text of the error, which could hold collected values.
-- Feature rows are written in batches with a limit on rows and on provenance
-  rows (#529). Two account identifiers that the database collation finds equal
-  (for example, a difference in case only) are one account. The later row
-  supersedes the earlier one, and nothing is deleted.
+- The batches that write account and pair features now also have a limit on
+  provenance rows (#529). A feature row with more than the limit is written
+  alone. In these batches, two account identifiers that the database collation
+  finds equal (for example, a difference in case only) are one account. The
+  later row supersedes the earlier one, and nothing is deleted.
 - `DELETE /investigations/:id` answers `409` with the code
   `purge_manifest_conflict` when a manifest record blocks the purge (#529).
   Before, it answered `500`. The runbook is in `docs/DEPLOYMENT.md`.
@@ -40,7 +41,7 @@ Apply migration 0026 before you deploy the Worker (`docs/DEPLOYMENT.md`).
   and the Twitter scrape test reads each fixture once (#530).
 - Test suites that never decode an image now load without the Rust image
   decoder build (#518). Before, any suite that reached `image-decode.ts`
-  (the signing suite, through the Worker entrypoint) failed to load on a seat
+  (the signing suite, through the Worker entrypoint) failed to load in a checkout
   with no `target/` wasm. When the build is absent and `CI` is unset,
   `vitest.config.mts` aliases `#image-decoder-wasm` to an inert stand-in, and
   the decoder suites fail at the first decode. CI builds the decoder first and
