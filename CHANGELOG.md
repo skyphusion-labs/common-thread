@@ -2,6 +2,34 @@
 
 ## Unreleased
 
+## v0.9.1
+
+Apply migration 0026 before you deploy the Worker (`docs/DEPLOYMENT.md`).
+
+- An attribution Workflow job is bound to the pairs and the manifest it was
+  planned on (#528). The `plan` step stores a digest on the job row
+  (`attribution_jobs.plan_sha256`, migration 0026). Each batch and the last step
+  compute it again and stop the job if the account set or the manifest changed.
+  A job that was planned before the upgrade has no stored plan. It ends as
+  `failed`, the rows it already wrote stay, and you start attribution again. A
+  job whose stored options cannot be read is now refused; before, it ran on
+  every seed account.
+- Each write of a Workflow to a job row names the job, its investigation, its
+  status and its executor (#528). The end of a job and the delete of its key
+  salt commit together. The recovery sweep runs every statement even when an
+  earlier one fails, so a failed update cannot keep the key salt of an ended job.
+- A failed extractor run stores a fixed message with an error code (#529).
+  Before, it stored the text of the error, which could hold collected values.
+- Feature rows are written in batches with a limit on rows and on provenance
+  rows (#529). Two account identifiers that the database collation finds equal
+  (for example, a difference in case only) are one account. The later row
+  supersedes the earlier one, and nothing is deleted.
+- `DELETE /investigations/:id` answers `409` with the code
+  `purge_manifest_conflict` when a manifest record blocks the purge (#529).
+  Before, it answered `500`. The runbook is in `docs/DEPLOYMENT.md`.
+  A purge also deletes the Workflow key salts of the investigation in its first
+  step, so they are gone even when a later step fails.
+- Dependency updates (#526, #527).
 - The PDF renderer writes its temporary files in a private `mkdtemp` directory,
   and the Twitter scrape test reads each fixture once (#530).
 - Test suites that never decode an image now load without the Rust image
