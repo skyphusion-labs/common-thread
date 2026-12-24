@@ -4,7 +4,7 @@
  * Node-db project: the salt lives in MySQL. Each test uses its own ids.
  */
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { withDatabaseConnection, type DatabaseClient } from '../../implementation/db';
 import { createInvestigation } from '../helpers/db';
 import { testDb } from '../helpers/test-env';
@@ -13,6 +13,8 @@ import {
   deleteEndedWorkflowKeyHandoffs,
   openWorkflowKeyHandoff,
   openWorkflowKeyHandoffInTransaction,
+  HANDOFF_MAX_AGE_MS,
+  HANDOFF_SWEEP_BATCH_SIZE,
   WORKFLOW_HANDOFF_PREFIX,
   WorkflowHandoffInactiveError,
   type WorkflowKind,
@@ -435,5 +437,224 @@ describe('N2: a repeated seal runs the delete again', () => {
     expect(again.sealed).toBe(false);
     expect(again.status).toBe('sealed');
     expect(await handoffRows('investigation_id', s.investigationId)).toBe(0);
+  });
+});
+
+/** Run `before` once, just ahead of the first statement in a transaction that matches `pattern`. */
+function pausingAt(db: DatabaseClient, pattern: RegExp, before: () => Promise<void>): DatabaseClient {
+  let fired = false;
+  return {
+    prepare: (sql) => db.prepare(sql),
+    withTransaction: (run) => db.withTransaction((tx) => run({
+      ...tx,
+      prepare: (sql: string) => {
+        const statement = tx.prepare(sql);
+        if (fired || !pattern.test(sql)) return statement;
+        fired = true;
+        return {
+          bind: (...args: unknown[]) => ({
+            run: async () => { await before(); return statement.bind(...args).run(); },
+          }),
+        } as never;
+      },
+    })),
+  };
+}
+
+/** True when some transaction waits for a row lock on this job table. */
+async function lockWaitOn(table: string): Promise<boolean> {
+  // Not information_schema.innodb_trx: its cache does not refresh under a fast poll.
+  const row = await testDb().prepare(
+    `SELECT COUNT(*) AS c FROM performance_schema.data_lock_waits w
+       JOIN performance_schema.data_locks l ON l.ENGINE_LOCK_ID = w.REQUESTING_ENGINE_LOCK_ID
+      WHERE l.OBJECT_SCHEMA = DATABASE() AND l.OBJECT_NAME = ?`
+  ).bind(table).first<{ c: number }>();
+  return Number(row?.c) > 0;
+}
+
+describe('#555: the salt sweep and a completing job, on two connections', () => {
+  it.each(['ingest', 'attribution'] as const)('%s: the job completes while the sweep runs, with no deadlock', async (kind) => {
+    const s = await setup(kind);
+    let sweep: Promise<unknown> | undefined;
+    let settled = false;
+    // The completion holds the job row. Run the sweep now, and go on when the
+    // sweep has ended or MySQL reports that it waits.
+    const db = pausingAt(testDb(), /DELETE FROM workflow_key_handoffs/, async () => {
+      sweep = deleteEndedWorkflowKeyHandoffs(testDb()).then(() => null, (err) => err)
+        .finally(() => { settled = true; });
+      for (let i = 0; i < 300 && !settled && !(await lockWaitOn(`${kind}_jobs`)); i++) {
+        await new Promise((done) => setTimeout(done, 10));
+      }
+    });
+    const completion = db.withTransaction(async (tx) => {
+      if (kind === 'ingest') {
+        await completeIngestJob(tx, s.jobId, [], true, { investigationId: s.investigationId, containerName: 'wf' });
+      } else {
+        await completeAttributionJob(tx, s.jobId, 1, 'wf', s.investigationId);
+      }
+    }).then(() => null, (err) => err);
+    const completionError = await completion as { code?: string } | null;
+    const sweepError = await sweep as { code?: string } | null;
+    expect([completionError?.code ?? null, sweepError?.code ?? null]).toEqual([null, null]);
+    expect(await handoffRows('job_id', s.jobId)).toBe(0);
+  });
+});
+
+/** Count the single-salt deletes of one sweep, and add `extraIds` to each read of job ids. */
+function watched(db: DatabaseClient, extraIds: string[] = []) {
+  const seen = { reads: 0, deletes: [] as string[] };
+  const client: DatabaseClient = {
+    prepare: (sql) => db.prepare(sql),
+    withTransaction: (run) => db.withTransaction((tx) => run({
+      ...tx,
+      prepare: (sql: string) => {
+        const statement = tx.prepare(sql);
+        if (/^DELETE FROM workflow_key_handoffs/.test(sql)) {
+          return {
+            bind: (...args: unknown[]) => {
+              seen.deletes.push(String(args[0]));
+              return statement.bind(...args);
+            },
+          } as never;
+        }
+        if (!/ORDER BY h\.created_at/.test(sql)) return statement;
+        return {
+          bind: (...args: unknown[]) => ({
+            all: async () => {
+              const read = await statement.bind(...args).all();
+              seen.reads += 1;
+              return { ...read, results: [...extraIds.map((job_id) => ({ job_id })), ...(read.results ?? [])] };
+            },
+          }),
+        } as never;
+      },
+    })),
+  };
+  return { client, seen };
+}
+
+async function settlesWithin(work: Promise<unknown>, ms: number): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<boolean>((resolve) => { timer = setTimeout(resolve, ms, false); });
+  try {
+    return await Promise.race([work.then(() => true), late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+describe('#555: what the salt sweep deletes and what it waits for', () => {
+  it.each(['ingest', 'attribution'] as const)('%s: a held live job with a salt does not stop the sweep', async (kind) => {
+    const live = await setup(kind);
+    const ended = await setup(kind);
+    await testDb().prepare(`UPDATE ${kind}_jobs SET status = 'failed' WHERE job_id = ?`).bind(ended.jobId).run();
+    const locked = Promise.withResolvers<void>();
+    const held = Promise.withResolvers<void>();
+    const holder = testDb().withTransaction(async (tx) => {
+      await tx.prepare(`SELECT job_id FROM ${kind}_jobs WHERE job_id = ? FOR UPDATE`).bind(live.jobId).all();
+      locked.resolve();
+      await held.promise;
+    });
+    await Promise.race([locked.promise, holder]);
+    const sweep = deleteEndedWorkflowKeyHandoffs(testDb());
+    const inTime = await settlesWithin(sweep, 5000);
+    held.resolve();
+    await Promise.all([holder, sweep]);
+    expect(inTime).toBe(true);
+    expect(await handoffRows('job_id', ended.jobId)).toBe(0);
+    expect(await handoffRows('job_id', live.jobId)).toBe(1);
+  }, 20_000);
+
+  it.each(['queued', 'running'])('keeps the salt of a live %s job, and drops it past the age limit', async (status) => {
+    const s = await setup('ingest');
+    await testDb().prepare('UPDATE ingest_jobs SET status = ? WHERE job_id = ?').bind(status, s.jobId).run();
+    await deleteEndedWorkflowKeyHandoffs(testDb());
+    expect(await handoffRows('job_id', s.jobId)).toBe(1);
+    // Age this salt only. A later `now` for the sweep would delete the salts of other test files.
+    await testDb().prepare('UPDATE workflow_key_handoffs SET created_at = ? WHERE job_id = ?')
+      .bind(new Date(Date.now() - HANDOFF_MAX_AGE_MS - 60_000).toISOString(), s.jobId).run();
+    await deleteEndedWorkflowKeyHandoffs(testDb());
+    expect(await handoffRows('job_id', s.jobId)).toBe(0);
+  });
+
+  // No code path makes an ended job live again. The read of job ids is made to return a live job,
+  // as if the job changed state after the read. The second check must keep its salt. A live job is
+  // used so that sweeps of other test files cannot change the result.
+  it('checks each salt again after the read of job ids', async () => {
+    const s = await setup('ingest');
+    const { client, seen } = watched(testDb(), [s.jobId]);
+    await deleteEndedWorkflowKeyHandoffs(client);
+    expect(seen.reads).toBeGreaterThan(0);
+    expect(seen.deletes).not.toContain(s.jobId);
+    expect(await handoffRows('job_id', s.jobId)).toBe(1);
+  });
+
+  it('deletes at most one batch for each kind in a run, and later runs take the rest', async () => {
+    const investigationId = uid('wfh-backlog');
+    await createInvestigation(testDb(), { id: investigationId, encrypted: true });
+    const total = 2 * HANDOFF_SWEEP_BATCH_SIZE + 5;
+    // Salts of jobs that do not exist: nothing needs them. The date puts them last, so a sweep of
+    // another test file takes the salts of its own tests before these.
+    await testDb().prepare(
+      `INSERT INTO workflow_key_handoffs (job_id, investigation_id, workflow_kind, job_salt, created_at)
+       VALUES ${Array.from({ length: total }, () => "(?, ?, 'ingest', 'salt', '9999-01-01T00:00:00.000Z')").join(', ')}`
+    ).bind(...Array.from({ length: total }, () => [uid('backlog'), investigationId]).flat()).run();
+    const { client, seen } = watched(testDb());
+    // One batch of each kind at most. Salts of other test files can be in the total.
+    expect(await deleteEndedWorkflowKeyHandoffs(client)).toBeLessThanOrEqual(2 * HANDOFF_SWEEP_BATCH_SIZE);
+    expect(seen.deletes.filter((id) => id.startsWith('backlog-')).length).toBeLessThanOrEqual(HANDOFF_SWEEP_BATCH_SIZE);
+    for (let run = 0; run < 20 && await handoffRows('investigation_id', investigationId) > 0; run++) {
+      await deleteEndedWorkflowKeyHandoffs(testDb());
+    }
+    expect(await handoffRows('investigation_id', investigationId)).toBe(0);
+  }, 30_000);
+
+  // The read of job ids and the second check are made to give fixed ids, so that sweeps of other
+  // test files cannot change the result. The transactions and the deletes run on MySQL.
+  it('tries each salt of a kind when a delete fails, and throws the first error', async () => {
+    const ids = { ingest: ['fault-a', 'fault-b', 'fault-c'], attribution: ['fault-d'] };
+    const faults: Record<string, string> = { 'fault-a': 'ER_FIRST', 'fault-b': 'ER_LATER' };
+    const tried: string[] = [];
+    const real = testDb();
+    const client: DatabaseClient = {
+      prepare: (sql) => real.prepare(sql),
+      withTransaction: (run) => real.withTransaction((tx) => run({
+        ...tx,
+        prepare: (sql: string) => {
+          const statement = tx.prepare(sql);
+          if (/^DELETE FROM workflow_key_handoffs/.test(sql)) {
+            return {
+              bind: (id: string) => ({
+                run: async () => {
+                  tried.push(id);
+                  if (faults[id]) throw Object.assign(new Error(`collected-value ${id}`), { code: faults[id] });
+                  return statement.bind(id).run();
+                },
+              }),
+            } as never;
+          }
+          if (/ORDER BY h\.created_at/.test(sql)) {
+            return {
+              bind: (kind: keyof typeof ids) => ({ all: async () => ({ results: ids[kind].map((job_id) => ({ job_id })) }) }),
+            } as never;
+          }
+          if (/WHERE h\.job_id = \?/.test(sql)) {
+            return { bind: (job_id: string) => ({ first: async () => ({ job_id }) }) } as never;
+          }
+          return statement;
+        },
+      })),
+    };
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      await expect(deleteEndedWorkflowKeyHandoffs(client)).rejects.toMatchObject({ code: 'ER_FIRST' });
+      expect(tried).toEqual([...ids.ingest, ...ids.attribution]);
+      const logged = JSON.stringify(error.mock.calls);
+      expect(error.mock.calls).toHaveLength(1);
+      expect(logged).toContain('ER_LATER');
+      expect(logged).not.toContain('collected-value');
+    } finally {
+      error.mockRestore();
+    }
   });
 });

@@ -968,24 +968,20 @@ describe('#528 N7: a deadlock or a lock timeout is retried, never a refusal', ()
   });
 });
 
-describe('#528 N7: the completion against the sweep, on two connections', () => {
-  it('the sweep holds the salt and waits for the job row: the job still completes and the salt goes', async () => {
+describe('#528 N7, #555: the completion against the sweep, on two connections', () => {
+  it('the sweep runs while the completion holds the job row: no wait, no deadlock', async () => {
     const s = await scenario({ accounts: 2, encrypted: true });
     const real = testDb();
     let sweep: Promise<unknown> | undefined;
-    let waited = false; // checked at the end: a throw here would only make the step run again
-    // Completion holds the job row. Start the salt delete of the sweep on another connection and
-    // go on only when MySQL reports that it waits for a lock.
+    let settled = false;
+    let inTime = false; // checked at the end: a throw here would only make the step run again
+    // Completion holds the job row. Run the salt sweep on another connection now. It must end
+    // while the completion is still open.
     const startSweep = async () => {
-      sweep = deleteEndedWorkflowKeyHandoffs(real).then(() => null, (err) => err);
-      for (let i = 0; i < 200 && !waited; i++) {
-        // Not information_schema.innodb_trx: its cache never refreshes under a fast poll.
-        const w = await real.prepare(
-          "SELECT COUNT(*) AS c FROM performance_schema.data_lock_waits w JOIN performance_schema.data_locks l ON l.ENGINE_LOCK_ID = w.REQUESTING_ENGINE_LOCK_ID WHERE l.OBJECT_NAME = 'attribution_jobs'"
-        ).first<{ c: number }>();
-        waited = Number(w?.c) > 0;
-        if (!waited) await new Promise((done) => setTimeout(done, 10));
-      }
+      sweep = deleteEndedWorkflowKeyHandoffs(real).then(() => null, (err) => err)
+        .finally(() => { settled = true; });
+      for (let i = 0; i < 500 && !settled; i++) await new Promise((done) => setTimeout(done, 10));
+      inTime = settled;
     };
     const db: DatabaseClient = {
       prepare: (sql) => real.prepare(sql),
@@ -1004,11 +1000,9 @@ describe('#528 N7: the completion against the sweep, on two connections', () => 
     };
     const step = new ReplayStep();
     expect(await runAttributionWorkflow(deps(createAttributionOps(db, opsEnv)), s.params, step)).toEqual({ pairCount: 1 });
-    const sweepError = await sweep as { errno?: number } | null;
-    expect(waited).toBe(true);
-    // A real deadlock: InnoDB ends one side with errno 1213. A step that loses runs again.
-    const stepLost = step.attempts.get('finish') === 2;
-    expect([stepLost, sweepError?.errno === 1213].filter(Boolean)).toHaveLength(1);
+    expect(await sweep).toBeNull();
+    expect(inTime).toBe(true);
+    expect(step.attempts.get('finish')).toBe(1);
     await recoverStalledJobs(testDb());
     expect(await job(s)).toMatchObject({ status: 'completed', pair_count: 1 });
     expect(await saltRows(s)).toBe(0);

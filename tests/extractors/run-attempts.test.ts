@@ -121,6 +121,31 @@ async function runNeeds(runner: Runner, f: Fixture): Promise<void> {
   for (const name of runner.needs) await byName(name).run(realEnv(), f);
 }
 
+/**
+ * A primary key locking read of a row that is first on its InnoDB leaf page also
+ * locks the end (`supremum`) of the page before it. Measured on MySQL 8.0.46:
+ * of the ids 1 to 40, with 1,500 byte rows, exactly 5, 14, 23 and 32 did this,
+ * each first on its page. The test files share one table, so any run row can be
+ * that row. Only this one lock is expected: a `supremum` lock on a secondary
+ * index is a range lock of our own.
+ */
+const PREVIOUS_PAGE_END = 'PRIMARY X supremum pseudo-record';
+
+/**
+ * The record locks of this transaction on extractor_runs, as `index mode data`.
+ * Found by transaction, not by thread: when another connection splits a page,
+ * InnoDB reports the moved lock under the thread of that connection.
+ */
+async function runLocks(tx: Pick<DatabaseClient, 'prepare'>): Promise<string[]> {
+  const { results } = await tx.prepare(
+    `SELECT CONCAT(INDEX_NAME, ' ', LOCK_MODE, ' ', COALESCE(LOCK_DATA, '?')) AS text FROM performance_schema.data_locks
+      WHERE ENGINE_TRANSACTION_ID = (SELECT ENGINE_TRANSACTION_ID FROM performance_schema.data_locks
+              WHERE THREAD_ID = PS_CURRENT_THREAD_ID() AND LOCK_TYPE = 'TABLE' LIMIT 1)
+        AND OBJECT_SCHEMA = DATABASE() AND OBJECT_NAME = 'extractor_runs' AND LOCK_TYPE = 'RECORD'`
+  ).all<{ text: string }>();
+  return (results ?? []).map((row) => row.text);
+}
+
 /** Throws once, when a statement that matches is prepared, in or out of a transaction. */
 function crashOnce(pattern: RegExp): DatabaseClient {
   const real = testDb();
@@ -319,6 +344,35 @@ function before(pattern: RegExp, hook: (tx: Pick<DatabaseClient, 'prepare'>) => 
   };
 }
 
+/**
+ * Start a run of `f` while the transaction `holder` is open. 'waited' means that
+ * MySQL reported a lock wait of the start on a lock of `holder`. A slow start,
+ * or a wait on a lock of another test file, is not 'waited'.
+ */
+async function startWhile(holder: Pick<DatabaseClient, 'prepare'>, f: Fixture): Promise<'started' | 'waited'> {
+  const own = await holder.prepare(
+    `SELECT ENGINE_TRANSACTION_ID AS id FROM performance_schema.data_locks
+      WHERE THREAD_ID = PS_CURRENT_THREAD_ID() AND LOCK_TYPE = 'TABLE' LIMIT 1`
+  ).first<{ id: number }>();
+  let thread: number | undefined;
+  let outcome: { error?: unknown } | undefined;
+  void begin(f, 'synthetic', 'a'.repeat(64), before(/./, async (tx) => {
+    thread ??= (await tx.prepare('SELECT PS_CURRENT_THREAD_ID() AS id').first<{ id: number }>())?.id;
+  })).then(() => { outcome = {}; }, (error: unknown) => { outcome = { error }; });
+  while (!outcome) {
+    if (thread !== undefined) {
+      const waits = await testDb().prepare(
+        `SELECT COUNT(*) AS c FROM performance_schema.data_lock_waits
+          WHERE REQUESTING_THREAD_ID = ? AND BLOCKING_ENGINE_TRANSACTION_ID = ?`
+      ).bind(thread, own?.id).first<{ c: number }>();
+      if (Number(waits?.c) > 0) return 'waited';
+    }
+    await new Promise((done) => setTimeout(done, 10));
+  }
+  if (outcome.error) throw outcome.error;
+  return 'started';
+}
+
 describe('starts of jobs in two investigations, on two connections', () => {
   it.each([
     { name: 'a retry and a first attempt', retry: true, attempt: 2 },
@@ -347,19 +401,34 @@ describe('starts of jobs in two investigations, on two connections', () => {
     const first = await begin(f);
     await write(f, first.id, 'A');
     const second = await begin(f);
-    // The locks of this connection only. The optimizer can choose either index, so read the locks themselves.
+    // The optimizer can choose either index, so read the locks themselves.
     let modes: string[] = [];
     await complete(f, second.id, {}, before(/UPDATE extractor_runs SET/, async (tx) => {
-      const { results } = await tx.prepare(
-        `SELECT LOCK_MODE AS mode FROM performance_schema.data_locks
-          WHERE THREAD_ID = PS_CURRENT_THREAD_ID() AND OBJECT_SCHEMA = DATABASE()
-            AND OBJECT_NAME = 'extractor_runs' AND LOCK_TYPE = 'RECORD'`
-      ).all<{ mode: string }>();
-      modes = (results ?? []).map((row) => row.mode);
+      modes = (await runLocks(tx)).filter((lock) => lock !== PREVIOUS_PAGE_END).map((lock) => lock.split(' ')[1]);
     }));
     expect(modes).toEqual(['X,REC_NOT_GAP']);
     expect(await activeOf('account_features', first.id)).toBe(0);
   });
+
+  // The lock is found and used in one transaction: other test files write to the
+  // table, so the page of a row can change after a commit.
+  it('the lock on the end of the previous page blocks no start in another investigation', async () => {
+    const f = await fixture({ artifacts: false });
+    const other = await fixture({ artifacts: false });
+    // Complete large run rows until the lock read of one also locks the previous page end.
+    let start: 'started' | 'waited' | undefined;
+    for (let attempt = 1; attempt <= 100 && start === undefined; attempt++) {
+      const inserted = await testDb().prepare(
+        `INSERT INTO extractor_runs (investigation_id, ingest_job_id, step_key, attempt, extractor_name,
+           extractor_version, manifest_hash_at_run, started_at, status, configuration_json)
+         VALUES (?, ?, ?, ?, 'synthetic', '1', 'h', ?, 'running', ?)`
+      ).bind(f.id, f.jobId, STEP, attempt, new Date().toISOString(), 'c'.repeat(5000)).run();
+      await complete(f, inserted.meta.last_row_id as number, {}, before(/UPDATE extractor_runs SET/, async (tx) => {
+        if ((await runLocks(tx)).includes(PREVIOUS_PAGE_END)) start = await startWhile(tx, other);
+      }));
+    }
+    expect(start).toBe('started');
+  }, 60_000);
 
   it('a retry takes the status from the locked row, not from the read that found it', async () => {
     const f = await fixture({ artifacts: false });
