@@ -6,7 +6,7 @@
  * (§3.4 reproducibility: manifest hash recorded per extractor run).
  */
 
-import { beginRun, extractorStepKey } from './run-record';
+import { beginRun, extractorStepKey, recordExtractorRunFailure } from './run-record';
 import { openArchiveStore } from '../archive/store';
 import { ManifestStore } from '../archive/manifest';
 import type { DatabaseClient } from '../db';
@@ -224,17 +224,12 @@ export async function runEventExtractors(
         durationMs: Date.now() - startMs,
       });
     } catch (err) {
-      const completedAt = new Date().toISOString();
-      const message = err instanceof Error ? err.message : String(err);
-      await env.DB.prepare(
-        `UPDATE extractor_runs SET
-           completed_at = ?, status = 'failed',
-           input_artifact_count = ?, output_feature_count = ?,
-           error_message = ?
-         WHERE id = ? AND status = 'running'`
-      )
-        .bind(completedAt, inputCount, outputCount, message, extractorRunId)
-        .run();
+      await recordExtractorRunFailure(env.DB, {
+        id: extractorRunId,
+        investigationId: options.investigationId,
+        inputCount: inputCount,
+        outputCount,
+      }, err);
       throw err;
     }
   }

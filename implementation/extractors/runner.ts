@@ -11,7 +11,7 @@
  * should produce the same feature rows (modulo timestamps).
  */
 
-import { beginRun, extractorStepKey } from './run-record';
+import { beginRun, extractorStepKey, recordExtractorRunFailure } from './run-record';
 import { openArchiveStore } from '../archive/store';
 import { ManifestStore } from '../archive/manifest';
 import { withDatabaseConnection, type DatabaseClient } from '../db';
@@ -94,12 +94,14 @@ export function runAccountExtractors(
 ): Promise<ExtractorRunResult[]> {
   // One connection for the whole call (#378). Each batch still commits in its
   // own transaction, and no transaction stays open between batches.
-  return withDatabaseConnection(env.DB, (db) => runAccountExtractorsOnConnection({ ...env, DB: db }, options));
+  return withDatabaseConnection(env.DB, (db) => runAccountExtractorsOnConnection({ ...env, DB: db }, options, env.DB));
 }
 
 async function runAccountExtractorsOnConnection(
   env: RunnerEnv,
-  options: RunAccountExtractorsOptions
+  options: RunAccountExtractorsOptions,
+  /** The unscoped client, for the failure record (see recordExtractorRunFailure). */
+  enteringDb: DatabaseClient
 ): Promise<ExtractorRunResult[]> {
   const archive = openArchiveStore(env.ARCHIVE, options.investigationId, options.encKey);
   const manifest = new ManifestStore({
@@ -239,17 +241,12 @@ async function runAccountExtractorsOnConnection(
         durationMs: Date.now() - startMs,
       });
     } catch (err) {
-      const completedAt = new Date().toISOString();
-      const message = err instanceof Error ? err.message : String(err);
-      await env.DB.prepare(
-        `UPDATE extractor_runs SET
-           completed_at = ?, status = 'failed',
-           input_artifact_count = ?, output_feature_count = ?,
-           error_message = ?
-         WHERE id = ? AND status = 'running'`
-      )
-        .bind(completedAt, inputCount, outputCount, message, extractorRunId)
-        .run();
+      await recordExtractorRunFailure(enteringDb, {
+        id: extractorRunId,
+        investigationId: options.investigationId,
+        inputCount: inputCount,
+        outputCount,
+      }, err);
       throw err;
     }
   }

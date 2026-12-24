@@ -94,6 +94,8 @@ const nodeSuites = [
   'tests/extractors/runner.test.ts',
   // Keyed extractor runs for replayed Workflow steps (#379, B2).
   'tests/extractors/keyed-run.test.ts',
+  // The failure record of an extractor run (#529).
+  'tests/extractors/run-failure.test.ts',
   // Batched feature and provenance writes (#378).
   'tests/extractors/feature-batch.test.ts',
   'tests/extractors/pair-provenance.test.ts',
