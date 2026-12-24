@@ -9,7 +9,8 @@
  *      write in v0.7.0 (feature-write-policy.ts). It runs once per batch, on the
  *      connection that writes the rows, so the seal protects the batch as a unit:
  *      a batch commits whole or not at all, and a batch that starts after a seal
- *      writes nothing.
+ *      writes nothing. A batch that is written again row by row (see Identity)
+ *      commits one row and its provenance at a time.
  *   2. Supersede the active rows with the same identity (§6.1.2). Rows are
  *      superseded, never deleted (§8.1). Every statement carries an
  *      `investigation_id` predicate.
@@ -22,8 +23,20 @@
  * feature by identity, so a wrong link fails the batch instead of writing a wrong
  * chain of custody.
  *
- * A batch holds at most FEATURE_BATCH_ROWS rows. The row lock is held for one
- * batch at a time, so a seal waits for at most one batch of statements.
+ * A batch holds at most FEATURE_BATCH_ROWS rows and, over all of its rows, at
+ * most FEATURE_BATCH_PROVENANCE_ROWS provenance rows. The row lock is held for
+ * one batch at a time, so a seal waits for at most one batch of statements. A
+ * feature row and all of its provenance rows are always in the same batch.
+ *
+ * Identity: two identities that the table collation finds equal are one
+ * identity. `Alice` and `alice` are one account, as in seed_accounts. The later
+ * row supersedes the earlier one, and nothing is deleted. mysql-schema.sql
+ * creates utf8mb4_unicode_ci; a database made another way can differ, for
+ * example on trailing spaces. JavaScript cannot compute a collation, so the
+ * database decides: two active rows of one identity in a batch roll the batch
+ * back (`feature_identity_collision`), and the rows of that batch are then
+ * written again, one row for each transaction, in order. The later row wins in
+ * every batch split. The fold that splits batches only avoids most retries.
  *
  * Errors: a failed batch throws FeatureBatchWriteError, which carries only the
  * driver error codes. Driver messages and SQL text can hold feature values. The
@@ -44,6 +57,15 @@ import type { ArtifactProvenance } from './pair-provenance';
 
 /** Most rows in one batch transaction. It bounds how long a seal waits. */
 export const FEATURE_BATCH_ROWS = 50;
+
+/**
+ * Most provenance rows in one batch transaction. A feature row is never split
+ * from its provenance, so one row with more than this is written alone.
+ */
+export const FEATURE_BATCH_PROVENANCE_ROWS = 1000;
+
+/** Two rows of one batch are one identity to the database. */
+const IDENTITY_COLLISION = 'feature_identity_collision';
 
 /** Most provenance rows in one INSERT statement. */
 const PROVENANCE_STATEMENT_ROWS = 200;
@@ -75,6 +97,8 @@ export interface FeatureBatchContext extends FeatureWritePolicyOptions {
   extractorName: string;
   extractorVersion: string;
   extractorRunId: number;
+  /** Fewer rows per batch than FEATURE_BATCH_ROWS. It never raises the limit. */
+  maxRows?: number;
 }
 
 interface TableSpec {
@@ -104,32 +128,56 @@ const PAIR_SPEC: TableSpec = {
 };
 
 /**
- * Split rows into batches. A batch has at most `max` rows and no repeated
- * identity, so every row of a batch gets its own new feature id.
+ * Split rows into batches. A batch has at most `max` rows, at most
+ * FEATURE_BATCH_PROVENANCE_ROWS provenance rows, and no repeated identity, so
+ * every row of a batch gets its own new feature id. A single row over the
+ * provenance limit gets a batch of its own.
  */
-export function chunkFeatureRows<T extends { identity: string[] }>(
+export function chunkFeatureRows<T extends { identity: string[]; provenance?: readonly unknown[] }>(
   rows: readonly T[],
   max: number = FEATURE_BATCH_ROWS
 ): T[][] {
   const chunks: T[][] = [];
   let current: T[] = [];
   let seen = new Set<string>();
+  let provenance = 0;
   for (const row of rows) {
-    const key = identityKey(row.identity);
-    if (current.length >= max || seen.has(key)) {
+    const key = foldedIdentityKey(row.identity);
+    const count = row.provenance?.length ?? 0;
+    const full = current.length >= max || provenance + count > FEATURE_BATCH_PROVENANCE_ROWS;
+    if (current.length > 0 && (full || seen.has(key))) {
       chunks.push(current);
       current = [];
       seen = new Set();
+      provenance = 0;
     }
     current.push(row);
     seen.add(key);
+    provenance += count;
   }
   if (current.length > 0) chunks.push(current);
   return chunks;
 }
 
+/** The exact identity, to link a read-back row to the row that was written. */
 function identityKey(identity: readonly string[]): string {
   return identity.join('\0');
+}
+
+/**
+ * A key that is equal for many identities that a table collation finds equal:
+ * case, accents and other marks, compatibility forms, ignorable characters, kana
+ * type and trailing spaces. It is not complete. It only decides where batches
+ * split; the database decides what one identity is.
+ */
+function foldedIdentityKey(identity: readonly string[]): string {
+  return identityKey(identity.map((part) => part
+    .normalize('NFKD')
+    .replace(/[\p{M}\p{Default_Ignorable_Code_Point}\p{Cc}]/gu, '')
+    .toUpperCase()
+    .toLowerCase()
+    .replace(/[\u30a1-\u30f6]/g, (kana) => String.fromCharCode(kana.charCodeAt(0) - 0x60))
+    .replace(/ +$/, '')));
 }
 
 export function writeAccountFeatureBatch(
@@ -155,19 +203,42 @@ async function writeFeatureBatches(
   rows: readonly FeatureBatchRow[]
 ): Promise<number> {
   let written = 0;
-  for (const chunk of chunkFeatureRows(rows)) {
+  // Anything but an integer of 1 or more (NaN, 0, -1) means the default.
+  const asked = context.maxRows ?? FEATURE_BATCH_ROWS;
+  const maxRows = Number.isInteger(asked) && asked >= 1
+    ? Math.min(asked, FEATURE_BATCH_ROWS)
+    : FEATURE_BATCH_ROWS;
+  for (const chunk of chunkFeatureRows(rows, maxRows)) {
     try {
-      await withFeatureWriteTransaction(db, context.investigationId, context.ingestJobId, (transaction) =>
-        writeChunk(transaction, spec, context, chunk)
-      );
+      await writeTransaction(db, spec, context, chunk);
     } catch (err) {
-      // The seal refusal and a lost running claim are product messages.
-      if (err instanceof InvestigationAccessError) throw err;
-      throw new FeatureBatchWriteError(errorCodes(err));
+      const collided = err instanceof FeatureBatchWriteError
+        && err.driver.code === IDENTITY_COLLISION;
+      if (!collided || chunk.length === 1) throw err;
+      // The database joined two rows that the split kept together. The batch
+      // rolled back. One row at a time, the later row supersedes the earlier.
+      for (const row of chunk) await writeTransaction(db, spec, context, [row]);
     }
     written += chunk.length;
   }
   return written;
+}
+
+async function writeTransaction(
+  db: DatabaseClient,
+  spec: TableSpec,
+  context: FeatureBatchContext,
+  rows: readonly FeatureBatchRow[]
+): Promise<void> {
+  try {
+    await withFeatureWriteTransaction(db, context.investigationId, context.ingestJobId, (transaction) =>
+      writeChunk(transaction, spec, context, rows)
+    );
+  } catch (err) {
+    // The seal refusal and a lost running claim are product messages.
+    if (err instanceof InvestigationAccessError || err instanceof FeatureBatchWriteError) throw err;
+    throw new FeatureBatchWriteError(errorCodes(err));
+  }
 }
 
 function tuplePlaceholders(width: number, count: number): string {
@@ -231,27 +302,44 @@ async function writeChunk(
     ])
   ).run();
 
-  if (rows.every((row) => row.provenance.length === 0)) return;
-
-  // Link provenance by natural key, inside this transaction. The run id, the
-  // timestamp and the "not superseded" predicate select exactly the rows above.
-  const inserted = await transaction.prepare(
-    `SELECT id, ${spec.identityColumns.join(', ')} FROM ${spec.table}
-     WHERE investigation_id = ?
+  // The rows of this batch: the run id, the timestamp and the "not superseded"
+  // predicate select exactly the rows above.
+  const thisBatch = `investigation_id = ?
        AND extractor_run_id = ?
        AND extractor_name = ?
        AND extractor_version = ?
        AND extracted_at = ?
        AND superseded_at IS NULL
-       AND ${identityList} IN (${identityTuples})`
-  ).bind(
+       AND ${identityList} IN (${identityTuples})`;
+  const thisBatchValues = [
     investigationId,
     context.extractorRunId,
     context.extractorName,
     context.extractorVersion,
     extractedAt,
-    ...identityValues
-  ).all<Record<string, string | number>>();
+    ...identityValues,
+  ];
+
+  // The database decides what one identity is. Two active rows of one identity
+  // roll the whole batch back.
+  const collision = await transaction.prepare(
+    `SELECT 1 AS found FROM ${spec.table}
+     WHERE ${thisBatch}
+     GROUP BY ${spec.identityColumns.join(', ')}
+     HAVING COUNT(*) > 1
+     LIMIT 1`
+  ).bind(...thisBatchValues).first();
+  if (collision) {
+    throw new FeatureBatchWriteError({ code: IDENTITY_COLLISION, errno: null });
+  }
+
+  if (rows.every((row) => row.provenance.length === 0)) return;
+
+  // Link provenance by natural key, inside this transaction.
+  const inserted = await transaction.prepare(
+    `SELECT id, ${spec.identityColumns.join(', ')} FROM ${spec.table}
+     WHERE ${thisBatch}`
+  ).bind(...thisBatchValues).all<Record<string, string | number>>();
 
   const idByIdentity = new Map<string, number>();
   for (const row of inserted.results ?? []) {

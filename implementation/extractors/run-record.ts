@@ -1,5 +1,7 @@
 import type { DatabaseClient } from '../db';
 import { lockActiveInvestigation } from '../investigations/write-guard';
+import { errorCodes } from '../error-codes';
+import { FeatureBatchWriteError } from './feature-batch';
 
 interface ExtractorRunStart {
   investigationId: string;
@@ -131,4 +133,50 @@ export async function beginRun(
     return beginKeyedExtractorRun(db, { ...run, ingestJobId: run.ingestJobId, stepKey });
   }
   return { state: 'started', id: await beginExtractorRun(db, run) };
+}
+
+interface ExtractorRunFailure {
+  id: number;
+  investigationId: string;
+  inputCount: number | null;
+  outputCount: number | null;
+}
+
+/** A driver or application code that is safe to store. Anything else is dropped. */
+function failureCode(cause: unknown): string {
+  const code = cause instanceof FeatureBatchWriteError ? cause.driver.code : errorCodes(cause).code;
+  return /^[A-Za-z0-9_]{1,64}$/.test(code) ? code : 'internal_error';
+}
+
+/**
+ * Mark a running extractor run as failed (paper section 3.4).
+ *
+ * Pass the client that entered the runner, not the connection-scoped one: a
+ * failed ROLLBACK makes the scoped client refuse every later statement, and the
+ * run would stay `running`.
+ *
+ * The stored message is fixed text and a code. It never holds the text of the
+ * thrown error, which can quote a value (the rule in feature-batch.ts).
+ *
+ * This never throws, so the caller can throw its original error again.
+ */
+export async function recordExtractorRunFailure(
+  db: Pick<DatabaseClient, 'prepare'>,
+  run: ExtractorRunFailure,
+  cause: unknown
+): Promise<void> {
+  try {
+    await db.prepare(
+      `UPDATE extractor_runs SET
+         completed_at = ?, status = 'failed',
+         input_artifact_count = ?, output_feature_count = ?,
+         error_message = ?
+       WHERE id = ? AND investigation_id = ? AND status = 'running'`
+    ).bind(
+      new Date().toISOString(), run.inputCount, run.outputCount,
+      `Extractor run failed (${failureCode(cause)}).`, run.id, run.investigationId
+    ).run();
+  } catch (writeError) {
+    console.error('Extractor failure record not written:', JSON.stringify(errorCodes(writeError)));
+  }
 }

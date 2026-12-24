@@ -25,7 +25,7 @@
  * through to writePairFeature.
  */
 
-import { beginRun, extractorStepKey } from './run-record';
+import { beginRun, extractorStepKey, recordExtractorRunFailure } from './run-record';
 import { loadActiveSeedAccounts } from '../investigations/seeds';
 import {
   canonicalPlatformedPair,
@@ -117,12 +117,14 @@ export function runPairExtractors(
 ): Promise<PairExtractorRunResult[]> {
   // One connection for the whole call (#378). Each batch still commits in its
   // own transaction, and no transaction stays open between batches.
-  return withDatabaseConnection(env.DB, (db) => runPairExtractorsOnConnection({ ...env, DB: db }, options));
+  return withDatabaseConnection(env.DB, (db) => runPairExtractorsOnConnection({ ...env, DB: db }, options, env.DB));
 }
 
 async function runPairExtractorsOnConnection(
   env: PairRunnerEnv,
-  options: RunPairExtractorsOptions
+  options: RunPairExtractorsOptions,
+  /** The unscoped client, for the failure record (see recordExtractorRunFailure). */
+  enteringDb: DatabaseClient
 ): Promise<PairExtractorRunResult[]> {
   const manifest = new ManifestStore({
     bucket: env.ARCHIVE,
@@ -403,17 +405,12 @@ async function runPairExtractorsOnConnection(
         durationMs: Date.now() - startMs,
       });
     } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      const completedAt = new Date().toISOString();
-      await env.DB.prepare(
-        `UPDATE extractor_runs SET
-           completed_at = ?, status = 'failed',
-           input_artifact_count = ?, output_feature_count = ?,
-           error_message = ?
-         WHERE id = ? AND status = 'running'`
-      )
-        .bind(completedAt, pairCount, outputCount, message, extractorRunId)
-        .run();
+      await recordExtractorRunFailure(enteringDb, {
+        id: extractorRunId,
+        investigationId: options.investigationId,
+        inputCount: pairCount,
+        outputCount,
+      }, err);
       throw err;
     }
   }

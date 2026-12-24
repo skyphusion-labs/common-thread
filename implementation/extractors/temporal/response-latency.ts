@@ -11,7 +11,7 @@
  * Default investigations are dormant for this signal.
  */
 
-import { beginRun } from '../run-record';
+import { beginRun, recordExtractorRunFailure } from '../run-record';
 import { openArchiveStore } from '../../archive/store';
 import { ManifestStore } from '../../archive/manifest';
 import type { DatabaseClient } from '../../db';
@@ -192,12 +192,12 @@ export async function runResponseLatencyExtraction(
       .bind(new Date().toISOString(), entries.length, featuresWritten, extractorRunId)
       .run();
   } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    await env.DB.prepare(
-      `UPDATE extractor_runs SET completed_at = ?, status = 'failed', error_message = ? WHERE id = ? AND status = 'running'`
-    )
-      .bind(new Date().toISOString(), message, extractorRunId)
-      .run();
+    await recordExtractorRunFailure(env.DB, {
+      id: extractorRunId,
+      investigationId: options.investigationId,
+      inputCount: null,
+      outputCount: null,
+    }, err);
     throw err;
   }
 

@@ -6,7 +6,7 @@
  * provenance traced through event_feature_provenance.
  */
 
-import { beginRun, extractorStepKey } from './run-record';
+import { beginRun, extractorStepKey, recordExtractorRunFailure } from './run-record';
 import { loadActiveSeedAccounts } from '../investigations/seeds';
 import {
   canonicalPlatformedPair,
@@ -293,17 +293,12 @@ export async function runEngagementPairExtractors(
         durationMs: Date.now() - startMs,
       });
     } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      const completedAt = new Date().toISOString();
-      await env.DB.prepare(
-        `UPDATE extractor_runs SET
-           completed_at = ?, status = 'failed',
-           input_artifact_count = ?, output_feature_count = ?,
-           error_message = ?
-         WHERE id = ? AND status = 'running'`
-      )
-        .bind(completedAt, pairCount, outputCount, message, extractorRunId)
-        .run();
+      await recordExtractorRunFailure(env.DB, {
+        id: extractorRunId,
+        investigationId: options.investigationId,
+        inputCount: pairCount,
+        outputCount,
+      }, err);
       throw err;
     }
   }
