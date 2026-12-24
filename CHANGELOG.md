@@ -4,6 +4,10 @@
 
 Apply migration 0027 before you deploy the Worker (`docs/DEPLOYMENT.md`).
 
+- The stalled job recovery sweep updates each stale job by its primary key
+  (#549). Before, its job updates could wait for a locked job that was not
+  stale, and new jobs could wait behind them. The sweep still waits for a locked
+  live job that has a Workflow key salt, in the statement that deletes old salts.
 - Attribution reads the basis statements, the time bounds, the control flags,
   the language profile and the account sample sizes in one database transaction
   (#544). The last step reads the run list, the control flags and the language

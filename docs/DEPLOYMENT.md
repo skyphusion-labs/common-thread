@@ -420,6 +420,8 @@ crons = ["*/5 * * * *"]
 ```
 
 The recovery task fails jobs that remain queued for more than 30 minutes.
+One run fails at most 100 jobs for each job table and state. The next run takes
+the rest.
 Running jobs report a heartbeat every minute. The task uses the database clock
 to fail a running job after 15 minutes without a heartbeat. An older executor
 does not record a heartbeat. Its running jobs require operator review.

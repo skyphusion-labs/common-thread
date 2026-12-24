@@ -147,12 +147,21 @@ describe('#528 N8: every sweep statement runs, and the first error is the one th
     const left = [...faults];
     return {
       prepare: (sql) => {
-        const i = left.findIndex(([pattern]) => pattern.test(sql));
-        if (i >= 0) throw left.splice(i, 1)[0][1];
+        throwOnMatch(sql);
         return real.prepare(sql);
       },
-      withTransaction: (run) => real.withTransaction(run),
+      withTransaction: (run) => real.withTransaction((tx) => run({
+        ...tx,
+        prepare: (sql) => {
+          throwOnMatch(sql);
+          return tx.prepare(sql);
+        },
+      })),
     };
+    function throwOnMatch(sql: string): void {
+      const i = left.findIndex(([pattern]) => pattern.test(sql));
+      if (i >= 0) throw left.splice(i, 1)[0][1];
+    }
   }
 
   const boom = (text: string, code: string) => Object.assign(new Error(text), { code });
@@ -164,17 +173,17 @@ describe('#528 N8: every sweep statement runs, and the first error is the one th
     expect(await salts()).toEqual([]);
   });
 
-  it('a job UPDATE throws: the salts still go, and its error is thrown', async () => {
+  it('a job statement throws: the salts still go, and its error is thrown', async () => {
     const salts = await endedJobsWithSalt();
-    await expect(recoverStalledJobs(failing([/UPDATE ingest_jobs/, boom('update', 'ER_A')]))).rejects.toThrow('update');
+    await expect(recoverStalledJobs(failing([/SELECT job_id FROM ingest_jobs/, boom('update', 'ER_A')]))).rejects.toThrow('update');
     expect(await salts()).toEqual([]);
   });
 
-  it('a job UPDATE and a salt delete throw: the first error wins, the second is logged as codes only', async () => {
+  it('a job statement and a salt delete throw: the first error wins, the second is logged as codes only', async () => {
     const error = vi.spyOn(console, 'error').mockImplementation(() => {});
     try {
       await expect(recoverStalledJobs(failing(
-        [/UPDATE ingest_jobs/, boom('update', 'ER_A')],
+        [/SELECT job_id FROM ingest_jobs/, boom('update', 'ER_A')],
         [/DELETE h FROM workflow_key_handoffs/, boom('delete secret-value', 'ER_LOCK_DEADLOCK')]
       ))).rejects.toThrow('update');
       const logged = JSON.stringify(error.mock.calls);
@@ -191,5 +200,118 @@ describe('#528 N8: every sweep statement runs, and the first error is the one th
     expect(await salts()).toEqual(['ingest']);
     await recoverStalledJobs(testDb());
     expect(await salts()).toEqual([]);
+  });
+});
+
+/** A second connection that holds locks on one row until release() is called. */
+async function holdRow(table: string, jobId: string) {
+  const locked = Promise.withResolvers<void>();
+  const held = Promise.withResolvers<void>();
+  const done = testDb().withTransaction(async (tx) => {
+    await tx.prepare(`SELECT job_id FROM ${table} WHERE job_id = ? FOR UPDATE`).bind(jobId).all();
+    locked.resolve();
+    await held.promise;
+  });
+  await Promise.race([locked.promise, done]);
+  return async () => { held.resolve(); await done; };
+}
+
+async function addJob(
+  table: 'ingest_jobs' | 'attribution_jobs',
+  investigationId: string,
+  status: string,
+  createdAt: string,
+  heartbeat: string | null
+): Promise<string> {
+  const jobId = `recovery-lock-${crypto.randomUUID()}`;
+  const ingest = table === 'ingest_jobs';
+  await testDb().prepare(
+    `INSERT INTO ${table} (job_id, investigation_id, status, created_at, heartbeat_at${ingest ? ', provider' : ''})
+     VALUES (?, ?, ?, ?, ?${ingest ? ", 'twitter'" : ''})`
+  ).bind(jobId, investigationId, status, createdAt, heartbeat).run();
+  return jobId;
+}
+
+async function settlesWithin(work: Promise<unknown>, ms: number): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<boolean>((resolve) => { timer = setTimeout(resolve, ms, false); });
+  try {
+    return await Promise.race([work.then(() => true), late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
+
+describe('#549: the sweep does not wait for a live job', () => {
+  // Each held job is just inside its limit, so it is the first row past the
+  // range that the sweep reads in the status index.
+  it.each([
+    ['ingest_jobs', 'queued'], ['ingest_jobs', 'running'],
+    ['attribution_jobs', 'queued'], ['attribution_jobs', 'running'],
+  ] as const)('%s: a held live %s job stops neither the sweep nor a new job', async (table, status) => {
+    const db = testDb();
+    const investigationId = `recovery-held-${crypto.randomUUID()}`;
+    await createInvestigation(db, { id: investigationId });
+    const live = await addJob(table, investigationId, status,
+      minutesAgo(29), status === 'running' ? minutesAgo(14) : null);
+    const release = await holdRow(table, live);
+    let sweep: Promise<number> | undefined;
+    let added: Promise<string> | undefined;
+    try {
+      sweep = recoverStalledJobs(db);
+      const swept = await settlesWithin(sweep, 2_000);
+      // A sweep that waits also holds locks that a new job can wait for.
+      added = addJob(table, investigationId, 'queued', minutesAgo(0), null);
+      expect({ swept, added: await settlesWithin(added, 2_000) }).toEqual({ swept: true, added: true });
+    } finally {
+      await release();
+      await Promise.all([sweep, added]);
+    }
+  }, 30_000);
+
+  it.each([
+    ['ingest_jobs', 'running', 'reports progress', 'running'],
+    ['ingest_jobs', 'running', 'completes', 'completed'],
+    ['ingest_jobs', 'queued', 'is claimed', 'running'],
+    ['attribution_jobs', 'running', 'reports progress', 'running'],
+    ['attribution_jobs', 'queued', 'is claimed', 'running'],
+  ] as const)('%s: a stale %s job that %s after the read is not failed', async (table, status, event, after) => {
+    const real = testDb();
+    const investigationId = `recovery-race-${crypto.randomUUID()}`;
+    await createInvestigation(real, { id: investigationId });
+    const jobId = await addJob(table, investigationId, status,
+      minutesAgo(120), status === 'running' ? minutesAgo(60) : null);
+    let readSawJob = false;
+    // Change the job on a second connection, after the sweep read its id and
+    // before the sweep updates it.
+    const db: DatabaseClient = {
+      prepare: (sql) => real.prepare(sql),
+      withTransaction: async (run) => {
+        let ours = false;
+        const result = await real.withTransaction((tx) => run({
+          ...tx,
+          prepare: (sql) => {
+            ours = sql.includes(`FROM ${table} WHERE status = '${status}'`);
+            return tx.prepare(sql);
+          },
+        }));
+        const rows = (result as { results?: Array<{ job_id: string }> }).results ?? [];
+        if (ours && rows.some((row) => row.job_id === jobId)) {
+          readSawJob = true;
+          await testDb().prepare(
+            `UPDATE ${table} SET status = ?, heartbeat_at = ? WHERE job_id = ?`
+          ).bind(after, new Date().toISOString(), jobId).run();
+        }
+        return result;
+      },
+    };
+
+    await recoverStalledJobs(db);
+
+    expect(readSawJob, `the sweep read the job before it ${event}`).toBe(true);
+    expect(await real.prepare(`SELECT status, error_message FROM ${table} WHERE job_id = ?`).bind(jobId).first())
+      .toEqual({ status: after, error_message: null });
   });
 });
