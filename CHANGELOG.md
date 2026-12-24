@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The PDF renderer writes its temporary files in a private `mkdtemp` directory,
+  and the Twitter scrape test reads each fixture once (#530).
 - Test suites that never decode an image now load without the Rust image
   decoder build (#518). Before, any suite that reached `image-decode.ts`
   (the signing suite, through the Worker entrypoint) failed to load on a seat

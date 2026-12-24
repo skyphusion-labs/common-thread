@@ -18,7 +18,7 @@
  * matching SKIP_NAME (manifest / chain-of-custody sidecars) are ignored.
  */
 
-import { readFileSync, readdirSync, statSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { ManifestEntry } from '../../implementation/archive/types';
@@ -84,11 +84,13 @@ suite('twitter_scrapes Apify compatibility', () => {
 
     for (const file of scrapeFiles) {
       const filePath = join(SCRAPES_DIR, file);
-      if (statSync(filePath).size > MAX_BYTES) continue;
+      // Read once, then check the size of the bytes that were read.
+      const raw = readFileSync(filePath);
+      if (raw.byteLength > MAX_BYTES) continue;
 
       let data: unknown;
       try {
-        data = JSON.parse(readFileSync(filePath, 'utf8'));
+        data = JSON.parse(raw.toString('utf8'));
       } catch {
         summary.parseErrors.push(file);
         continue;

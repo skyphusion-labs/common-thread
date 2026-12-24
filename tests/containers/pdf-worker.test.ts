@@ -1,4 +1,7 @@
 import { once } from 'node:events';
+import { existsSync, statSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { basename, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, it, vi } from 'vitest';
 import { execFile } from 'node:child_process';
@@ -83,7 +86,13 @@ it.each(['wkhtmltopdf', 'gs'])('bounds the %s process and propagates a timeout',
   vi.stubEnv('PDFA_SRGB_ICC_PROFILE', fileURLToPath(import.meta.url));
   const timeoutError = Object.assign(new Error('synthetic timeout'), { killed: true, signal: 'SIGKILL' as const });
   const runProcess = vi.mocked(execFile);
-  runProcess.mockImplementation((file, _args, _options, callback) => {
+  let workDir = '';
+  let workDirMode = 0;
+  runProcess.mockImplementation((file, args, _options, callback) => {
+    if (file === 'wkhtmltopdf') {
+      workDir = dirname((args as string[]).at(-1) as string);
+      workDirMode = statSync(workDir).mode & 0o777;
+    }
     callback?.(file === timedOutProcess ? timeoutError : null, '', '');
     return {} as ReturnType<typeof execFile>;
   });
@@ -100,6 +109,11 @@ it.each(['wkhtmltopdf', 'gs'])('bounds the %s process and propagates a timeout',
         expect.any(Function),
       );
     }
+    // The render files live in a private directory, and a failure removes it.
+    expect(dirname(workDir)).toBe(tmpdir());
+    expect(basename(workDir)).toMatch(/^ct-packet-/);
+    expect(workDirMode).toBe(0o700);
+    expect(existsSync(workDir)).toBe(false);
   } finally {
     runProcess.mockReset();
     vi.unstubAllEnvs();
