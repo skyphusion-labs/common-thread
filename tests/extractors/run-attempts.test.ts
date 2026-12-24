@@ -218,8 +218,10 @@ async function rowOnlyIn(runId: number, f: Fixture, runner: Runner, account: str
   });
 }
 
-const begin = (f: Fixture, extractorName = 'synthetic', manifestHash = 'a'.repeat(64)) =>
-  beginKeyedExtractorRun(testDb(), {
+const begin = (
+  f: Fixture, extractorName = 'synthetic', manifestHash = 'a'.repeat(64), db: DatabaseClient = testDb()
+) =>
+  beginKeyedExtractorRun(db, {
     investigationId: f.id, ingestJobId: f.jobId, stepKey: `${STEP}:${extractorName}`, extractorName,
     extractorVersion: '1', manifestHash, startedAt: new Date().toISOString(),
   });
@@ -282,6 +284,107 @@ function hookedControlFlags(hook: () => Promise<unknown>): DatabaseClient {
     withTransaction: (run) => real.withTransaction(run),
   };
 }
+
+/** Two jobs in two investigations whose run rows are neighbours in the (job, step, attempt) index. */
+async function neighbours(): Promise<[Fixture, Fixture]> {
+  const pair: [Fixture, Fixture] = [await fixture({ artifacts: false }), await fixture({ artifacts: false })];
+  const prefix = `job_${crypto.randomUUID()}`;
+  for (const [index, f] of pair.entries()) {
+    const jobId = `${prefix}_${index}`;
+    await testDb().prepare('UPDATE ingest_jobs SET job_id = ? WHERE job_id = ?').bind(jobId, f.jobId).run();
+    f.jobId = jobId;
+  }
+  return pair;
+}
+
+/** Awaits `hook` before a statement that matches runs inside a transaction. */
+function before(pattern: RegExp, hook: (tx: Pick<DatabaseClient, 'prepare'>) => Promise<void>): DatabaseClient {
+  const real = testDb();
+  return {
+    prepare: (sql) => real.prepare(sql),
+    withTransaction: (run) => real.withTransaction((tx) => run({
+      ...tx,
+      prepare: (sql: string) => {
+        const statement = tx.prepare(sql);
+        if (!pattern.test(sql)) return statement;
+        const wrap = (inner: PreparedStatement): PreparedStatement => ({
+          bind: (...values) => wrap(inner.bind(...values)),
+          run: async () => { await hook(tx); return inner.run(); },
+          all: async () => { await hook(tx); return inner.all(); },
+          first: async (...args) => { await hook(tx); return inner.first(...args); },
+        });
+        return wrap(statement);
+      },
+    })),
+  };
+}
+
+describe('starts of jobs in two investigations, on two connections', () => {
+  it.each([
+    { name: 'a retry and a first attempt', retry: true, attempt: 2 },
+    { name: 'two first attempts', retry: false, attempt: 1 },
+  ])('$name do not deadlock', async ({ retry, attempt }) => {
+    const [a, b] = await neighbours();
+    if (retry) await begin(a);
+    // Each start waits here until both have done their reads and hold their locks.
+    let arrived = 0;
+    let open!: () => void;
+    const both = new Promise<void>((done) => { open = done; });
+    const db = before(/INSERT INTO extractor_runs/, async () => {
+      if (++arrived === 2) open();
+      await both;
+    });
+    const outcomes = await Promise.all([a, b].map((f) =>
+      begin(f, 'synthetic', 'a'.repeat(64), db).then((run) => run.state, (err: { code?: string }) => err.code)));
+    expect(arrived).toBe(2);
+    expect(outcomes).toEqual(['started', 'started']);
+    expect((await attempts(a, 'synthetic')).at(-1)).toMatchObject({ attempt, status: 'running' });
+    expect(await attempts(b, 'synthetic')).toMatchObject([{ attempt: 1, status: 'running' }]);
+  });
+
+  it('a completion locks run rows only, and no gap between them', async () => {
+    const f = await fixture({ artifacts: false });
+    const first = await begin(f);
+    await write(f, first.id, 'A');
+    const second = await begin(f);
+    // The locks of this connection only. The optimizer can choose either index, so read the locks themselves.
+    let modes: string[] = [];
+    await complete(f, second.id, {}, before(/UPDATE extractor_runs SET/, async (tx) => {
+      const { results } = await tx.prepare(
+        `SELECT LOCK_MODE AS mode FROM performance_schema.data_locks
+          WHERE THREAD_ID = PS_CURRENT_THREAD_ID() AND OBJECT_SCHEMA = DATABASE()
+            AND OBJECT_NAME = 'extractor_runs' AND LOCK_TYPE = 'RECORD'`
+      ).all<{ mode: string }>();
+      modes = (results ?? []).map((row) => row.mode);
+    }));
+    expect(modes).toEqual(['X,REC_NOT_GAP']);
+    expect(await activeOf('account_features', first.id)).toBe(0);
+  });
+
+  it('a retry takes the status from the locked row, not from the read that found it', async () => {
+    const f = await fixture({ artifacts: false });
+    const first = await begin(f);
+    // The failure record and the sweep change a run without the job lock.
+    const db = before(/SELECT id, attempt, status[^;]* FOR UPDATE/, async () => {
+      await testDb().prepare("UPDATE extractor_runs SET status = 'failed', error_message = 'swept' WHERE id = ?").bind(first.id).run();
+    });
+    await begin(f, 'synthetic', 'a'.repeat(64), db);
+    const rows = await attempts(f, 'synthetic');
+    expect(rows.map((r) => [r.attempt, r.status, r.error_message])).toEqual([[1, 'failed', 'swept'], [2, 'running', null]]);
+  });
+
+  it('a start that waited for the locks sees the attempt that committed before it', async () => {
+    const f = await fixture({ artifacts: false });
+    let waiting: Promise<unknown> | undefined;
+    const db = before(/INSERT INTO extractor_runs/, async () => {
+      waiting = begin(f);
+      await new Promise((done) => setTimeout(done, 500));
+    });
+    await begin(f, 'synthetic', 'a'.repeat(64), db);
+    await waiting;
+    expect((await attempts(f, 'synthetic')).map((r) => [r.attempt, r.status])).toEqual([[1, 'failed'], [2, 'running']]);
+  });
+});
 
 describe('N2, SM-13: a write under a run that ended', () => {
   it.each(RUNNERS)('$name writer adds no row', async (runner) => {

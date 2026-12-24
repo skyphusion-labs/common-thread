@@ -15,8 +15,9 @@ Apply migration 0027 before you deploy the Worker (`docs/DEPLOYMENT.md`).
   feature rows at once, so a retry that then failed left fewer active rows than
   before it. Now the retry adds a run row with the next `attempt` number and
   changes no feature row when it starts. An earlier feature row stays active until
-  the retry writes the same feature or ends. One transaction ends the run and
-  supersedes the earlier rows that are left.
+  the retry writes the same feature, or ends as `completed` or `partial`. One
+  transaction sets that status and supersedes the earlier rows that are left. A
+  retry that ends as `failed` supersedes only the features it wrote.
   - A feature write is refused when its extractor run is not `running`. The end
     of a run is refused when the run, its ingest job or its investigation is no
     longer active.

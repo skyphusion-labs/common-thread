@@ -65,6 +65,15 @@ export type KeyedExtractorRun =
  * No feature row changes here. A row of the earlier attempt stays active, and tied
  * to the record of that attempt (paper sections 3.4 and 8.1), until the new attempt
  * writes the same feature or completeExtractorRun ends the new attempt.
+ *
+ * The latest attempt is found with a plain read, and then locked by primary key.
+ * A locking read of the (job, step, attempt) index also locks the gap in which the
+ * new row goes. Starts of two jobs in two investigations can share that gap, and
+ * each insert then waits for the other: a deadlock. The plain read is safe because
+ * every insert of a keyed run holds the job lock. The two reads before it are
+ * locking reads, so it sees each attempt that committed before this transaction
+ * got the job lock. The status comes from the locked row: the failure record and
+ * the recovery sweep change it without the job lock.
  */
 export async function beginKeyedExtractorRun(
   db: DatabaseClient,
@@ -77,11 +86,15 @@ export async function beginKeyedExtractorRun(
     ).bind(run.ingestJobId, run.investigationId).first<{ status: string }>();
     if (job?.status !== 'running') throw new Error('Ingest job is no longer running.');
 
-    const latest = await transaction.prepare(
-      `SELECT id, attempt, status, input_artifact_count, output_feature_count FROM extractor_runs
+    const found = await transaction.prepare(
+      `SELECT id FROM extractor_runs
         WHERE ingest_job_id = ? AND step_key = ? AND investigation_id = ?
-        ORDER BY attempt DESC LIMIT 1 FOR UPDATE`
-    ).bind(run.ingestJobId, run.stepKey, run.investigationId).first<{
+        ORDER BY attempt DESC LIMIT 1`
+    ).bind(run.ingestJobId, run.stepKey, run.investigationId).first<{ id: number }>();
+    const latest = found && await transaction.prepare(
+      `SELECT id, attempt, status, input_artifact_count, output_feature_count FROM extractor_runs
+        WHERE id = ? AND investigation_id = ? FOR UPDATE`
+    ).bind(found.id, run.investigationId).first<{
       id: number; attempt: number; status: string;
       input_artifact_count: number | null; output_feature_count: number | null;
     }>();
@@ -120,6 +133,10 @@ export async function beginKeyedExtractorRun(
 /**
  * True when this step has a run row. Undefined key or job: false. The read runs
  * in a transaction, so it cannot come from the Hyperdrive cache.
+ *
+ * The read takes no lock. It does not see an attempt that has not committed its
+ * run row yet. Such an attempt can still write and complete later. Its feature
+ * rows then name its own run, so their record is correct.
  */
 export async function hasKeyedExtractorRun(
   db: DatabaseClient,
@@ -255,6 +272,11 @@ export async function completeExtractorRun(
  * Supersede what the earlier attempts of a step left active, except the rows of
  * the unread accounts. Returns the number of rows kept, or null when the step
  * has no earlier attempt.
+ *
+ * The earlier attempts are found with a plain read. The caller holds the job lock,
+ * which every start and every feature write of this job takes, so no attempt is
+ * added and no earlier attempt can write. A locking read of the index range would
+ * also block the start of a job in another investigation.
  */
 async function supersedeEarlierAttempts(
   transaction: TransactionHandle,
@@ -266,7 +288,7 @@ async function supersedeEarlierAttempts(
 ): Promise<number | null> {
   const earlier = await transaction.prepare(
     `SELECT id FROM extractor_runs
-      WHERE ingest_job_id = ? AND step_key = ? AND investigation_id = ? AND attempt < ? FOR UPDATE`
+      WHERE ingest_job_id = ? AND step_key = ? AND investigation_id = ? AND attempt < ?`
   ).bind(ingestJobId, stepKey, investigationId, attempt).all<{ id: number }>();
   const runIds = (earlier.results ?? []).map(({ id }) => id);
   if (runIds.length === 0) return null;
