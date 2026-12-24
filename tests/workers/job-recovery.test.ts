@@ -184,7 +184,7 @@ describe('#528 N8: every sweep statement runs, and the first error is the one th
     try {
       await expect(recoverStalledJobs(failing(
         [/SELECT job_id FROM ingest_jobs/, boom('update', 'ER_A')],
-        [/DELETE h FROM workflow_key_handoffs/, boom('delete secret-value', 'ER_LOCK_DEADLOCK')]
+        [/ORDER BY h\.created_at/, boom('delete secret-value', 'ER_LOCK_DEADLOCK')]
       ))).rejects.toThrow('update');
       const logged = JSON.stringify(error.mock.calls);
       expect(logged).toContain('ER_LOCK_DEADLOCK');
@@ -233,7 +233,7 @@ describe('#528 N8: every sweep statement runs, and the first error is the one th
       "FROM attribution_jobs WHERE status = 'queued'",
       "FROM attribution_jobs WHERE status = 'running'",
       'FROM extractor_runs r JOIN ingest_jobs',
-      'DELETE h FROM workflow_key_handoffs',
+      'ORDER BY h.created_at',
     ]) {
       expect(seen.some((sql) => sql.includes(later)), later).toBe(true);
     }
@@ -242,8 +242,9 @@ describe('#528 N8: every sweep statement runs, and the first error is the one th
 
   it('the salt delete of one kind throws: the other kind still loses its salts', async () => {
     const salts = await endedJobsWithSalt();
-    await expect(recoverStalledJobs(failing([/DELETE h FROM workflow_key_handoffs/, boom('delete', 'ER_A')]))).rejects.toThrow('delete');
-    expect(await salts()).toEqual(['ingest']);
+    await expect(recoverStalledJobs(failing([/ORDER BY h\.created_at/, boom('delete', 'ER_A')]))).rejects.toThrow('delete');
+    // The ingest salt can be gone too: a sweep of another test file can delete it at any time.
+    expect(await salts()).not.toContain('attribution');
     await recoverStalledJobs(testDb());
     expect(await salts()).toEqual([]);
   });

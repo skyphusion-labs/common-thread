@@ -32,7 +32,7 @@
  * "Workflow instance state").
  */
 
-import { isTransactionHandle, type DatabaseClient, type TransactionHandle } from '../db';
+import { isTransactionHandle, withDatabaseConnection, type DatabaseClient, type TransactionHandle } from '../db';
 import { runAllThenThrowFirst } from '../error-codes';
 import { InvestigationAccessError } from '../investigations/access';
 import { exportInvestigationKeyBytes } from './investigation-key';
@@ -53,6 +53,8 @@ const JOB_TABLE: Record<WorkflowKind, string> = {
 export const HANDOFF_STALE_HEARTBEAT_MS = 15 * 60_000;
 /** Upper bound for a salt row, whatever the job says. */
 export const HANDOFF_MAX_AGE_MS = 72 * 60 * 60_000;
+/** Most salts of one kind that one sweep run deletes. */
+export const HANDOFF_SWEEP_BATCH_SIZE = 100;
 /** A wrapping secret shorter than this is refused. */
 export const MIN_WRAPPING_SECRET_LENGTH = 32;
 
@@ -259,27 +261,51 @@ export async function deleteWorkflowKeyHandoffsForInvestigation(
  * older than HANDOFF_MAX_AGE_MS. The recovery sweep calls this so a job that
  * ended through a path with no hook (a terminated instance, a crashed Worker)
  * still loses its salt. A running job with a stale heartbeat is failed by the
- * same sweep first, so it falls under "not queued". The two kinds are
- * independent: a throw on one does not keep the salts of the other.
+ * same sweep first, so it falls under "not queued".
+ *
+ * No statement here locks a job row (#555). A job that completes holds its job
+ * row and then deletes its salt, so a DELETE that locked the salt and then read
+ * the job row with a lock deadlocked with it. The job ids come from a plain read
+ * in a transaction (not from the Hyperdrive cache). Each salt is then checked
+ * again with a plain read and deleted by its primary key, in its own
+ * transaction. An ended job does not become live again: only a queued job is
+ * claimed, and no statement sets an existing job to queued or running from
+ * another state.
+ *
+ * One run deletes at most HANDOFF_SWEEP_BATCH_SIZE salts of each kind, oldest
+ * first. Only salts to delete are selected, so later runs take the rest. A
+ * failed delete skips the later salts of its kind until the next run. The two
+ * kinds are independent: a throw on one does not keep the salts of the other.
  */
 export async function deleteEndedWorkflowKeyHandoffs(
-  db: Pick<DatabaseClient, 'prepare'>,
+  db: DatabaseClient,
   now: Date = new Date()
 ): Promise<number> {
   const tooOld = new Date(now.getTime() - HANDOFF_MAX_AGE_MS).toISOString();
   let deleted = 0;
   const kinds = Object.keys(JOB_TABLE) as WorkflowKind[];
-  await runAllThenThrowFirst('Another Workflow key salt delete failed:', kinds.map((kind) => async () => {
-    const result = await db.prepare(
-      `DELETE h FROM workflow_key_handoffs h
-        WHERE h.workflow_kind = ?
-          AND (h.created_at < ?
-            OR NOT EXISTS (
-              SELECT 1 FROM ${JOB_TABLE[kind]} j
-               WHERE j.job_id = h.job_id
-                 AND (j.status = 'queued' OR (j.status = 'running' AND j.heartbeat_at IS NOT NULL))))`
-    ).bind(kind, tooOld).run();
-    deleted += result.meta.changes;
-  }));
+  await runAllThenThrowFirst('Another Workflow key salt delete failed:', kinds.map((kind) => () =>
+    withDatabaseConnection(db, async (scoped) => {
+      const unneeded = `h.workflow_kind = ?
+        AND (h.created_at < ?
+          OR NOT EXISTS (
+            SELECT 1 FROM ${JOB_TABLE[kind]} j
+             WHERE j.job_id = h.job_id
+               AND (j.status = 'queued' OR (j.status = 'running' AND j.heartbeat_at IS NOT NULL))))`;
+      const { results } = await scoped.withTransaction((tx) => tx.prepare(
+        `SELECT h.job_id FROM workflow_key_handoffs h WHERE ${unneeded}
+          ORDER BY h.created_at, h.job_id LIMIT ${HANDOFF_SWEEP_BATCH_SIZE}`
+      ).bind(kind, tooOld).all<{ job_id: string }>());
+      for (const { job_id } of results ?? []) {
+        deleted += await scoped.withTransaction(async (tx) => {
+          const still = await tx.prepare(
+            `SELECT h.job_id FROM workflow_key_handoffs h WHERE h.job_id = ? AND ${unneeded}`
+          ).bind(job_id, kind, tooOld).first();
+          if (!still) return 0;
+          const result = await tx.prepare('DELETE FROM workflow_key_handoffs WHERE job_id = ?').bind(job_id).run();
+          return result.meta.changes;
+        });
+      }
+    })));
   return deleted;
 }

@@ -117,8 +117,7 @@ async function failStaleJobs(db: DatabaseClient, table: JobTable, rule: StaleRul
  * fails the stale jobs of one table in one state. A failed UPDATE skips the
  * later ids of its task until the next run. The salt
  * delete stays last, after the stale jobs were failed. No transaction holds two
- * of the writes: the salt delete takes salt rows and then reads job rows, the
- * reverse of a completing job.
+ * of the writes, and the salt delete locks no job row (#555).
  */
 export async function recoverStalledJobs(db: DatabaseClient, now = new Date()): Promise<number> {
   const completedAt = now.toISOString();

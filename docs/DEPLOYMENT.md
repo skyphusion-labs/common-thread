@@ -425,7 +425,8 @@ crons = ["*/5 * * * *"]
 
 The recovery task fails jobs that remain queued for more than 30 minutes.
 One run fails at most 100 jobs for each job table and state. Later runs take
-the rest.
+the rest. One run also deletes at most 100 key salts of each job kind, oldest
+first.
 Running jobs report a heartbeat every minute. The task uses the database clock
 to fail a running job after 15 minutes without a heartbeat. An older executor
 does not record a heartbeat. Its running jobs require operator review.
