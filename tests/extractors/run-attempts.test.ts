@@ -344,6 +344,35 @@ function before(pattern: RegExp, hook: (tx: Pick<DatabaseClient, 'prepare'>) => 
   };
 }
 
+/**
+ * Start a run of `f` while the transaction `holder` is open. 'waited' means that
+ * MySQL reported a lock wait of the start on a lock of `holder`. A slow start,
+ * or a wait on a lock of another test file, is not 'waited'.
+ */
+async function startWhile(holder: Pick<DatabaseClient, 'prepare'>, f: Fixture): Promise<'started' | 'waited'> {
+  const own = await holder.prepare(
+    `SELECT ENGINE_TRANSACTION_ID AS id FROM performance_schema.data_locks
+      WHERE THREAD_ID = PS_CURRENT_THREAD_ID() AND LOCK_TYPE = 'TABLE' LIMIT 1`
+  ).first<{ id: number }>();
+  let thread: number | undefined;
+  let outcome: { error?: unknown } | undefined;
+  void begin(f, 'synthetic', 'a'.repeat(64), before(/./, async (tx) => {
+    thread ??= (await tx.prepare('SELECT PS_CURRENT_THREAD_ID() AS id').first<{ id: number }>())?.id;
+  })).then(() => { outcome = {}; }, (error: unknown) => { outcome = { error }; });
+  while (!outcome) {
+    if (thread !== undefined) {
+      const waits = await testDb().prepare(
+        `SELECT COUNT(*) AS c FROM performance_schema.data_lock_waits
+          WHERE REQUESTING_THREAD_ID = ? AND BLOCKING_ENGINE_TRANSACTION_ID = ?`
+      ).bind(thread, own?.id).first<{ c: number }>();
+      if (Number(waits?.c) > 0) return 'waited';
+    }
+    await new Promise((done) => setTimeout(done, 10));
+  }
+  if (outcome.error) throw outcome.error;
+  return 'started';
+}
+
 describe('starts of jobs in two investigations, on two connections', () => {
   it.each([
     { name: 'a retry and a first attempt', retry: true, attempt: 2 },
@@ -381,40 +410,25 @@ describe('starts of jobs in two investigations, on two connections', () => {
     expect(await activeOf('account_features', first.id)).toBe(0);
   });
 
+  // The lock is found and used in one transaction: other test files write to the
+  // table, so the page of a row can change after a commit.
   it('the lock on the end of the previous page blocks no start in another investigation', async () => {
     const f = await fixture({ artifacts: false });
     const other = await fixture({ artifacts: false });
-    // Add large run rows until the lock read of the newest one also locks the previous page end.
-    let id = 0;
-    let found = false;
-    for (let attempt = 1; attempt <= 60 && !found; attempt++) {
+    // Complete large run rows until the lock read of one also locks the previous page end.
+    let start: 'started' | 'waited' | undefined;
+    for (let attempt = 1; attempt <= 100 && start === undefined; attempt++) {
       const inserted = await testDb().prepare(
         `INSERT INTO extractor_runs (investigation_id, ingest_job_id, step_key, attempt, extractor_name,
            extractor_version, manifest_hash_at_run, started_at, status, configuration_json)
          VALUES (?, ?, ?, ?, 'synthetic', '1', 'h', ?, 'running', ?)`
-      ).bind(f.id, f.jobId, STEP, attempt, new Date().toISOString(), 'c'.repeat(1500)).run();
-      id = inserted.meta.last_row_id as number;
-      found = await testDb().withTransaction(async (tx) => {
-        await tx.prepare('SELECT id FROM extractor_runs WHERE id = ? AND investigation_id = ? FOR UPDATE')
-          .bind(id, f.id).first();
-        return (await runLocks(tx)).includes(PREVIOUS_PAGE_END);
-      });
+      ).bind(f.id, f.jobId, STEP, attempt, new Date().toISOString(), 'c'.repeat(5000)).run();
+      await complete(f, inserted.meta.last_row_id as number, {}, before(/UPDATE extractor_runs SET/, async (tx) => {
+        if ((await runLocks(tx)).includes(PREVIOUS_PAGE_END)) start = await startWhile(tx, other);
+      }));
     }
-    expect(found).toBe(true);
-    let locks: string[] = [];
-    let start: unknown;
-    await complete(f, id, {}, before(/UPDATE extractor_runs SET/, async (tx) => {
-      locks = await runLocks(tx);
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      start = await Promise.race([
-        begin(other).then(() => 'started'),
-        new Promise((resolve) => { timer = setTimeout(resolve, 3_000, 'waited'); }),
-      ]);
-      clearTimeout(timer);
-    }));
-    expect(locks).toContain(PREVIOUS_PAGE_END);
     expect(start).toBe('started');
-  });
+  }, 60_000);
 
   it('a retry takes the status from the locked row, not from the read that found it', async () => {
     const f = await fixture({ artifacts: false });
