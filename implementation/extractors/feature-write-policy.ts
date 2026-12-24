@@ -11,17 +11,24 @@
 
 import type { DatabaseClient } from '../db';
 import { lockIngestWrite } from '../ingest/jobs';
+import { lockRunningExtractorRun } from './run-lock';
 
-/** Publish a §6.1.2 replacement and its §8.1 provenance together. */
+/**
+ * Publish a §6.1.2 replacement and its §8.1 provenance together. Refused, with
+ * nothing written, when the extractor run is not `running` (#543): a late writer
+ * of an ended or replaced attempt cannot add a row.
+ */
 export async function withFeatureWriteTransaction(
   db: DatabaseClient,
   investigationId: string,
   ingestJobId: string | undefined,
+  extractorRunId: number,
   write: (transaction: Pick<DatabaseClient, 'prepare'>) => Promise<void>
 ): Promise<void> {
   await db.withTransaction(async (transaction) => {
     // Paper §3.1: serialize feature writes with seal and purge.
     await lockIngestWrite(transaction, investigationId, undefined, ingestJobId);
+    await lockRunningExtractorRun(transaction, investigationId, ingestJobId, extractorRunId);
     await write(transaction);
   });
 }

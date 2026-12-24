@@ -11,7 +11,10 @@
  * Default investigations are dormant for this signal.
  */
 
-import { beginRun, recordExtractorRunFailure } from '../run-record';
+import {
+  beginRun, completeExtractorRun, extractorStepKey, hasKeyedExtractorRun, recordExtractorRunFailure,
+  type UnreadAccount,
+} from '../run-record';
 import { openArchiveStore } from '../../archive/store';
 import { ManifestStore } from '../../archive/manifest';
 import type { DatabaseClient } from '../../db';
@@ -65,7 +68,14 @@ export async function runResponseLatencyExtraction(
     column: 'investigations.metadata_json',
   });
   const triggers = parseTriggeringEvents(metadataPlain);
-  if (triggers.length === 0) {
+  const stepKey = extractorStepKey(options.stepKey, ACCOUNT_RUNNER_NAME);
+  // With no triggers there is nothing to extract. But an earlier attempt of this
+  // step can have a run and active rows from a time when there were triggers.
+  // Then this attempt begins and completes, which ends the earlier one (#543).
+  if (
+    triggers.length === 0 &&
+    !(await hasKeyedExtractorRun(env.DB, options.investigationId, options.ingestJobId, stepKey))
+  ) {
     return { featuresWritten: 0, extractorRunId: 0 };
   }
 
@@ -89,17 +99,19 @@ export async function runResponseLatencyExtraction(
     extractorVersion: ACCOUNT_RUNNER_VERSION,
     manifestHash,
     startedAt,
-  }, options.stepKey === undefined ? undefined : `${options.stepKey}:${ACCOUNT_RUNNER_NAME}`);
+  }, stepKey);
   if (begun.state === 'done') {
     return { featuresWritten: begun.outputFeatureCount, extractorRunId: begun.id };
   }
   const extractorRunId = begun.id;
 
   const archive = openArchiveStore(env.ARCHIVE, options.investigationId, options.encKey);
-  const entries = snapshot.entries;
+  const entries = triggers.length === 0 ? [] : snapshot.entries;
 
   const filter = options.accountFilter ? new Set(options.accountFilter) : null;
   let featuresWritten = 0;
+  let inputCount = 0;
+  const unread: UnreadAccount[] = [];
 
   try {
     for (const entry of entries) {
@@ -113,7 +125,11 @@ export async function runResponseLatencyExtraction(
       // getForEntry resolves the storage extension from the entry's
       // mimeType so writer '.json' objects are found (#108).
       const artifact = await archive.getForEntry(entry);
-      if (!artifact) continue;
+      if (!artifact) {
+        unread.push({ platform: inferPlatform(entry), account });
+        continue;
+      }
+      inputCount++;
 
       const tweets = parseTimelineBytes(artifact.bytes);
       const latencies = computeLatenciesForAccount(tweets, triggers);
@@ -133,7 +149,7 @@ export async function runResponseLatencyExtraction(
       const extractedAt = new Date().toISOString();
       const confidence = latencies.length === 0 ? 'insufficient' : 'sufficient';
 
-      await withFeatureWriteTransaction(env.DB, options.investigationId, options.ingestJobId, async (transaction) => {
+      await withFeatureWriteTransaction(env.DB, options.investigationId, options.ingestJobId, extractorRunId, async (transaction) => {
         await prepareAccountFeatureWrite(
           transaction,
           {
@@ -184,19 +200,20 @@ export async function runResponseLatencyExtraction(
       featuresWritten++;
     }
 
-    await env.DB.prepare(
-      `UPDATE extractor_runs SET completed_at = ?, status = 'completed',
-         input_artifact_count = ?, output_feature_count = ?
-       WHERE id = ? AND status = 'running'`
-    )
-      .bind(new Date().toISOString(), entries.length, featuresWritten, extractorRunId)
-      .run();
+    await completeExtractorRun(env.DB, {
+      id: extractorRunId,
+      investigationId: options.investigationId,
+      ingestJobId: options.ingestJobId,
+      inputCount,
+      outputCount: featuresWritten,
+      unread,
+    });
   } catch (err) {
     await recordExtractorRunFailure(env.DB, {
       id: extractorRunId,
       investigationId: options.investigationId,
-      inputCount: null,
-      outputCount: null,
+      inputCount,
+      outputCount: featuresWritten,
     }, err);
     throw err;
   }

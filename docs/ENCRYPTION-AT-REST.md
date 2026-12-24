@@ -236,11 +236,20 @@ Idempotency (a retried or replayed step writes nothing twice):
   on purge, so a key is no licence after either, and a later use of the id
   starts clean. Without a coordinator binding the job refuses.
 - **MySQL:** seeds are keyed by identity. An extractor run is keyed by
-  (job, step, extractor) (migration 0024): a replay skips a completed run, and
-  for an unfinished run it supersedes that run's feature rows and redoes it, so
-  the active rows equal a clean run. Superseded rows of a failed attempt stay as
-  history (paper §8.1: a replay supersedes rows and does not delete them). Purging
-  an investigation deletes its rows.
+  (job, step, extractor, attempt) (migrations 0024 and 0027): a replay skips a
+  completed run. For an unfinished run it marks that attempt `failed` and starts
+  a new attempt with its own run row, manifest hash and start time. That start
+  changes no feature row. Each row the new attempt writes supersedes the earlier
+  row of the same feature, and the transaction that ends the attempt as
+  `completed` or `partial` supersedes what is left of the earlier attempts. So
+  after a completed run the active rows equal a clean run. A `partial` run keeps
+  the rows that are left for each account with an artifact it could not read, and
+  its message states how many. If the job stops first, that last step does not
+  occur, and active rows of more than one attempt can stay. Each row names the
+  attempt that wrote it. A write through an attempt that ended is refused.
+  Superseded rows stay as history (paper §8.1: a replay
+  supersedes rows and does not delete them). Purging an investigation deletes its
+  rows.
 - **R2:** artifacts are content-addressed, so a replayed put writes the same key.
 
 The job's clock is its creation time, fixed at claim, so a replay stamps the

@@ -2,12 +2,30 @@
 
 ## Unreleased
 
+Apply migration 0027 before you deploy the Worker (`docs/DEPLOYMENT.md`).
+
 - Attribution reads the basis statements, the time bounds, the control flags,
   the language profile and the account sample sizes in one database transaction
   (#544). The last step reads the run list, the control flags and the language
   profile in one transaction. A plain read can come from the Hyperdrive cache.
   A change after these reads and before a later write is still possible. The
   signals of each pair are still read with plain reads.
+- Each try of an ingest Workflow step has its own extractor run row (#543,
+  #539). Before, a retry reset the row of the first try and superseded its
+  feature rows at once, so a retry that then failed left fewer active rows than
+  before it. Now the retry adds a run row with the next `attempt` number and
+  changes no feature row when it starts. An earlier feature row stays active until
+  the retry writes the same feature, or ends as `completed` or `partial`. One
+  transaction sets that status and supersedes the earlier rows that are left. A
+  retry that ends as `failed` supersedes only the features it wrote.
+  - A feature write is refused when its extractor run is not `running`. The end
+    of a run is refused when the run, its ingest job or its investigation is no
+    longer active.
+  - A retry that ends `partial` keeps the rows that are left of each account with an
+    artifact it could not read. The message of the run states how many rows.
+  - The response latency pass now ends `partial` when an artifact is missing.
+    Before, it skipped the artifact and ended `completed`. Its input count is now
+    the number of artifacts it read, not the number of manifest entries.
 
 ## v0.9.1
 

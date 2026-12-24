@@ -6,7 +6,7 @@
  * provenance traced through event_feature_provenance.
  */
 
-import { beginRun, extractorStepKey, recordExtractorRunFailure } from './run-record';
+import { beginRun, completeExtractorRun, extractorStepKey, recordExtractorRunFailure } from './run-record';
 import { loadActiveSeedAccounts } from '../investigations/seeds';
 import {
   canonicalPlatformedPair,
@@ -44,8 +44,8 @@ export interface RunEngagementPairExtractorsOptions {
 
   /**
    * Names this call inside an ingest Workflow step (#379). With it, each extractor's run is
-   * keyed (`<stepKey>:<extractor>`): a replayed step skips a completed run and redoes an
-   * unfinished one without active duplicates. Omit it for the inline path.
+   * keyed (`<stepKey>:<extractor>`): a replayed step skips a completed run and starts a new
+   * attempt for an unfinished one (#543). Omit it for the inline path.
    */
   stepKey?: string;
   accountFilter?: string[];
@@ -197,7 +197,13 @@ export async function runEngagementPairExtractors(
       });
 
       if (ready.length < 2) {
-        await markRunCompleted(env.DB, extractorRunId, 0, 0, new Date().toISOString());
+        await completeExtractorRun(env.DB, {
+          id: extractorRunId,
+          investigationId: options.investigationId,
+          ingestJobId: options.ingestJobId,
+          inputCount: 0,
+          outputCount: 0,
+        });
         results.push({
           extractorName: extractor.name,
           extractorVersion: extractor.version,
@@ -280,8 +286,13 @@ export async function runEngagementPairExtractors(
         }
       }
 
-      const completedAt = new Date().toISOString();
-      await markRunCompleted(env.DB, extractorRunId, pairCount, outputCount, completedAt);
+      await completeExtractorRun(env.DB, {
+        id: extractorRunId,
+        investigationId: options.investigationId,
+        ingestJobId: options.ingestJobId,
+        inputCount: pairCount,
+        outputCount,
+      });
 
       results.push({
         extractorName: extractor.name,
@@ -422,7 +433,7 @@ async function writePairFeature(
   });
   const extractedAt = new Date().toISOString();
 
-  await withFeatureWriteTransaction(db, params.investigationId, params.ingestJobId, async (transaction) => {
+  await withFeatureWriteTransaction(db, params.investigationId, params.ingestJobId, params.extractorRunId, async (transaction) => {
     await preparePairFeatureWrite(
       transaction,
       {
@@ -497,22 +508,4 @@ async function loadSeedControlFlags(
     out.set(row.account_identifier, row.is_control === 1);
   }
   return out;
-}
-
-async function markRunCompleted(
-  db: DatabaseClient,
-  extractorRunId: number,
-  inputCount: number,
-  outputCount: number,
-  completedAt: string
-): Promise<void> {
-  await db
-    .prepare(
-      `UPDATE extractor_runs SET
-         completed_at = ?, status = 'completed',
-         input_artifact_count = ?, output_feature_count = ?
-       WHERE id = ? AND status = 'running'`
-    )
-    .bind(completedAt, inputCount, outputCount, extractorRunId)
-    .run();
 }

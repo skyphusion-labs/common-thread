@@ -307,6 +307,33 @@ new Worker refuses it at its next step, the job ends as `failed`, and the rows i
 already wrote stay. Start attribution again. To avoid this, wait until no
 attribution job is running before you deploy.
 
+### Extractor run attempts (#543)
+
+Apply migration 0027 before you deploy the Worker. It adds
+`extractor_runs.attempt` (existing rows get 1) and puts it in the unique key
+`uniq_extractor_runs_job_step`. The Worker reads and writes this column, so it
+must not run before the migration. The previous Worker (v0.9.1) runs on the new
+schema: it does not name the column, and its rows get attempt 1.
+
+Wait until no ingest job is queued or running before you deploy. During a
+deploy, a step that still runs on the previous Worker does not check its run
+before it writes a feature row.
+
+Rollback to v0.9.1: do not undo the migration. v0.9.1 expects one row for each
+ingest job and step key, and its lookup has no order. When it retries a step that
+has more than one attempt row, it can take an earlier attempt. It then resets
+that row, supersedes only the rows of that attempt, and does the step again. Rows
+of the other attempts can stay active, and the record of the reset attempt loses
+its first manifest hash and start time. v0.9.1 does this lookup only for a job
+that is running, so wait until no ingest job is queued or running before you roll
+back:
+
+```sql
+SELECT COUNT(*) FROM ingest_jobs WHERE status IN ('queued', 'running');
+```
+
+Ended jobs keep all their attempt rows, and v0.9.1 does not change them.
+
 ### Manifest hash at seal (#511)
 
 Apply migration 0025 before you deploy the Worker. It adds

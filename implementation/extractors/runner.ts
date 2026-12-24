@@ -11,7 +11,7 @@
  * should produce the same feature rows (modulo timestamps).
  */
 
-import { beginRun, extractorStepKey, recordExtractorRunFailure } from './run-record';
+import { beginRun, completeExtractorRun, extractorStepKey, recordExtractorRunFailure, type UnreadAccount } from './run-record';
 import { openArchiveStore } from '../archive/store';
 import { ManifestStore } from '../archive/manifest';
 import { withDatabaseConnection, type DatabaseClient } from '../db';
@@ -34,8 +34,8 @@ export interface RunAccountExtractorsOptions {
 
   /**
    * Names this call inside an ingest Workflow step (#379). With it, each extractor's run is
-   * keyed (`<stepKey>:<extractor>`): a replayed step skips a completed run and redoes an
-   * unfinished one without active duplicates. Omit it for the inline path.
+   * keyed (`<stepKey>:<extractor>`): a replayed step skips a completed run and starts a new
+   * attempt for an unfinished one (#543). Omit it for the inline path.
    */
   stepKey?: string;
 
@@ -81,7 +81,7 @@ export interface ExtractorRunResult {
  *      b. Call extract() to produce feature rows.
  *      c. Write each feature row to account_features.
  *      d. Write provenance rows to account_feature_provenance.
- *   3. Update the extractor_runs row to status='completed' with counts.
+ *   3. End the run as completed or partial with counts (completeExtractorRun).
  *
  * If any step fails, the extractor_runs row is marked status='failed'
  * with an error message. Partial work is preserved (rows already written
@@ -149,7 +149,7 @@ async function runAccountExtractorsOnConnection(
     let inputCount = 0;
     let outputCount = 0;
     let unknownPlatformCount = 0;
-    let missingArtifactCount = 0;
+    const unread: UnreadAccount[] = [];
 
     try {
       for (const entry of entries) {
@@ -171,7 +171,7 @@ async function runAccountExtractorsOnConnection(
         if (!artifact) {
           // Entry passed the extractor filter but its artifact is absent
           // from the archive: a real archive/key error, not a silent skip.
-          missingArtifactCount++;
+          unread.push({ platform: inferPlatform(entry), account: entry.account });
           continue;
         }
 
@@ -206,31 +206,20 @@ async function runAccountExtractorsOnConnection(
         });
       }
 
-      const completedAt = new Date().toISOString();
-      const configurationJson =
-        unknownPlatformCount > 0
-          ? JSON.stringify({ ...runConfiguration, unknown_platform_artifact_count: unknownPlatformCount })
-          : null;
-      // A miss on a filter-passing entry means an artifact the manifest
-      // lists as present is not in the archive (#108). Surface it loudly:
-      // mark the run 'partial' and record the count, instead of completing
-      // silently with fewer inputs, so a 100% silent feature loss cannot
-      // recur unnoticed.
-      const runStatus = missingArtifactCount > 0 ? 'partial' : 'completed';
-      const missingNote =
-        missingArtifactCount > 0
-          ? `${missingArtifactCount} artifact(s) referenced by the manifest were not found in the archive (possible archive key mismatch)`
-          : null;
-      await env.DB.prepare(
-        `UPDATE extractor_runs SET
-           completed_at = ?, status = ?,
-           input_artifact_count = ?, output_feature_count = ?,
-           configuration_json = COALESCE(?, configuration_json),
-           error_message = ?
-         WHERE id = ? AND status = 'running'`
-      )
-        .bind(completedAt, runStatus, inputCount, outputCount, configurationJson, missingNote, extractorRunId)
-        .run();
+      // A miss on a filter-passing entry means an artifact the manifest lists as
+      // present is not in the archive (#108). The run ends `partial` with the
+      // count, so a silent feature loss cannot go unnoticed.
+      await completeExtractorRun(env.DB, {
+        id: extractorRunId,
+        investigationId: options.investigationId,
+        ingestJobId: options.ingestJobId,
+        inputCount,
+        outputCount,
+        configuration: unknownPlatformCount > 0
+          ? { ...runConfiguration, unknown_platform_artifact_count: unknownPlatformCount }
+          : undefined,
+        unread,
+      });
 
       results.push({
         extractorName: extractor.name,

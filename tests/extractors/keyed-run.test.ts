@@ -1,6 +1,6 @@
 /**
- * Keyed extractor runs (#379, PR B2, migration 0024): a Workflow step that is
- * replayed finds its run row. Real MySQL. Synthetic data only.
+ * Keyed extractor runs (#379, #543; migrations 0024 and 0027): a Workflow step
+ * that is replayed finds its latest attempt. Real MySQL. Synthetic data only.
  */
 import { describe, expect, it } from 'vitest';
 import { beginKeyedExtractorRun } from '../../implementation/extractors/run-record';
@@ -61,28 +61,32 @@ describe('beginKeyedExtractorRun', () => {
     expect(await s.start()).toMatchObject({ state: 'done', status: 'partial' });
   });
 
-  it('an unfinished run keeps its id, supersedes its feature rows (never deletes), and starts again', async () => {
+  it.each(['running', 'failed'])('a %s run stays as it was written, and a new attempt starts', async (status) => {
     const s = await setup();
     const first = await s.start();
     await s.feature(first.id, 'f1');
     await s.feature(first.id, 'f2');
+    if (status === 'failed') await s.mark(first.id, 'failed');
     const again = await s.start();
-    expect(again).toEqual({ state: 'started', id: first.id });
-    expect(await s.runCount()).toBe(1);
-    expect(await s.active(first.id)).toBe(0);
-    expect(await s.total(first.id)).toBe(2); // history kept
-    const row = await testDb().prepare('SELECT status, completed_at FROM extractor_runs WHERE id = ?').bind(first.id)
-      .first<{ status: string; completed_at: string | null }>();
-    expect(row).toMatchObject({ status: 'running', completed_at: null });
+    expect(again.state).toBe('started');
+    expect(again.id).not.toBe(first.id);
+    expect(await s.active(first.id)).toBe(2); // no feature row changes at the start of a retry
+    const { results } = await testDb().prepare(
+      'SELECT id, attempt, status, completed_at IS NULL AS open FROM extractor_runs WHERE ingest_job_id = ? ORDER BY attempt'
+    ).bind(s.jobId).all();
+    expect(results).toEqual([
+      { id: first.id, attempt: 1, status: 'failed', open: 0 },
+      { id: again.id, attempt: 2, status: 'running', open: 1 },
+    ]);
   });
 
-  it('a failed run is redone the same way', async () => {
+  it('the latest attempt decides: done after a retry completed', async () => {
     const s = await setup();
-    const first = await s.start();
-    await s.feature(first.id, 'f1');
-    await s.mark(first.id, 'failed');
-    expect(await s.start()).toEqual({ state: 'started', id: first.id });
-    expect(await s.active(first.id)).toBe(0);
+    await s.start();
+    const second = await s.start();
+    await s.mark(second.id, 'completed');
+    expect(await s.start()).toMatchObject({ state: 'done', id: second.id });
+    expect(await s.runCount()).toBe(2);
   });
 
   it('different step keys are different runs; the unique key refuses a duplicate row', async () => {

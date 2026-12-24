@@ -93,8 +93,8 @@ async function lastRun(investigationId: string) {
 function failNextFeatureWrite(cause: Error, loseConnection: boolean) {
   const publish = featureWritePolicy.withFeatureWriteTransaction;
   return vi.spyOn(featureWritePolicy, 'withFeatureWriteTransaction')
-    .mockImplementationOnce((db, investigationId, ingestJobId) =>
-      publish(db, investigationId, ingestJobId, async (transaction) => {
+    .mockImplementationOnce((db, investigationId, ingestJobId, extractorRunId) =>
+      publish(db, investigationId, ingestJobId, extractorRunId, async (transaction) => {
         if (loseConnection) {
           const connection = await transaction.prepare('SELECT CONNECTION_ID() AS id').first<{ id: number }>();
           await testDb().prepare('KILL CONNECTION ?').bind(connection?.id).run();
