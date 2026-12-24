@@ -79,7 +79,7 @@ interface StaleRule {
 }
 
 /**
- * Fail at most RECOVERY_BATCH_SIZE stale jobs of one table. The next pass takes
+ * Fail at most RECOVERY_BATCH_SIZE stale jobs of one table. Later passes take
  * the rest.
  *
  * An UPDATE that finds its rows through a status index also locks the first row
@@ -112,8 +112,10 @@ async function failStaleJobs(db: DatabaseClient, table: JobTable, rule: StaleRul
 /**
  * Fail stale jobs without redispatching or touching evidence from a partial run.
  *
- * Every statement runs even when an earlier one throws, so a failed job UPDATE
- * or reconcile cannot keep the key salts of ended jobs alive (#528). The salt
+ * Every task runs even when an earlier one throws, so a failed job UPDATE or
+ * reconcile cannot keep the key salts of ended jobs alive (#528). One task
+ * fails the stale jobs of one table in one state. A failed UPDATE skips the
+ * later ids of its task until the next run. The salt
  * delete stays last, after the stale jobs were failed. No transaction holds two
  * of the writes: the salt delete takes salt rows and then reads job rows, the
  * reverse of a completing job.

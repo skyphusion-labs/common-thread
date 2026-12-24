@@ -194,6 +194,52 @@ describe('#528 N8: every sweep statement runs, and the first error is the one th
     }
   });
 
+  it('one UPDATE by job id throws: the other tables, the reconcile and the salt delete still run', async () => {
+    const salts = await endedJobsWithSalt();
+    const base = failing([/UPDATE .*ingest_jobs/, boom('one update', 'ER_A')]);
+    const seen: string[] = [];
+    const db: DatabaseClient = {
+      prepare: (sql) => {
+        seen.push(sql);
+        return base.prepare(sql);
+      },
+      withTransaction: (run) => base.withTransaction((tx) => run({
+        ...tx,
+        prepare: (sql) => {
+          seen.push(sql);
+          const statement = tx.prepare(sql);
+          // Add an id to the first read, so that an UPDATE by job id always runs.
+          if (!sql.includes("FROM ingest_jobs WHERE status = 'queued'")) return statement;
+          const added: typeof statement = {
+            ...statement,
+            bind: (...values) => {
+              statement.bind(...values);
+              return added;
+            },
+            all: async <T>() => {
+              const read = await statement.all<T>();
+              return { ...read, results: [{ job_id: 'no-such-job' } as T, ...(read.results ?? [])] };
+            },
+          };
+          return added;
+        },
+      })),
+    };
+
+    await expect(recoverStalledJobs(db)).rejects.toThrow('one update');
+
+    for (const later of [
+      "FROM ingest_jobs WHERE status = 'running'",
+      "FROM attribution_jobs WHERE status = 'queued'",
+      "FROM attribution_jobs WHERE status = 'running'",
+      'FROM extractor_runs r JOIN ingest_jobs',
+      'DELETE h FROM workflow_key_handoffs',
+    ]) {
+      expect(seen.some((sql) => sql.includes(later)), later).toBe(true);
+    }
+    expect(await salts()).toEqual([]);
+  });
+
   it('the salt delete of one kind throws: the other kind still loses its salts', async () => {
     const salts = await endedJobsWithSalt();
     await expect(recoverStalledJobs(failing([/DELETE h FROM workflow_key_handoffs/, boom('delete', 'ER_A')]))).rejects.toThrow('delete');
@@ -274,6 +320,7 @@ describe('#549: the sweep does not wait for a live job', () => {
   it.each([
     ['ingest_jobs', 'running', 'reports progress', 'running'],
     ['ingest_jobs', 'running', 'completes', 'completed'],
+    ['attribution_jobs', 'running', 'completes', 'completed'],
     ['ingest_jobs', 'queued', 'is claimed', 'running'],
     ['attribution_jobs', 'running', 'reports progress', 'running'],
     ['attribution_jobs', 'queued', 'is claimed', 'running'],
@@ -300,9 +347,12 @@ describe('#549: the sweep does not wait for a live job', () => {
         const rows = (result as { results?: Array<{ job_id: string }> }).results ?? [];
         if (ours && rows.some((row) => row.job_id === jobId)) {
           readSawJob = true;
+          // A job that completes keeps its old heartbeat. Only the status
+          // condition can then protect it.
+          const beats = event !== 'completes';
           await testDb().prepare(
-            `UPDATE ${table} SET status = ?, heartbeat_at = ? WHERE job_id = ?`
-          ).bind(after, new Date().toISOString(), jobId).run();
+            `UPDATE ${table} SET status = ?${beats ? ', heartbeat_at = ?' : ''} WHERE job_id = ?`
+          ).bind(after, ...(beats ? [new Date().toISOString()] : []), jobId).run();
         }
         return result;
       },
