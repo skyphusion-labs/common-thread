@@ -10,6 +10,7 @@ import { env, testDb } from '../helpers/test-env';
 import { createInvestigation } from '../helpers/db';
 import { withDatabaseConnection, type DatabaseClient } from '../../implementation/db';
 import {
+  FEATURE_BATCH_PROVENANCE_ROWS,
   FEATURE_BATCH_ROWS,
   FeatureBatchWriteError,
   chunkFeatureRows,
@@ -407,5 +408,168 @@ describe('#378 MUST 8: no connection is shared between requests in the Worker', 
         expect(line, name).not.toMatch(/Database|connection|pool/i);
       }
     }
+  });
+});
+
+/** Count transactions, and run `after` when the first one has committed. */
+function afterFirstCommit(real: DatabaseClient, after: () => Promise<void> = async () => {}) {
+  let transactions = 0;
+  const client: DatabaseClient = {
+    prepare: (sql) => real.prepare(sql),
+    withTransaction: async (run) => {
+      transactions += 1;
+      const first = transactions === 1;
+      const result = await real.withTransaction(run);
+      if (first) await after();
+      return result;
+    },
+  };
+  return { client, transactions: () => transactions };
+}
+
+function withProvenance(count: number, each: number): FeatureBatchRow[] {
+  return accountRows(count).map((row, i) => ({
+    ...row,
+    provenance: Array.from({ length: each }, (_, j) => ({
+      artifact_hash: `${i}-${j}`.padStart(64, '0'),
+      manifest_entry_hash: 'a'.repeat(64),
+    })),
+  }));
+}
+
+describe('#529 N12: one batch transaction has a bound on provenance rows', () => {
+  it('splits between feature rows and writes an oversized row alone', () => {
+    const sizes = (rows: FeatureBatchRow[]) => chunkFeatureRows(rows).map((chunk) => chunk.length);
+    expect(FEATURE_BATCH_PROVENANCE_ROWS).toBe(1000);
+    expect(sizes(withProvenance(3, 400))).toEqual([2, 1]);
+    expect(sizes(withProvenance(2, 500))).toEqual([2]);
+    expect(sizes(withProvenance(2, 1001))).toEqual([1, 1]);
+  });
+
+  it('a seal between two batches leaves every committed feature with all of its provenance', async () => {
+    const id = uid('n12');
+    await createInvestigation(testDb(), { id });
+    const runId = await startRun(id);
+    const db = afterFirstCommit(testDb(), async () => {
+      expect(await sealInvestigationIfActive(env.DB, id, new Date().toISOString())).toBe(true);
+    });
+
+    await expect(writeAccountFeatureBatch(db.client, context(id, runId), withProvenance(3, 400)))
+      .rejects.toMatchObject({ code: 'read_only' });
+
+    expect(db.transactions()).toBe(2);
+    const { results } = await testDb().prepare(
+      `SELECT f.feature_name, COUNT(p.artifact_hash) AS c FROM account_features f
+       LEFT JOIN account_feature_provenance p ON p.account_feature_id = f.id
+       WHERE f.investigation_id = ? GROUP BY f.id ORDER BY f.id`
+    ).bind(id).all<{ feature_name: string; c: number }>();
+    expect(results!.map((row) => Number(row.c))).toEqual([400, 400]);
+  });
+});
+
+/** Two rows that differ only in how the account is written. The second is later. */
+function twoSpellings(first: string, second: string): FeatureBatchRow[] {
+  return [first, second].map((account, i) => ({
+    ...accountRows(1, 'same', account)[0],
+    packed: { feature_value_text: null, feature_value_numeric: i + 1, feature_value_json: null },
+    provenance: [{ artifact_hash: String(i + 1).padStart(64, 'e'), manifest_entry_hash: 'a'.repeat(64) }],
+  }));
+}
+
+async function activeWithProvenance(id: string) {
+  const { results } = await testDb().prepare(
+    `SELECT f.account_identifier AS account, f.feature_value_numeric AS value, p.artifact_hash AS hash
+     FROM account_features f JOIN account_feature_provenance p ON p.account_feature_id = f.id
+     WHERE f.investigation_id = ? AND f.superseded_at IS NULL`
+  ).bind(id).all<{ account: string; value: number; hash: string }>();
+  return results!.map((row) => [row.account, Number(row.value), row.hash]);
+}
+
+describe('#529 N13: identities that the table collation finds equal are one identity', () => {
+  it.each([
+    ['case', 'Alice', 'alice'],
+    ['an accent', 'jose', 'jos\u00e9'],
+    ['a trailing space', 'bob', 'bob '],
+    ['an ignorable character', 'carol', 'car\u200bol'],
+  ])('the later row wins at chunk sizes 1 and 50 (%s)', async (_name, first, second) => {
+    for (const maxRows of [1, 50]) {
+      const id = uid(`n13-${maxRows}`);
+      await createInvestigation(testDb(), { id });
+      const runId = await startRun(id);
+      expect(await writeAccountFeatureBatch(
+        testDb(), { ...context(id, runId), maxRows }, twoSpellings(first, second)
+      )).toBe(2);
+      expect(await activeWithProvenance(id)).toEqual([[second, 2, '2'.padStart(64, 'e')]]);
+      // Nothing is deleted: the row that lost stays, superseded.
+      expect(await countRows('account_features', id)).toBe(2);
+    }
+  });
+
+  it('rolls the batch back when the database finds two rows equal that the fold kept apart', async () => {
+    const id = uid('n13-backstop');
+    await createInvestigation(testDb(), { id });
+    const runId = await startRun(id);
+    // Small and full-size hiragana are equal in utf8mb4_unicode_ci. The fold misses this.
+    const rows = twoSpellings('\u3041', '\u3042');
+    expect(chunkFeatureRows(rows)).toHaveLength(1);
+
+    await expect(writeAccountFeatureBatch(testDb(), context(id, runId), rows))
+      .rejects.toMatchObject({ driver: { code: 'feature_identity_collision' } });
+    expect(await countRows('account_features', id)).toBe(0);
+    expect(await countProvenance(id)).toBe(0);
+  });
+
+  it('rolls the batch back when the read-back does not match the rows written', async () => {
+    const id = uid('n13-readback');
+    await createInvestigation(testDb(), { id });
+    const runId = await startRun(id);
+    const real = testDb();
+    let emptied = 0;
+    const client: DatabaseClient = {
+      prepare: (sql) => real.prepare(sql),
+      withTransaction: (run) => real.withTransaction((tx) => run({
+        prepare(sql) {
+          const statement = tx.prepare(sql);
+          if (sql.startsWith('SELECT id, platform')) {
+            emptied += 1;
+            statement.all = async <T>() => ({
+              success: true, meta: { changes: 0, last_row_id: 0, duration: 0 }, results: [] as T[],
+            });
+          }
+          return statement;
+        },
+      })),
+    };
+
+    await expect(writeAccountFeatureBatch(client, context(id, runId), accountRows(3)))
+      .rejects.toBeInstanceOf(FeatureBatchWriteError);
+    expect(emptied).toBe(1);
+    expect(await countRows('account_features', id)).toBe(0);
+    expect(await countProvenance(id)).toBe(0);
+  });
+
+  it('the prior-row SELECT finds no row of another investigation', async () => {
+    const a = uid('n13-prior-a');
+    const b = uid('n13-prior-b');
+    await createInvestigation(testDb(), { id: a });
+    await createInvestigation(testDb(), { id: b });
+    const runA = await startRun(a);
+    await writeAccountFeatureBatch(testDb(), context(b, await startRun(b)), accountRows(3));
+    const real = testDb();
+    const statements: string[] = [];
+    const client: DatabaseClient = {
+      prepare: (sql) => real.prepare(sql),
+      withTransaction: (run) => real.withTransaction((tx) => run({
+        prepare(sql) {
+          statements.push(sql);
+          return tx.prepare(sql);
+        },
+      })),
+    };
+
+    // A has no prior row, so there is nothing to supersede and no UPDATE runs.
+    await writeAccountFeatureBatch(client, context(a, runA), accountRows(3));
+    expect(statements.filter((sql) => sql.includes('SET superseded_at'))).toEqual([]);
+    expect(await countRows('account_features', b, true)).toBe(3);
   });
 });

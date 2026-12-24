@@ -498,6 +498,11 @@ The API marks legacy Twitter deletion rows with `unverified: true` in
 `event_features`. Those rows record a post missing from a later collection.
 New attribution runs exclude those rows.
 
+Two account identifiers that differ only in letter case, accents or trailing
+spaces are one identity, as for seed accounts (the database collation
+decides). When an extractor writes both, the later row supersedes the earlier
+one. Nothing is deleted.
+
 ---
 
 ## Ingest (Apify)
