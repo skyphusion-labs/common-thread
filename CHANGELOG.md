@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Attribution reads the basis statements, the time bounds, the control flags,
+  the language profile and the account sample sizes in one database transaction
+  (#544). The last step reads the run list, the control flags and the language
+  profile in one transaction. A plain read can come from the Hyperdrive cache.
+  A change after these reads and before a later write is still possible. The
+  signals of each pair are still read with plain reads.
+
 ## v0.9.1
 
 Apply migration 0026 before you deploy the Worker (`docs/DEPLOYMENT.md`).

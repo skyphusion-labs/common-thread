@@ -147,9 +147,13 @@ export async function queryOne<T = Record<string, unknown>>(
  *
  * Hyperdrive serves ordinary read-only SELECTs from its query cache (a
  * configured TTL), so a plain query() can return a stale value for the TTL
- * after a committed write. Queries issued inside an explicit transaction are
- * never cached, and `SELECT ... FOR UPDATE` is a locking read that must reach
- * the origin (and serializes against a concurrent UPDATE of the same row).
+ * after a committed write. A query issued inside an explicit transaction is not
+ * served from that cache. No Cloudflare page states this rule in words. The
+ * Hyperdrive metrics page lists `transaction` as a cache status of its own,
+ * next to `hit` and `miss`, which supports it:
+ * https://developers.cloudflare.com/hyperdrive/observability/metrics/
+ * `SELECT ... FOR UPDATE` is a locking read that must reach the origin (and
+ * serializes against a concurrent UPDATE of the same row).
  * This helper wraps such a read so write-time guards observe committed state
  * rather than a cached copy. Returns null when the row does not exist.
  */
