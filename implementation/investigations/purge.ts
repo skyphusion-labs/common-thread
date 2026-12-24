@@ -9,8 +9,10 @@
  * back with SQL. It uses two transactions and a durable marker between them:
  *
  *   1. Short SQL transaction: lock the row, check the capability, set status
- *      `purging`, commit. From here seal, ingest and every other write refuse
- *      the row (they require `active`).
+ *      `purging`, delete the Workflow key handoff rows, commit. From here seal,
+ *      ingest and every other write refuse the row (they require `active`), and
+ *      no handoff blob of this investigation opens again, even when step 2
+ *      fails.
  *   2. One SQL transaction that holds the row lock until it ends: lock the row
  *      again with the same token and the generation step 1 marked, then close
  *      and delete the manifest through the coordinator (when bound), delete the
@@ -72,6 +74,10 @@ export async function purgeInvestigation(
     await transaction.prepare(
       "UPDATE investigations SET status = 'purging' WHERE id = ? AND status IN ('active', 'purging')"
     ).bind(investigationId).run();
+    // The job salts go with the marker (#529). Step 2 can fail and roll back.
+    await transaction.prepare('DELETE FROM workflow_key_handoffs WHERE investigation_id = ?')
+      .bind(investigationId)
+      .run();
     return locked;
   });
 

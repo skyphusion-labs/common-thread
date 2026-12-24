@@ -7,6 +7,11 @@ import { createInvestigation, addSeedAccount } from '../helpers/db';
 import { env, testDb } from '../helpers/test-env';
 import { sealInvestigationIfActive } from '../../implementation/investigations/write-guard';
 import { sealInvestigation } from '../../implementation/investigations/seal';
+import {
+  createWorkflowKeyHandoff,
+  openWorkflowKeyHandoff,
+  WorkflowHandoffInactiveError,
+} from '../../implementation/crypto/workflow-handoff';
 
 function uid(prefix: string): string {
   return `${prefix}-${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
@@ -146,6 +151,44 @@ describe('DELETE /investigations/:id', () => {
     expect((await worker.fetch(request(), env)).status).toBe(200);
     expect(await readRetiredGeneration()).toBe(generation);
     expect(await env.ARCHIVE.head(manifestKey)).toBeNull();
+  });
+
+  it('deletes the job salts in step 1, so a failed step 2 leaves no key handoff (#529)', async () => {
+    const id = uid('del-handoff');
+    const db = testDb();
+    const secret = 'workflow-handoff-secret-for-tests-0001';
+    const { accessToken } = await createInvestigation(db, { id, encrypted: true });
+    const jobId = uid('job');
+    const now = new Date().toISOString();
+    await db.prepare(
+      `INSERT INTO ingest_jobs (job_id, investigation_id, provider, status, created_at, container_name, heartbeat_at)
+       VALUES (?, ?, 'twitter', 'running', ?, 'wf', ?)`
+    ).bind(jobId, id, now, now).run();
+    const scope = { investigationId: id, jobId, kind: 'ingest' as const };
+    const blob = await createWorkflowKeyHandoff(db, secret, accessToken, scope);
+    await env.ARCHIVE.put(investigationManifestPath(id), new TextEncoder().encode('{"hash":"synthetic"}\n'));
+    const archive = {
+      ...env.ARCHIVE,
+      async delete() {
+        throw new Error('Synthetic archive failure');
+      },
+    } as R2Bucket;
+
+    const failed = await worker.fetch(
+      new Request(`http://localhost/investigations/${id}`, {
+        method: 'DELETE',
+        headers: { 'X-Investigation-Token': accessToken },
+      }),
+      { ...env, ARCHIVE: archive }
+    );
+
+    expect(failed.status).toBe(500);
+    expect(await db.prepare('SELECT status FROM investigations WHERE id = ?').bind(id).first<string>('status'))
+      .toBe('purging');
+    const salts = await db.prepare('SELECT COUNT(*) AS c FROM workflow_key_handoffs WHERE investigation_id = ?')
+      .bind(id).first<{ c: number }>();
+    expect(Number(salts?.c)).toBe(0);
+    await expect(openWorkflowKeyHandoff(db, secret, blob, scope)).rejects.toThrow(WorkflowHandoffInactiveError);
   });
 
   it('keeps a replacement investigation when a purge carries the earlier capability', async () => {
