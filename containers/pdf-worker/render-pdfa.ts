@@ -3,9 +3,7 @@
  */
 
 import { execFile } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
-import { access, readdir } from 'node:fs/promises';
-import { unlink, writeFile, readFile } from 'node:fs/promises';
+import { access, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -77,10 +75,12 @@ async function resolveSrgbIccProfile(): Promise<string | null> {
 }
 
 export async function renderHtmlToPdfA(html: string): Promise<Uint8Array> {
-  const id = randomUUID();
-  const htmlPath = join(tmpdir(), `ct-packet-${id}.html`);
-  const pdfPath = join(tmpdir(), `ct-packet-${id}.pdf`);
-  const pdfaPath = join(tmpdir(), `ct-packet-${id}-pdfa.pdf`);
+  // mkdtemp makes a new directory that only this user can open. The files in it
+  // cannot be planted or read by another user of the shared temp directory.
+  const workDir = await mkdtemp(join(tmpdir(), 'ct-packet-'));
+  const htmlPath = join(workDir, 'packet.html');
+  const pdfPath = join(workDir, 'packet.pdf');
+  const pdfaPath = join(workDir, 'packet-pdfa.pdf');
 
   try {
     await writeFile(htmlPath, html, 'utf8');
@@ -145,8 +145,7 @@ export async function renderHtmlToPdfA(html: string): Promise<Uint8Array> {
     const bytes = await readFile(pdfaPath);
     return new Uint8Array(bytes);
   } finally {
-    await Promise.all(
-      [htmlPath, pdfPath, pdfaPath].map((path) => unlink(path).catch(() => undefined))
-    );
+    // A cleanup error must not replace the render error.
+    await rm(workDir, { recursive: true, force: true }).catch(() => undefined);
   }
 }
