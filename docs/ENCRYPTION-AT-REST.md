@@ -163,6 +163,13 @@ makes the blob die with the job:
   (`FOR SHARE`). Seal holds that row `FOR UPDATE`, so a create waits for a seal
   and then sees `sealed`, at `REPEATABLE READ` and at `READ COMMITTED`. The gate
   does not depend on the server isolation level.
+- Isolation level: the server must run at `REPEATABLE READ` (the MySQL default).
+  The create gate above does not need it, but the seed writes do. They are
+  `INSERT ... SELECT` from `investigations` with no locking clause. At
+  `REPEATABLE READ` that read takes a shared lock on the investigation row, so a
+  seed write waits for the transaction of an attribution step that holds the row.
+  At `READ COMMITTED` it does not wait, and a seed can land between the plan
+  check and the commit of the step.
 
 - Liveness: an open refuses a salt row older than 72 hours and a running job
   whose heartbeat is missing or older than 15 minutes. Each step also checks
@@ -258,7 +265,7 @@ What an instance holds (`implementation/attribution/workflow-steps.ts`):
 | Where | Holds | Never holds |
 |---|---|---|
 | Params | job id, investigation id, the sealed key blob (encrypted investigations only) | access token, raw key, AI key, run options, feature values |
-| Step outputs | counts, the manifest hash | account names, feature values, basis text, model output |
+| Step outputs | counts, the manifest hash | account names, feature values, basis text, model output, the plan value (below) |
 | Step errors | one of a fixed list of constant messages | SQL text, driver errors, values, ids from errors |
 | Logs | error codes | the event, params, blob |
 
@@ -278,6 +285,22 @@ the same transaction as the lock for each write. A refusal (seal, purge, ended
 job, dead handoff, missing blob) is not retried and writes nothing. A replayed
 pair writes nothing: `attribution_runs` has a unique key on (job, pair, manifest
 hash) (migration 0023).
+
+The plan value (#528, migration 0026). The `plan` step stores a SHA-256 over the
+job id, the investigation id, the manifest hash and the ordered pair list in
+`attribution_jobs.plan_sha256`. It writes it once. Each batch, and `finish` before
+each of its two writes, computes the value again from reads inside a transaction
+and refuses on a difference. The digest has no key, so a person who guesses an
+account set could confirm the guess with it. For that reason it stays on the job
+row, which purge deletes. It is never in params, a step output or a log, because
+the platform keeps those after a purge.
+
+Lock order in a step: investigation row, job row, salt row, evidence rows. The
+last transaction of a job (attribution and ingest) changes the job status and
+deletes the salt together. `record failure` takes no investigation lock, so a job
+of a sealed investigation can still end. The recovery sweep is the exception to
+the order: it runs single statements with no transaction around them. A deadlock
+or a lock timeout is an ordinary error, and the step runs again.
 
 ### Workflow instance state
 

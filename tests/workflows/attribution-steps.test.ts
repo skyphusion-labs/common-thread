@@ -973,18 +973,19 @@ describe('#528 N7: the completion against the sweep, on two connections', () => 
     const s = await scenario({ accounts: 2, encrypted: true });
     const real = testDb();
     let sweep: Promise<unknown> | undefined;
+    let waited = false; // checked at the end: a throw here would only make the step run again
     // Completion holds the job row. Start the salt delete of the sweep on another connection and
     // go on only when MySQL reports that it waits for a lock.
     const startSweep = async () => {
       sweep = deleteEndedWorkflowKeyHandoffs(real).then(() => null, (err) => err);
-      for (let i = 0; i < 200; i++) {
+      for (let i = 0; i < 200 && !waited; i++) {
+        // Not information_schema.innodb_trx: its cache never refreshes under a fast poll.
         const w = await real.prepare(
-          "SELECT COUNT(*) AS c FROM information_schema.innodb_trx WHERE trx_state = 'LOCK WAIT' AND trx_query LIKE 'DELETE h FROM workflow_key_handoffs%'"
+          "SELECT COUNT(*) AS c FROM performance_schema.data_lock_waits w JOIN performance_schema.data_locks l ON l.ENGINE_LOCK_ID = w.REQUESTING_ENGINE_LOCK_ID WHERE l.OBJECT_NAME = 'attribution_jobs'"
         ).first<{ c: number }>();
-        if (Number(w?.c) > 0) return;
-        await new Promise((r) => setTimeout(r, 10));
+        waited = Number(w?.c) > 0;
+        if (!waited) await new Promise((done) => setTimeout(done, 10));
       }
-      throw new Error('the sweep never waited for the job row');
     };
     const db: DatabaseClient = {
       prepare: (sql) => real.prepare(sql),
@@ -1004,8 +1005,10 @@ describe('#528 N7: the completion against the sweep, on two connections', () => 
     const step = new ReplayStep();
     expect(await runAttributionWorkflow(deps(createAttributionOps(db, opsEnv)), s.params, step)).toEqual({ pairCount: 1 });
     const sweepError = await sweep as { errno?: number } | null;
-    // InnoDB picks the victim. If it is the step, the step ran again; if it is the sweep, the next one runs.
-    expect((step.attempts.get('finish') === 2) !== (sweepError?.errno === 1213)).toBe(true);
+    expect(waited).toBe(true);
+    // A real deadlock: InnoDB ends one side with errno 1213. A step that loses runs again.
+    const stepLost = step.attempts.get('finish') === 2;
+    expect([stepLost, sweepError?.errno === 1213].filter(Boolean)).toHaveLength(1);
     await recoverStalledJobs(testDb());
     expect(await job(s)).toMatchObject({ status: 'completed', pair_count: 1 });
     expect(await saltRows(s)).toBe(0);
