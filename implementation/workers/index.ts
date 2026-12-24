@@ -1617,6 +1617,13 @@ function mapIngestError(err: unknown): Response {
   if (err instanceof EmptyApifyIngestError || err instanceof ApifyPlatformMismatchError) {
     return jsonResponse({ error: 'unsupported_export', message: err.message }, 400);
   }
+  // Paper §3.1: an append past its time limit can still land, so this text must
+  // not say that nothing changed (docs/API.md, Ingest).
+  if (err instanceof ManifestBusyError) {
+    return busyRetryResponse(
+      'The investigation is busy with another write. The ingest did not finish, and part of it can be stored. Read the manifest before you retry.'
+    );
+  }
   throw err;
 }
 
@@ -1780,16 +1787,12 @@ async function guardWriteOrRespond(
 function retryLaterResponse(err: unknown): Response | null {
   const lockWait = errorCodes(err).errno === 1205;
   if (!(err instanceof ManifestBusyError) && !lockWait) return null;
+  return busyRetryResponse('The investigation is busy with another write. Retry shortly.');
+}
+
+function busyRetryResponse(message: string): Response {
   return new Response(
-    JSON.stringify(
-      {
-        error: 'The investigation is busy with another write. Retry shortly.',
-        code: 'busy_retry',
-        retry_after_seconds: 5,
-      },
-      null,
-      2
-    ) + '\n',
+    JSON.stringify({ error: message, code: 'busy_retry', retry_after_seconds: 5 }, null, 2) + '\n',
     { status: 503, headers: { 'Content-Type': 'application/json', 'Retry-After': '5' } }
   );
 }

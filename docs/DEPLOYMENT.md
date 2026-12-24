@@ -369,9 +369,13 @@ Bind `MANIFEST_COORDINATOR` on the Worker. It orders manifest appends against
 seal and purge. Without it, only the database row lock does, and a write that
 loses its transaction can land after a seal or a purge.
 
-`MANIFEST_LOCK_BOUND_MS` (default 10000) is the longest time a write holds the
-investigation lock. It is also the longest time seal and purge wait for the
-coordinator. Past it, seal and purge answer `503` `busy_retry`.
+`MANIFEST_LOCK_BOUND_MS` (default 10000) is the longest time seal and purge wait
+for the coordinator. Past it, seal and purge answer `503` `busy_retry`.
+
+A manifest append by an ingest holds the investigation lock for at most 10
+seconds. `MANIFEST_LOCK_BOUND_MS` does not change this limit. Past it, an inline
+ingest answers `503` `busy_retry`, and the append can still land. See
+[An inline ingest that does not finish](API.md#an-inline-ingest-that-does-not-finish).
 
 ### A purge that answers 409 (`purge_manifest_conflict`)
 

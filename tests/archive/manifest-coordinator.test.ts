@@ -8,7 +8,7 @@
  * pool -- see vitest.config.mts). The serialization mechanism (an in-instance
  * promise chain) is exercised with buckets that would lose entries without it.
  */
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { ManifestStore } from "../../implementation/archive/manifest";
 import { ManifestCoordinator } from "../../implementation/archive/manifest-coordinator";
 import { investigationManifestPath } from "../../implementation/archive/paths";
@@ -247,6 +247,25 @@ describe("ManifestCoordinator seal, purge and generations (#376)", () => {
     );
   const line = (investigationId: string, i: number) =>
     JSON.stringify(makeEntry(investigationId, i)) + "\n";
+
+  // #543: the record is `purged` under g2 here, so only the retired check can refuse g1.
+  it("a late purge of a retired generation, after a later purge, deletes nothing", async () => {
+    const id = "retired-late-purge";
+    const bucket = new DelayBucket();
+    const stored = new Map<string, unknown>();
+    const coordinator = new ManifestCoordinator(fakeStorage(stored), { ARCHIVE: bucket as unknown as R2Bucket });
+    for (const [generation, n] of [["g1", 1], ["g2", 2]] as const) {
+      expect((await call(coordinator, { op: "append", investigationId: id, generation, line: line(id, n) })).status).toBe(204);
+      expect((await call(coordinator, { op: "purge", investigationId: id, generation })).status).toBe(204);
+    }
+    const deletes = vi.spyOn(bucket, "delete");
+
+    const late = await call(coordinator, { op: "purge", investigationId: id, generation: "g1" });
+    expect(late.status).toBe(409);
+    expect(await late.text()).toBe("manifest_purged");
+    expect(deletes).not.toHaveBeenCalled();
+    expect([...stored.values()]).toContainEqual(expect.objectContaining({ generation: "g2" }));
+  });
 
   it("refuses an append after seal and leaves the bytes unchanged", async () => {
     const id = "seal-closes";

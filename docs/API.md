@@ -754,6 +754,33 @@ platform. Use `/ingest/apify` for uploads that contain multiple platforms.
 
 Response includes `jobId` for status polling.
 
+**Response `503`** `busy_retry`: a manifest write passed its time limit (10
+seconds for an inline ingest). Read the next section before you retry.
+
+### An inline ingest that does not finish
+
+An ingest is inline when the Worker has no `INGEST_WORKFLOW` binding. This
+applies to the upload routes and to completed-run import.
+
+- After `503` `busy_retry`, or after any other `5xx` answer, the artifact and
+  its manifest line may or may not be stored. A write that passed the time limit
+  can still finish later.
+- The answer has no job id. There can be a `failed` job, or no job.
+- Before you retry, read `GET /manifest?investigation=:id`. If you have a job
+  id, you can also read `GET /investigations/:id/ingest-jobs/:job_id`. No route
+  lists the jobs.
+- A retry is a new job with a new job id. If the first line was stored, the same
+  upload adds a second line with the same artifact hash. The first line does not
+  change. For completed-run import this is true when the dataset did not change.
+- Feature rows with the same identity and extractor version are superseded, not
+  doubled.
+
+With `INGEST_WORKFLOW` and `MANIFEST_COORDINATOR` bound, a Workflow step that
+runs again uses the same append key, so it adds no second line. A second request
+is a new job and adds its own lines. For an encrypted investigation, the request
+that starts the job writes the uploaded artifact first, and that write can also
+answer `busy_retry`.
+
 ### `GET /investigations/:id/ingest-jobs/:job_id`
 
 Requires capability token.
