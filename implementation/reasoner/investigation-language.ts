@@ -60,7 +60,7 @@ function primaryLanguageFromCounts(counts: Record<string, number>): string {
 }
 
 export async function determineInvestigationLanguage(
-  db: DatabaseClient,
+  db: Pick<DatabaseClient, 'prepare'>,
   investigationId: string,
   encKey: CryptoKey | null = null
 ): Promise<InvestigationLanguageProfile> {

@@ -35,7 +35,7 @@
  *   - Determinism: seededShuffle reproducibility test.
  */
 
-import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fetchMock } from '../helpers/undici-mock';
 
 // Mock ManifestStore at the module level. Hoisted by vi.mock; must
@@ -68,6 +68,7 @@ import {
   startExtractorRun,
 } from '../helpers/db';
 import { env, testDb, testReasonerEnv } from '../helpers/test-env';
+import type { DatabaseClient } from '../../implementation/db';
 import {
   mockGatewayHttpError,
   mockReasoningResponse,
@@ -176,6 +177,91 @@ async function buildTwoAccountScenario(opts: ScenarioOpts): Promise<{
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
+
+/**
+ * The reads that must not come from the Hyperdrive cache (#544), by a pattern
+ * that matches the SQL of each one.
+ */
+const UNCACHED_READS = {
+  'basis statements': /basis_statement/,
+  'investigation metadata': /SELECT metadata_json FROM investigations WHERE id = \?$/,
+  'control accounts': /is_control = 1/,
+  'language profile': /tweet_language_distribution/,
+  'account samples': /token_count_recent/,
+  'run list': /FROM attribution_runs\s+WHERE investigation_id = \?\s+ORDER BY id/,
+};
+type UncachedRead = keyof typeof UNCACHED_READS;
+
+/**
+ * Run attribution with a client that records which transaction ran each listed
+ * read, and whose plain handle refuses the reads in `refused`.
+ */
+async function runRecordingReads(refused: UncachedRead[] = []): Promise<UncachedRead[][]> {
+  const investigationId = `snapshot-${crypto.randomUUID()}`;
+  await buildTwoAccountScenario({ investigationId });
+  mockTriageResponse({ verdict: 'obviously_not_coordinated' });
+  const real = testDb();
+  const transactions: UncachedRead[][] = [];
+  const named = (sql: string) =>
+    (Object.keys(UNCACHED_READS) as UncachedRead[]).filter((name) => UNCACHED_READS[name].test(sql));
+  const db: DatabaseClient = {
+    prepare: (sql) => {
+      const hit = named(sql).filter((name) => refused.includes(name));
+      if (hit.length > 0) throw new Error(`plain read: ${hit.join()}`);
+      return real.prepare(sql);
+    },
+    withTransaction: (run) => real.withTransaction((transaction) => {
+      const reads: UncachedRead[] = [];
+      transactions.push(reads);
+      return run({
+        ...transaction,
+        prepare: (sql) => {
+          reads.push(...named(sql));
+          return transaction.prepare(sql);
+        },
+      });
+    }),
+  };
+  await runAttribution({ ...testReasonerEnv(), DB: db }, { investigationId });
+  return transactions.filter((reads) => reads.length > 0);
+}
+
+describe('attribution reads that must not come from the Hyperdrive cache (#544)', () => {
+  // A refused read stops the run before the model call. Drop the unused mock,
+  // so one failure does not fail the tests after it.
+  afterEach(() => {
+    fetchMock.deactivate();
+    fetchMock.activate();
+    fetchMock.disableNetConnect();
+  });
+
+  it.each<UncachedRead>([
+    'basis statements',
+    'investigation metadata',
+    'control accounts',
+    'language profile',
+    'account samples',
+  ])('never reads the %s on the plain client', async (name) => {
+    await runRecordingReads([name]);
+  });
+
+  it('reads the stored inputs of each step in one transaction', async () => {
+    expect(await runRecordingReads()).toEqual([
+      ['basis statements', 'investigation metadata', 'control accounts', 'language profile', 'account samples'],
+      ['control accounts', 'run list', 'language profile'],
+      // The metadata write reads the column again in its own transaction.
+      ['investigation metadata'],
+    ]);
+  });
+
+  // This reads the session level. It does not see a level set for one transaction.
+  it('runs a transaction at REPEATABLE READ, so its reads share one snapshot', async () => {
+    const row = await testDb().withTransaction((transaction) =>
+      transaction.prepare('SELECT @@transaction_isolation AS level').first<{ level: string }>()
+    );
+    expect(row?.level).toBe('REPEATABLE-READ');
+  });
+});
 
 describe('runAttribution', () => {
   it('excludes unverified legacy deletion signals from new attribution', async () => {

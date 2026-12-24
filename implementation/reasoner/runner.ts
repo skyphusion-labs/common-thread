@@ -310,23 +310,25 @@ export async function runAttributionPairs(
     accounts.add(p.account_b);
   }
 
-  // Investigation-level context (basis statements, time bounds) once.
+  // Investigation-level context, once. One transaction: the reads share one
+  // snapshot, and a plain SELECT can come from the Hyperdrive cache. It takes
+  // no row lock. A change between these reads and a later run row write is
+  // still possible. Database reads and decryption only: no R2 or model call.
   const encKey = options.encKey ?? null;
-  const basisStatements = await loadBasisStatements(
-    env.DB,
-    options.investigationId,
-    [...accounts],
-    encKey
-  );
-  const timeBounds = await loadTimeBounds(env.DB, options.investigationId, encKey);
-  const controlAccounts = await loadControlAccounts(env.DB, options.investigationId);
-  const languageProfile = await determineInvestigationLanguage(
-    env.DB,
-    options.investigationId,
-    encKey
-  );
+  const { basisStatements, timeBounds, controlAccounts, languageProfile, samples } =
+    await env.DB.withTransaction(async (transaction) => ({
+      basisStatements: await loadBasisStatements(transaction, options.investigationId, [...accounts], encKey),
+      timeBounds: await loadTimeBounds(transaction, options.investigationId, encKey),
+      controlAccounts: await loadControlAccounts(transaction, options.investigationId),
+      languageProfile: await determineInvestigationLanguage(transaction, options.investigationId, encKey),
+      samples: await loadAccountSamples(transaction, options.investigationId, encKey),
+    }));
 
-  const samples = await loadAccountSamples(env.DB, options.investigationId, encKey);
+  // The signals and the control comparison are read per pair, between model
+  // calls, so no transaction is held for them and they can come from the
+  // Hyperdrive cache. A cached result shows the feature rows that were active
+  // when it was cached. A feature value is superseded, not changed in place, so
+  // a signal id still names the value that the model was given.
   const accountContexts = new Map<string, Promise<AccountSignalContext>>();
   const loadAccountContext = (identity: AccountIdentity): Promise<AccountSignalContext> => {
     const key = JSON.stringify([identity.platform, identity.account]);
@@ -536,9 +538,11 @@ export async function finalizeAttribution(
   options: RunAttributionOptions
 ): Promise<void> {
   const encKey = options.encKey ?? null;
-  // The run list and the control flags decide the stored composition, so they are
-  // read in a transaction: a plain SELECT can come from the Hyperdrive cache.
-  const { controlAccounts, runRows } = await env.DB.withTransaction(async (transaction) => ({
+  // The run list, the control flags and the language profile are stored in the
+  // investigation metadata. They are read in one transaction, so they share one
+  // snapshot and a plain SELECT cannot come from the Hyperdrive cache. A change
+  // between these reads and the write below is still possible.
+  const { controlAccounts, runRows, languageProfile } = await env.DB.withTransaction(async (transaction) => ({
     controlAccounts: await loadControlAccounts(transaction, options.investigationId),
     runRows: await transaction
       .prepare(
@@ -549,9 +553,9 @@ export async function finalizeAttribution(
       )
       .bind(options.investigationId)
       .all<CompositionRunInput>(),
+    languageProfile: await determineInvestigationLanguage(transaction, options.investigationId, encKey),
   }));
   const controlKeys = new Set(controlAccounts.map((c) => `${c.platform}:${c.account}`));
-  const languageProfile = await determineInvestigationLanguage(env.DB, options.investigationId, encKey);
 
   const composition = composeInvestigationClusters(
     runRows.results ?? [],
@@ -1189,7 +1193,7 @@ async function loadProvenanceFingerprints(
 // ---------------------------------------------------------------------------
 
 async function loadBasisStatements(
-  db: DatabaseClient,
+  db: Pick<DatabaseClient, 'prepare'>,
   investigationId: string,
   accounts: string[],
   encKey: CryptoKey | null = null
@@ -1228,7 +1232,7 @@ async function loadBasisStatements(
 }
 
 async function loadTimeBounds(
-  db: DatabaseClient,
+  db: Pick<DatabaseClient, 'prepare'>,
   investigationId: string,
   encKey: CryptoKey | null = null
 ): Promise<{ start: string; end: string } | undefined> {
