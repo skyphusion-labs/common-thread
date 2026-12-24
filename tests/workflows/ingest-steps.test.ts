@@ -179,10 +179,12 @@ async function snapshot(s: Scenario) {
     accountFeatures: await count('SELECT COUNT(*) AS c FROM account_features WHERE investigation_id = ? AND superseded_at IS NULL', id),
     pairFeatures: await count('SELECT COUNT(*) AS c FROM pair_features WHERE investigation_id = ? AND superseded_at IS NULL', id),
     eventFeatures: await count('SELECT COUNT(*) AS c FROM event_features WHERE investigation_id = ? AND superseded_at IS NULL', id),
-    runs: await count('SELECT COUNT(*) AS c FROM extractor_runs WHERE investigation_id = ?', id),
+    // Each step key ends in one completed run. An attempt that stopped keeps its own failed row (#543).
+    runs: await count("SELECT COUNT(*) AS c FROM extractor_runs WHERE investigation_id = ? AND status = 'completed'", id),
+    runningRuns: await count("SELECT COUNT(*) AS c FROM extractor_runs WHERE investigation_id = ? AND status = 'running'", id),
     duplicateStepKeys: await count(
       `SELECT COUNT(*) AS c FROM (SELECT step_key FROM extractor_runs WHERE investigation_id = ? AND step_key IS NOT NULL
-         GROUP BY ingest_job_id, step_key HAVING COUNT(*) > 1) d`, id
+         AND status <> 'failed' GROUP BY ingest_job_id, step_key HAVING COUNT(*) > 1) d`, id
     ),
   };
 }
@@ -333,6 +335,7 @@ describe('MUST 7: a replayed step writes nothing twice (SQL, manifest, R2)', () 
       expect(snap.pairFeatures).toBe(clean.snap.pairFeatures);
       expect(snap.eventFeatures).toBe(clean.snap.eventFeatures);
       expect(snap.runs).toBe(clean.snap.runs);
+      expect(snap.runningRuns).toBe(0);
       expect(snap.duplicateStepKeys).toBe(0);
       expect(await job(s)).toMatchObject({ status: 'completed' });
     },

@@ -3,7 +3,7 @@
 Migrations **0001 through 0006** are folded into the base schema at
 [`mysql-schema.sql`](../mysql-schema.sql). Fresh installs via
 `npm run db:migrate` or the docker-entrypoint init hook already include
-everything through schema version **0026**.
+everything through schema version **0027**.
 
 `npm run db:migrate` applies the squashed schema, then runs any pending
 incremental scripts (same pattern as vivijure's `wrangler d1 migrations apply`:
@@ -34,6 +34,7 @@ databases that were created before those columns landed:
 | `0024_extractor_run_step_key.sql` | `step_key` and a unique key so a replayed ingest Workflow step finds its extractor run (#379) |
 | `0025_investigation_sealed_manifest_hash.sql` | `sealed_manifest_sha256`: the manifest hash at seal, kept in MySQL so the Worker never signs a changed manifest (#511) |
 | `0026_attribution_job_plan.sql` | `plan_sha256`: digest of the pair plan of an attribution Workflow job, so a changed account set or manifest stops the job (#528) |
+| `0027_extractor_run_attempts.sql` | `attempt` in the unique key, so each try of a replayed ingest Workflow step keeps its own extractor run (#543) |
 
 Pause seed writes before applying migration 0015 so new duplicate rows
 cannot arrive between cleanup and index creation. Apply it before deploying
@@ -60,6 +61,10 @@ from the table, so deploy the Worker that knows it after the migration, never be
 Apply migration 0026 before deploying the Worker that binds attribution jobs to
 their pair plan. The previous Worker ignores the column.
 
+Apply migration 0027 before deploying the Worker that writes one extractor run
+for each attempt. The previous Worker runs on the new schema; its rows get
+attempt 1.
+
 For an existing database, run `node scripts/apply-mysql-migrations.mjs`
 with `MYSQL_URL` set, or apply the pending migrations in order:
 
@@ -84,6 +89,7 @@ mysql -h HOST -u USER -p common_thread < mysql-migrations/0023_attribution_run_i
 mysql -h HOST -u USER -p common_thread < mysql-migrations/0024_extractor_run_step_key.sql
 mysql -h HOST -u USER -p common_thread < mysql-migrations/0025_investigation_sealed_manifest_hash.sql
 mysql -h HOST -u USER -p common_thread < mysql-migrations/0026_attribution_job_plan.sql
+mysql -h HOST -u USER -p common_thread < mysql-migrations/0027_extractor_run_attempts.sql
 ```
 
 Verify:

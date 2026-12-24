@@ -42,7 +42,7 @@
  * driver error codes. Driver messages and SQL text can hold feature values. The
  * extractor run and the job store the error message as plaintext (docs/PRIVACY.md
  * section 6), so no value may reach it. A seal refusal (InvestigationAccessError)
- * passes through unchanged.
+ * and a refusal of an ended run (ExtractorRunRefusedError) pass through unchanged.
  */
 
 import type { DatabaseClient } from '../db';
@@ -54,6 +54,7 @@ import {
   type FeatureWritePolicyOptions,
 } from './feature-write-policy';
 import type { ArtifactProvenance } from './pair-provenance';
+import { ExtractorRunRefusedError } from './run-lock';
 
 /** Most rows in one batch transaction. It bounds how long a seal waits. */
 export const FEATURE_BATCH_ROWS = 50;
@@ -231,12 +232,14 @@ async function writeTransaction(
   rows: readonly FeatureBatchRow[]
 ): Promise<void> {
   try {
-    await withFeatureWriteTransaction(db, context.investigationId, context.ingestJobId, (transaction) =>
-      writeChunk(transaction, spec, context, rows)
-    );
+    await withFeatureWriteTransaction(db, context.investigationId, context.ingestJobId, context.extractorRunId,
+      (transaction) => writeChunk(transaction, spec, context, rows));
   } catch (err) {
-    // The seal refusal and a lost running claim are product messages.
-    if (err instanceof InvestigationAccessError || err instanceof FeatureBatchWriteError) throw err;
+    // The seal refusal, a lost running claim and an ended run are product messages.
+    if (
+      err instanceof InvestigationAccessError || err instanceof ExtractorRunRefusedError
+      || err instanceof FeatureBatchWriteError
+    ) throw err;
     throw new FeatureBatchWriteError(errorCodes(err));
   }
 }

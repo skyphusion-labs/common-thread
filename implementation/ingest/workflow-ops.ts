@@ -12,8 +12,10 @@ import type { ApifyImportProvenance } from './apify-run-import';
  *
  * Idempotency in the three stores (MUST 7):
  *   - SQL: seeds are keyed by identity; the job and its hashes are overwritten;
- *     an extractor run is keyed by (job, step, extractor) and a replay skips a
- *     completed run or supersedes the rows of an unfinished one (migration 0024).
+ *     an extractor run is keyed by (job, step, extractor, attempt) (migrations 0024
+ *     and 0027). A replay skips a completed run. For an unfinished one it starts a
+ *     new attempt, and the completion of that attempt supersedes the rows of the
+ *     earlier attempts in one transaction.
  *   - Manifest: each append carries the key `<job>:<step>:<hash of the entry
  *     identity>`; the coordinator applies a key once and keeps the artifact hash, so a
  *     replay reuses the first attempt's artifact (a position would drift when a

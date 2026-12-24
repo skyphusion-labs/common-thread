@@ -6,7 +6,7 @@
  * (§3.4 reproducibility: manifest hash recorded per extractor run).
  */
 
-import { beginRun, extractorStepKey, recordExtractorRunFailure } from './run-record';
+import { beginRun, completeExtractorRun, extractorStepKey, recordExtractorRunFailure, type UnreadAccount } from './run-record';
 import { openArchiveStore } from '../archive/store';
 import { ManifestStore } from '../archive/manifest';
 import type { DatabaseClient } from '../db';
@@ -30,8 +30,8 @@ export interface RunEventExtractorsOptions {
 
   /**
    * Names this call inside an ingest Workflow step (#379). With it, each extractor's run is
-   * keyed (`<stepKey>:<extractor>`): a replayed step skips a completed run and redoes an
-   * unfinished one without active duplicates. Omit it for the inline path.
+   * keyed (`<stepKey>:<extractor>`): a replayed step skips a completed run and starts a new
+   * attempt for an unfinished one (#543). Omit it for the inline path.
    */
   stepKey?: string;
   accountFilter?: string[];
@@ -109,7 +109,7 @@ export async function runEventExtractors(
     let inputCount = 0;
     let outputCount = 0;
     let unknownPlatformCount = 0;
-    let missingArtifactCount = 0;
+    const unread: UnreadAccount[] = [];
 
     try {
       const pendingEvents: PendingEvent[] = [];
@@ -128,7 +128,7 @@ export async function runEventExtractors(
         // mimeType so writer '.json' objects are found (#108).
         const artifact = await archive.getForEntry(entry);
         if (!artifact) {
-          missingArtifactCount++;
+          unread.push({ platform: inferPlatform(entry), account: entry.account });
           continue;
         }
 
@@ -159,7 +159,7 @@ export async function runEventExtractors(
       }
 
       if (pendingEvents.length > 0) {
-        await withFeatureWriteTransaction(env.DB, options.investigationId, options.ingestJobId, async (db) => {
+        await withFeatureWriteTransaction(env.DB, options.investigationId, options.ingestJobId, extractorRunId, async (db) => {
           const prepared = new Set<string>();
           for (const item of pendingEvents) {
             const { account, platform, event } = item;
@@ -191,29 +191,20 @@ export async function runEventExtractors(
         outputCount = pendingEvents.length;
       }
 
-      const completedAt = new Date().toISOString();
-      const configurationJson =
-        unknownPlatformCount > 0
-          ? JSON.stringify({ unknown_platform_artifact_count: unknownPlatformCount })
-          : null;
-      // A miss on a filter-passing entry means a manifest-present artifact
-      // is absent from the archive (#108): mark the run 'partial' + record
-      // the count rather than completing silently with fewer inputs.
-      const runStatus = missingArtifactCount > 0 ? 'partial' : 'completed';
-      const missingNote =
-        missingArtifactCount > 0
-          ? `${missingArtifactCount} artifact(s) referenced by the manifest were not found in the archive (possible archive key mismatch)`
-          : null;
-      await env.DB.prepare(
-        `UPDATE extractor_runs SET
-           completed_at = ?, status = ?,
-           input_artifact_count = ?, output_feature_count = ?,
-           configuration_json = COALESCE(?, configuration_json),
-           error_message = ?
-         WHERE id = ? AND status = 'running'`
-      )
-        .bind(completedAt, runStatus, inputCount, outputCount, configurationJson, missingNote, extractorRunId)
-        .run();
+      // A miss on a filter-passing entry means an artifact the manifest lists as
+      // present is not in the archive (#108). The run ends `partial` with the
+      // count, so a silent feature loss cannot go unnoticed.
+      await completeExtractorRun(env.DB, {
+        id: extractorRunId,
+        investigationId: options.investigationId,
+        ingestJobId: options.ingestJobId,
+        inputCount,
+        outputCount,
+        configuration: unknownPlatformCount > 0
+          ? { unknown_platform_artifact_count: unknownPlatformCount }
+          : undefined,
+        unread,
+      });
 
       results.push({
         extractorName: extractor.name,

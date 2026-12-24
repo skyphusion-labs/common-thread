@@ -70,6 +70,7 @@ CREATE TABLE extractor_runs (
   investigation_id       VARCHAR(255) NOT NULL,
   ingest_job_id          VARCHAR(255),
   step_key               VARCHAR(255) CHARACTER SET ascii COLLATE ascii_bin NULL,
+  attempt                INT UNSIGNED NOT NULL DEFAULT 1,
   extractor_name         VARCHAR(128) NOT NULL,
   extractor_version      VARCHAR(64) NOT NULL,
   configuration_json     TEXT,
@@ -80,7 +81,7 @@ CREATE TABLE extractor_runs (
   input_artifact_count   INT,
   output_feature_count   INT,
   error_message          TEXT,
-  UNIQUE KEY uniq_extractor_runs_job_step (ingest_job_id, step_key),
+  UNIQUE KEY uniq_extractor_runs_job_step (ingest_job_id, step_key, attempt),
   INDEX idx_extractor_runs_by_investigation_extractor
     (investigation_id, extractor_name, extractor_version),
   INDEX idx_extractor_runs_by_manifest_hash (manifest_hash_at_run),
@@ -384,5 +385,5 @@ CREATE TABLE schema_metadata (
 ) ENGINE=InnoDB;
 
 INSERT INTO schema_metadata (`key`, value, updated_at) VALUES
-  ('schema_version', '0026', '1970-01-01T00:00:00.000Z'),
+  ('schema_version', '0027', '1970-01-01T00:00:00.000Z'),
   ('schema_initialized_at', '1970-01-01T00:00:00.000Z', '1970-01-01T00:00:00.000Z');
