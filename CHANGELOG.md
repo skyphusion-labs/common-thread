@@ -19,8 +19,9 @@ Apply migration 0026 before you deploy the Worker (`docs/DEPLOYMENT.md`).
   deletes its key salt in one transaction. The recovery sweep runs every
   statement even when an earlier one fails, so a failed update cannot keep the
   key salt of an ended job.
-- Attribution reads its pair list, run list and control accounts inside a
-  transaction, so these reads cannot come from the Hyperdrive cache (#528).
+- Attribution reads its pair list, and the run list and control accounts for the
+  final cluster composition, inside a transaction, so these reads cannot come
+  from the Hyperdrive cache (#528).
 - The database must run at the isolation level `REPEATABLE READ`, the MySQL
   default (#528). `docs/ENCRYPTION-AT-REST.md` says why.
 - A failed extractor run stores a fixed message with an error code (#529).
