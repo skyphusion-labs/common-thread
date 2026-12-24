@@ -636,6 +636,19 @@ async function handleDeleteInvestigation(ctx: RouteContext): Promise<Response> {
     }
     const retry = retryLaterResponse(err);
     if (retry) return retry;
+    // The coordinator refuses the generation of this row, so a repeat gets the
+    // same answer. Only the fixed code goes out: no generation value (#529).
+    if (err instanceof ManifestClosedError) {
+      console.error('Purge refused by the manifest coordinator:', err.code);
+      return jsonResponse(
+        {
+          error:
+            'Purge cannot finish: the manifest coordinator does not accept this investigation. The investigation stays purging and read-only. A repeat DELETE gets the same answer. See the purge runbook in docs/DEPLOYMENT.md.',
+          code: 'purge_manifest_conflict',
+        },
+        409
+      );
+    }
     // The row stays `purging` after a partial failure: nothing can seal or
     // write it. Repeat DELETE with the same token to finish (#376).
     console.error('Purge interrupted:', JSON.stringify(errorCodes(err)));

@@ -348,11 +348,10 @@ Refused when `status` is `sealed` or `archived` (immutable evidence records).
 
 **Policy:**
 
-- Purge runs in three steps (paper §3.1). First, one short transaction sets the
-  status to `purging`. Second, the manifest, the manifest signature and the
-  encrypted artifacts are deleted from R2. Third, one short transaction deletes
-  the MySQL rows and the investigation. The row lock is not held while R2
-  runs.
+- Purge runs in two transactions (paper §3.1). The first, short one sets the
+  status to `purging` and deletes the Workflow key handoff rows. The second one
+  holds the row lock while it deletes the manifest, the manifest signature and
+  the encrypted artifacts from R2, then the MySQL rows and the investigation.
 - A `purging` investigation refuses seal, ingest, attribution and every other
   write. Reads still work.
 - If a step fails, the investigation stays `purging`. Some archive objects may
@@ -387,6 +386,9 @@ Refused when `status` is `sealed` or `archived` (immutable evidence records).
 
 **Response `403`**: investigation not active.  
 **Response `404`**: investigation not found after purge attempt.  
+**Response `409`** `purge_manifest_conflict`: the manifest coordinator refuses
+this investigation. A repeat DELETE gets the same answer. See
+[the purge runbook](DEPLOYMENT.md#a-purge-that-answers-409-purge_manifest_conflict).  
 **Response `500`** `purge_incomplete`: repeat DELETE.  
 **Response `503`** `busy_retry`: see seal.
 

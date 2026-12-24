@@ -334,6 +334,35 @@ loses its transaction can land after a seal or a purge.
 investigation lock. It is also the longest time seal and purge wait for the
 coordinator. Past it, seal and purge answer `503` `busy_retry`.
 
+### A purge that answers 409 (`purge_manifest_conflict`)
+
+`DELETE /investigations/:id` answers `409` `purge_manifest_conflict` when the
+manifest coordinator refuses the archive generation of the row. The coordinator
+holds a record of another use of the same id, or it has retired this generation.
+One way to get there is a purge that ran while `MANIFEST_COORDINATOR` was not
+bound.
+
+The investigation stays `purging`. Nothing can seal or write to it. Its MySQL
+rows and archive objects are still there. Its Workflow key handoff rows are
+deleted. A repeat DELETE gets the same answer.
+
+Do not remove the `MANIFEST_COORDINATOR` binding to get past this. A purge
+without the binding leaves the coordinator record as it is, and manifest writes
+are then ordered only by the database row lock.
+
+To see the state, read the row and the retired generations:
+
+```sql
+SELECT id, status, archive_generation FROM investigations WHERE id = '<id>';
+SELECT archive_generation FROM retired_archive_generations
+ WHERE archive_generation = '<generation>';
+```
+
+There is no supported command that clears a coordinator record. Leave the row
+as it is and report the case on the issue tracker
+([#468](https://github.com/skyphusion-labs/common-thread/issues/468)). Do not
+put investigation ids or generation values in the report.
+
 ### Stalled job recovery
 
 **Required when `ATTRIBUTION_WORKFLOW` is bound.** A terminated Workflow instance
