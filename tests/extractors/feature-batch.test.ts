@@ -480,7 +480,7 @@ async function activeWithProvenance(id: string) {
   const { results } = await testDb().prepare(
     `SELECT f.account_identifier AS account, f.feature_value_numeric AS value, p.artifact_hash AS hash
      FROM account_features f JOIN account_feature_provenance p ON p.account_feature_id = f.id
-     WHERE f.investigation_id = ? AND f.superseded_at IS NULL`
+     WHERE f.investigation_id = ? AND f.superseded_at IS NULL ORDER BY f.id`
   ).bind(id).all<{ account: string; value: number; hash: string }>();
   return results!.map((row) => [row.account, Number(row.value), row.hash]);
 }
@@ -489,7 +489,6 @@ describe('#529 N13: identities that the table collation finds equal are one iden
   it.each([
     ['case', 'Alice', 'alice'],
     ['an accent', 'jose', 'jos\u00e9'],
-    ['a trailing space', 'bob', 'bob '],
     ['an ignorable character', 'carol', 'car\u200bol'],
   ])('the later row wins at chunk sizes 1 and 50 (%s)', async (_name, first, second) => {
     for (const maxRows of [1, 50]) {
@@ -505,18 +504,45 @@ describe('#529 N13: identities that the table collation finds equal are one iden
     }
   });
 
-  it('rolls the batch back when the database finds two rows equal that the fold kept apart', async () => {
-    const id = uid('n13-backstop');
-    await createInvestigation(testDb(), { id });
-    const runId = await startRun(id);
-    // Small and full-size hiragana are equal in utf8mb4_unicode_ci. The fold misses this.
+  // Some collations join a trailing space and some do not, so no winner is fixed.
+  it('gives the same active rows at chunk sizes 1 and 50 (a trailing space)', async () => {
+    const results: unknown[] = [];
+    for (const maxRows of [1, 50]) {
+      const id = uid(`n13-space-${maxRows}`);
+      await createInvestigation(testDb(), { id });
+      const runId = await startRun(id);
+      expect(await writeAccountFeatureBatch(
+        testDb(), { ...context(id, runId), maxRows }, twoSpellings('bob', 'bob ')
+      )).toBe(2);
+      results.push(await activeWithProvenance(id));
+      expect(await countRows('account_features', id)).toBe(2);
+    }
+    expect(results[1]).toEqual(results[0]);
+  });
+
+  it('writes row by row when the database joins two rows that the fold kept apart', async () => {
+    // Small and full-size hiragana are equal to the database. The fold misses this.
     const rows = twoSpellings('\u3041', '\u3042');
     expect(chunkFeatureRows(rows)).toHaveLength(1);
 
-    await expect(writeAccountFeatureBatch(testDb(), context(id, runId), rows))
-      .rejects.toMatchObject({ driver: { code: 'feature_identity_collision' } });
-    expect(await countRows('account_features', id)).toBe(0);
-    expect(await countProvenance(id)).toBe(0);
+    for (const maxRows of [1, 50]) {
+      const id = uid(`n13-retry-${maxRows}`);
+      await createInvestigation(testDb(), { id });
+      const runId = await startRun(id);
+      expect(await writeAccountFeatureBatch(testDb(), { ...context(id, runId), maxRows }, rows)).toBe(2);
+      expect(await activeWithProvenance(id)).toEqual([['\u3042', 2, '2'.padStart(64, 'e')]]);
+      expect(await countRows('account_features', id)).toBe(2);
+      expect(await countProvenance(id)).toBe(2);
+    }
+  });
+
+  it.each([Number.NaN, 0, -1])('keeps the row limit when maxRows is %s', async (maxRows) => {
+    const id = uid('n12-max');
+    await createInvestigation(testDb(), { id });
+    const runId = await startRun(id);
+    const db = afterFirstCommit(testDb());
+    await writeAccountFeatureBatch(db.client, { ...context(id, runId), maxRows }, accountRows(FEATURE_BATCH_ROWS + 1));
+    expect(db.transactions()).toBe(2);
   });
 
   it('rolls the batch back when the read-back does not match the rows written', async () => {

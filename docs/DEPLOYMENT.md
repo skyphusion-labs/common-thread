@@ -360,7 +360,7 @@ SELECT archive_generation FROM retired_archive_generations
 
 There is no supported command that clears a coordinator record. Leave the row
 as it is and report the case on the issue tracker
-([#468](https://github.com/skyphusion-labs/common-thread/issues/468)). Do not
+([#534](https://github.com/skyphusion-labs/common-thread/issues/534)). Do not
 put investigation ids or generation values in the report.
 
 ### Stalled job recovery

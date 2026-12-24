@@ -9,7 +9,8 @@
  *      write in v0.7.0 (feature-write-policy.ts). It runs once per batch, on the
  *      connection that writes the rows, so the seal protects the batch as a unit:
  *      a batch commits whole or not at all, and a batch that starts after a seal
- *      writes nothing.
+ *      writes nothing. A batch that is written again row by row (see Identity)
+ *      commits one row and its provenance at a time.
  *   2. Supersede the active rows with the same identity (§6.1.2). Rows are
  *      superseded, never deleted (§8.1). Every statement carries an
  *      `investigation_id` predicate.
@@ -27,13 +28,15 @@
  * one batch at a time, so a seal waits for at most one batch of statements. A
  * feature row and all of its provenance rows are always in the same batch.
  *
- * Identity: two identities that the table collation (utf8mb4_unicode_ci) finds
- * equal are one identity. `Alice` and `alice` are one account, as in
- * seed_accounts. The later row supersedes the earlier one, and nothing is
- * deleted. JavaScript cannot compute the collation, so the batch split uses a
- * fold that joins more than the database does (a spare batch is harmless), and
- * step 4 also asks the database: two active rows of one identity in a batch roll
- * the batch back with the code `feature_identity_collision`.
+ * Identity: two identities that the table collation finds equal are one
+ * identity. `Alice` and `alice` are one account, as in seed_accounts. The later
+ * row supersedes the earlier one, and nothing is deleted. mysql-schema.sql
+ * creates utf8mb4_unicode_ci; a database made another way can differ, for
+ * example on trailing spaces. JavaScript cannot compute a collation, so the
+ * database decides: two active rows of one identity in a batch roll the batch
+ * back (`feature_identity_collision`), and the rows of that batch are then
+ * written again, one row for each transaction, in order. The later row wins in
+ * every batch split. The fold that splits batches only avoids most retries.
  *
  * Errors: a failed batch throws FeatureBatchWriteError, which carries only the
  * driver error codes. Driver messages and SQL text can hold feature values. The
@@ -60,6 +63,9 @@ export const FEATURE_BATCH_ROWS = 50;
  * from its provenance, so one row with more than this is written alone.
  */
 export const FEATURE_BATCH_PROVENANCE_ROWS = 1000;
+
+/** Two rows of one batch are one identity to the database. */
+const IDENTITY_COLLISION = 'feature_identity_collision';
 
 /** Most provenance rows in one INSERT statement. */
 const PROVENANCE_STATEMENT_ROWS = 200;
@@ -159,9 +165,10 @@ function identityKey(identity: readonly string[]): string {
 }
 
 /**
- * A key that is equal for identities the table collation may find equal: case,
- * accents and other marks, compatibility forms, ignorable characters, kana type
- * and trailing spaces. It only decides where batches split.
+ * A key that is equal for many identities that a table collation finds equal:
+ * case, accents and other marks, compatibility forms, ignorable characters, kana
+ * type and trailing spaces. It is not complete. It only decides where batches
+ * split; the database decides what one identity is.
  */
 function foldedIdentityKey(identity: readonly string[]): string {
   return identityKey(identity.map((part) => part
@@ -196,20 +203,42 @@ async function writeFeatureBatches(
   rows: readonly FeatureBatchRow[]
 ): Promise<number> {
   let written = 0;
-  const maxRows = Math.min(context.maxRows ?? FEATURE_BATCH_ROWS, FEATURE_BATCH_ROWS);
+  // Anything but an integer of 1 or more (NaN, 0, -1) means the default.
+  const asked = context.maxRows ?? FEATURE_BATCH_ROWS;
+  const maxRows = Number.isInteger(asked) && asked >= 1
+    ? Math.min(asked, FEATURE_BATCH_ROWS)
+    : FEATURE_BATCH_ROWS;
   for (const chunk of chunkFeatureRows(rows, maxRows)) {
     try {
-      await withFeatureWriteTransaction(db, context.investigationId, context.ingestJobId, (transaction) =>
-        writeChunk(transaction, spec, context, chunk)
-      );
+      await writeTransaction(db, spec, context, chunk);
     } catch (err) {
-      // The seal refusal and a lost running claim are product messages.
-      if (err instanceof InvestigationAccessError || err instanceof FeatureBatchWriteError) throw err;
-      throw new FeatureBatchWriteError(errorCodes(err));
+      const collided = err instanceof FeatureBatchWriteError
+        && err.driver.code === IDENTITY_COLLISION;
+      if (!collided || chunk.length === 1) throw err;
+      // The database joined two rows that the split kept together. The batch
+      // rolled back. One row at a time, the later row supersedes the earlier.
+      for (const row of chunk) await writeTransaction(db, spec, context, [row]);
     }
     written += chunk.length;
   }
   return written;
+}
+
+async function writeTransaction(
+  db: DatabaseClient,
+  spec: TableSpec,
+  context: FeatureBatchContext,
+  rows: readonly FeatureBatchRow[]
+): Promise<void> {
+  try {
+    await withFeatureWriteTransaction(db, context.investigationId, context.ingestJobId, (transaction) =>
+      writeChunk(transaction, spec, context, rows)
+    );
+  } catch (err) {
+    // The seal refusal and a lost running claim are product messages.
+    if (err instanceof InvestigationAccessError || err instanceof FeatureBatchWriteError) throw err;
+    throw new FeatureBatchWriteError(errorCodes(err));
+  }
 }
 
 function tuplePlaceholders(width: number, count: number): string {
@@ -301,7 +330,7 @@ async function writeChunk(
      LIMIT 1`
   ).bind(...thisBatchValues).first();
   if (collision) {
-    throw new FeatureBatchWriteError({ code: 'feature_identity_collision', errno: null });
+    throw new FeatureBatchWriteError({ code: IDENTITY_COLLISION, errno: null });
   }
 
   if (rows.every((row) => row.provenance.length === 0)) return;
