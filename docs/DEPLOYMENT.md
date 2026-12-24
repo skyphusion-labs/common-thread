@@ -473,34 +473,56 @@ self-review in `production-active`. The project allows self-review in
 then be able to approve it. Limit: when the owner pushes the tag, the owner
 alone approves a maintenance deploy.
 
-Scope the production `CLOUDFLARE_API_TOKEN` to these permissions only:
+Scope the production `CLOUDFLARE_API_TOKEN` to these permissions only, with
+no per-script policy (read back on 2026-12-24, #532):
 
 | Permission | Resource |
 |---|---|
-| Workers Scripts Write | the account |
+| Workers Editor | the account (all Workers) |
 | Hyperdrive Read, Account Settings Read | the account |
-| Workers Routes Edit | the zone of the production hosts |
+| Workers Routes Write | the zone of the production hosts |
 
-The token must hold Workers Scripts Write at the account level, because the
-backend Worker binds Cloudflare Workflows (`ATTRIBUTION_WORKFLOW`,
-`INGEST_WORKFLOW`, #379). `wrangler deploy` creates or updates each Workflow
-through `/accounts/{account}/workflows/{name}`. That API refuses a token that
-has only a per-script grant (Individual Workers Editor): it returns
-`not_entitled` (code 10105), also when the Workflow exists already (measured
-on the v0.8.0 deploy, run 48777075288 attempts 1 and 2, CR #483). The
-Workflows for v0.8.0 were created once with an account-level lead token. The
-widened token then UPDATED both on the completed deploy (run 48777075288
-attempt 4, version `14d3a1a8`). Not measured: this token CREATING a new
-Workflow; if a later deploy fails on a new Workflow, create it once with an
-account-level token as in CR #483.
+The token must hold Workers Editor for the whole account, because the backend
+Worker binds Cloudflare Workflows (`ATTRIBUTION_WORKFLOW`, `INGEST_WORKFLOW`,
+#379). `wrangler deploy` creates or updates each Workflow through
+`/accounts/{account}/workflows/{name}`.
 
-Limit: this grant reaches every Worker script on the account, not only the two
-common-thread scripts. A holder of the token can replace the code of any Worker
-on the account. That code then runs with that Worker's bindings and secrets, so
-the reach is the account's Worker data (databases, buckets, secrets), not only
-scripts. The per-script containment of #398 does not hold for this token. A
-Cloudflare account dedicated to Common Thread would limit this grant to the
-Workers and data in that account. Remaining guards:
+Do not use a per-script grant in its place. The Cloudflare API reference lists
+Individual Workers Editor for this path, but it did not work reliably.
+Measured on 2026-12-24 with wrangler 4.176.0, on a throwaway Worker in a
+non-production account (#532):
+
+| Grant | Update a Workflow | Create a Workflow |
+|---|---|---|
+| Workers Editor (account) | 12 of 12 deploys passed | accepted |
+| Individual Workers Editor, token more than 3 minutes old | 4 of 12 deploys failed, `not_entitled` (10105) | refused (10105) |
+| Individual Workers Editor, token less than 45 seconds old | 7 of 12 deploys failed (10105) | not measured |
+| Individual Workers Admin | accepted (1 try) | refused (10105) |
+
+The cause is not known. The same error stopped the v0.8.0 deploy with a
+per-script token (#483). Controls: Workers Scripts Write was accepted and
+Workers Scripts Read was refused, for update and for create.
+
+The production token with Workers Editor deployed `v0.9.0` again on
+2026-12-24
+([run 51539125346](https://github.com/skyphusion-labs/common-thread/actions/runs/51539125346)).
+The Workflows API showed a new `modified_on` on both Workflows after the run.
+
+Limit: Workers Editor reaches every Worker script on the account, not only the
+two common-thread scripts. A holder of the token can replace the code of any
+Worker on the account. That code then runs with that Worker's bindings and
+secrets, so the reach is the account's Worker data (databases, buckets,
+secrets), not only scripts. The per-script containment of #398 does not hold
+for this token. A Cloudflare account dedicated to Common Thread would limit
+this grant to the Workers and data in that account.
+
+Limit: the [Cloudflare role
+documentation](https://developers.cloudflare.com/workers/authorization/workers/)
+says that Editor cannot create or delete Workers (not measured here). The first
+deploy of a new Worker needs Workers Admin. Create the Worker one time with a
+separate short-lived token, then delete that token.
+
+Remaining guards:
 
 - The required reviewers on both production environments: every tag deploy
   needs an approval.
@@ -516,17 +538,48 @@ Workers and data in that account. Remaining guards:
   deploy, confirm that the tag commit is on `main`
   (`git merge-base --is-ancestor <tag> origin/main`).
 
-If Cloudflare adds a per-script grant that the Workflows API accepts, narrow
-the token again. Follow-ups (drop the redundant per-script grant, test a
-narrower permission, a rotation date): #486.
+If a per-script grant passes the Workflows API reliably, for update and for
+create, narrow the token again. Do not test on the production token. Use a
+short-lived token on a non-production account.
 
 Do not give the token token, member, DNS or Access permissions. Limit:
-Workers Routes Edit covers the whole zone. A narrower grant is tracked as a
+Workers Routes Write covers the whole zone. A narrower grant is tracked as a
 follow-up.
 
 A new `[[env.production.workflows]]` entry: add it in the same release that
-exports its class from the Worker entrypoint. The tag deploy should create the
-Workflow with this token (not measured yet, see above).
+exports its class from the Worker entrypoint. No separate step before the tag
+deploy was needed in the test: Workers Editor created a new Workflow on the
+throwaway Worker (2026-12-24, #532). Not measured: the production token
+creating a new Workflow in the production account.
+
+### Deploy token end date and rotation
+
+Each deploy token has an end date. After that date a deploy fails. The end date
+of the production token is on
+[#532](https://github.com/skyphusion-labs/common-thread/issues/532). Rotate at
+least 14 days before it, and set a dated reminder for that day.
+
+A GitHub environment secret cannot be read. After you replace it, you cannot
+put the old value back.
+
+1. Make a new token with the same policies and a new end date.
+2. Read back the new token: policy names, resources, end date, status `active`.
+3. Set the new value in each GitHub environment that uses the old one.
+4. Prove it with a new deploy of the current release tag, through the
+   `production-maintenance` approval (`production-active` when the hosting mode
+   is `active`). Then read a new `modified_on` on both Workflows.
+5. Delete the old token. This needs a separate token that can manage account
+   tokens. Read back that the old token is gone.
+6. Set the dated reminder again, for the new end date.
+
+If the proof fails, correct the policies of the new token, or make another new
+token and set it. Keep the old token until a proof passes.
+
+Do not roll the value of the old token in place. A roll ends the old value at
+once, so you cannot prove the new value first.
+
+Use the same rule for the operator token. Its proof is a deploy with
+`deploy_operator = true` from `main`.
 
 Set these secrets in both production environments:
 
@@ -675,11 +728,12 @@ common-thread-ops.skyphusion.org   OPS web (env.operator), behind CF Access (own
   `COMMON_THREAD_OPS_WEB_WRANGLER` in that environment. Scope the token
   the same way as the production token. `wrangler.toml.example` binds two
   Workflows in `env.operator`, so the operator token needs account-level
-  Workers Scripts Write too (see the production token above); a per-script
-  grant works only for an operator backend without Workflows. With the
-  account-level grant a separate token is an audit trail, not containment
-  (#470). Do not reuse the production token. Remove any repository copies
-  of the operator configuration secrets. The backend deploys before the web.
+  Workers Editor too (see the production token above); a per-script grant is
+  not enough for an operator backend with Workflows. With the account-level
+  grant a separate token is an audit trail, not containment (#470). Give the
+  operator token an end date, and use the same rotation rule. Do not reuse the
+  production token. Remove any repository copies of the operator configuration
+  secrets. The backend deploys before the web.
 - Cloudflare Access gates the operator host.
   The procedure for Access and operator secrets is not in this public repository.
   This public doc keeps the config shape and the gated `workflow_dispatch` path above.
