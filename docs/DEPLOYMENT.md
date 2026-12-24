@@ -556,18 +556,30 @@ creating a new Workflow in the production account.
 
 Each deploy token has an end date. After that date a deploy fails. The end date
 of the production token is on
-[#532](https://github.com/skyphusion-labs/common-thread/issues/532). Rotate at least 14 days before it, and set
-a dated reminder for that day.
+[#532](https://github.com/skyphusion-labs/common-thread/issues/532). Rotate at
+least 14 days before it, and set a dated reminder for that day.
+
+A GitHub environment secret cannot be read. After you replace it, you cannot
+put the old value back.
 
 1. Make a new token with the same policies and a new end date.
-2. Set the new value in each GitHub environment that uses the old one.
-3. Prove it with a deploy.
-4. Delete the old token. Read back that it is gone.
+2. Read back the new token: policy names, resources, end date, status `active`.
+3. Set the new value in each GitHub environment that uses the old one.
+4. Prove it with a new deploy of the current release tag, through the
+   `production-maintenance` approval (`production-active` when the hosting mode
+   is `active`). Then read a new `modified_on` on both Workflows.
+5. Delete the old token. This needs a separate token that can manage account
+   tokens. Read back that the old token is gone.
+6. Set the dated reminder again, for the new end date.
+
+If the proof fails, correct the policies of the new token, or make another new
+token and set it. Keep the old token until a proof passes.
 
 Do not roll the value of the old token in place. A roll ends the old value at
 once, so you cannot prove the new value first.
 
-The same rule applies to the operator token.
+Use the same rule for the operator token. Its proof is a deploy with
+`deploy_operator = true` from `main`.
 
 Set these secrets in both production environments:
 
@@ -718,8 +730,8 @@ common-thread-ops.skyphusion.org   OPS web (env.operator), behind CF Access (own
   Workflows in `env.operator`, so the operator token needs account-level
   Workers Editor too (see the production token above); a per-script grant is
   not enough for an operator backend with Workflows. With the account-level
-  grant a separate token is an audit trail, not containment (#470). The
-  operator token has the same end date and rotation rule. Do not reuse the
+  grant a separate token is an audit trail, not containment (#470). Give the
+  operator token an end date, and use the same rotation rule. Do not reuse the
   production token. Remove any repository copies of the operator configuration
   secrets. The backend deploys before the web.
 - Cloudflare Access gates the operator host.
