@@ -2,7 +2,10 @@
 
 ## Unreleased
 
-Apply migration 0027 before you deploy the Worker (`docs/DEPLOYMENT.md`).
+## v0.9.2
+
+Apply migration 0027 before you deploy the Worker, and deploy only when no ingest
+job is queued or running (`docs/DEPLOYMENT.md`).
 
 - The stalled job recovery sweep updates each stale job by its primary key
   (#549). Before, its job updates could wait for a locked job that was not
@@ -12,8 +15,8 @@ Apply migration 0027 before you deploy the Worker (`docs/DEPLOYMENT.md`).
   a locked live job that had a salt, and it could deadlock with a job that
   completed. Now it reads the job ids without row locks, checks each salt again
   and deletes it by its primary key. One run deletes at most 100 salts of each
-  kind, oldest first. Later runs take the rest. A failed delete of one salt no
-  longer skips the later salts of its kind.
+  kind, oldest first. Later runs take the rest. A failed delete of one salt
+  does not stop the deletes of the others.
 - Attribution reads the basis statements, the time bounds, the control flags,
   the language profile and the account sample sizes in one database transaction
   (#544). The last step reads the run list, the control flags and the language
@@ -28,20 +31,17 @@ Apply migration 0027 before you deploy the Worker (`docs/DEPLOYMENT.md`).
   the retry writes the same feature, or ends as `completed` or `partial`. One
   transaction sets that status and supersedes the earlier rows that are left. A
   retry that ends as `failed` supersedes only the features it wrote.
-  - A feature write is refused when its extractor run is not `running`. The end
-    of a run is refused when the run, its ingest job or its investigation is no
-    longer active.
+  - A feature write is refused when its extractor run is not `running`. A run
+    cannot end as `completed` or `partial` when the run, its ingest job or its
+    investigation is no longer active.
   - A retry that ends `partial` keeps the rows that are left of each account with an
     artifact it could not read. The message of the run states how many rows.
   - The response latency pass now ends `partial` when an artifact is missing.
     Before, it skipped the artifact and ended `completed`. Its input count is now
     the number of artifacts it read, not the number of manifest entries.
-
-### Fixed
-
 - An inline ingest whose manifest write passes its time limit now answers `503`
-  `busy_retry` with `Retry-After`, not `500`. Part of the ingest can be stored;
-  read `docs/API.md` (Ingest) before you retry.
+  `busy_retry` with `Retry-After`, not `500` (#543). Part of the ingest can be
+  stored; read `docs/API.md` (Ingest) before you retry.
 
 ## v0.9.1
 
