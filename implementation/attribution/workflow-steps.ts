@@ -14,7 +14,9 @@
  *   - params: job id, investigation id and the sealed key blob. Nothing else.
  *     Run options (account filter, seed) are read from attribution_jobs.
  *   - step outputs: counts and the manifest hash. No account name, no feature
- *     value, no basis text, no model output.
+ *     value, no basis text, no model output, and no digest of the account set:
+ *     the platform keeps step outputs after a purge. The plan value (plan-binding.ts)
+ *     lives on the attribution_jobs row only.
  *   - step errors: one of the constant messages below, never an error from the
  *     database, a model or the crypto layer (those can carry SQL text, values
  *     or ids).
@@ -59,7 +61,9 @@ export type RefusalCode =
   | 'job_not_running'
   | 'no_key'
   | 'no_credentials'
-  | 'plan_changed';
+  | 'plan_changed'
+  | 'plan_unbound'
+  | 'options_unreadable';
 
 export class AttributionRefusal extends Error {
   constructor(public readonly code: RefusalCode) {
@@ -76,7 +80,9 @@ const REFUSAL_MESSAGES: Record<RefusalCode, string> = {
   job_not_running: 'The job is not running. Attribution stopped.',
   no_key: 'An encrypted investigation needs a key handoff. Attribution refused.',
   no_credentials: 'Server AI credentials are not available. Attribution refused.',
-  plan_changed: 'The account set changed during the job. Attribution stopped.',
+  plan_changed: 'The account set or the manifest changed during the job. Attribution stopped.',
+  plan_unbound: 'The job has no stored pair plan. Attribution stopped. Start attribution again.',
+  options_unreadable: 'The job options are not readable. Attribution stopped.',
 };
 
 /** What a step failure that is not a refusal says. Constant on purpose. */

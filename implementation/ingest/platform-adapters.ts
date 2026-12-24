@@ -9,7 +9,7 @@ import { parseInvestigationMetadata } from '../investigations/metadata';
 import { archiveAccountTimelines } from './apify-timeline';
 import { ingestArchiveStoreFor, manifestStoreFor } from './manifest-env';
 import { registerIngestSeeds } from './register-seeds';
-import { completeIngestJob } from './jobs';
+import { completeIngestJob, recordWorkflowManifestHashes } from './jobs';
 import {
   archiveTwitterIngest,
   extractTwitterIngest,
@@ -289,8 +289,14 @@ async function archiveTimelineIngest<Post>(
   });
   const applied = await manifest.appliedHashes();
   const manifestHashes = applied ? applied.filter((hash) => hash !== ctx.rawHash) : [...timelineArchive.manifestHashes, ...profileHashes];
-  await env.db.prepare('UPDATE ingest_jobs SET manifest_hashes = ? WHERE job_id = ?')
-    .bind(JSON.stringify(manifestHashes), ctx.jobId).run();
+  if (ctx.jobExecutor) {
+    await recordWorkflowManifestHashes(
+      env.db, ctx.jobId, { investigationId: ctx.investigationId, containerName: ctx.jobExecutor }, manifestHashes
+    );
+  } else {
+    await env.db.prepare('UPDATE ingest_jobs SET manifest_hashes = ? WHERE job_id = ?')
+      .bind(JSON.stringify(manifestHashes), ctx.jobId).run();
+  }
 
   return {
     tweetsProcessed: listings.reduce((count, { posts }) => count + posts.length, 0),

@@ -295,6 +295,18 @@ Set `WORKFLOW_HANDOFF_SECRET` before any encrypted Workflow job runs. Rotating
 it makes the blobs of running jobs unreadable; those jobs fail and are retried
 by a new request. Wait until no Workflow job is running before you rotate it.
 
+### Attribution job plan (#528)
+
+Apply migration 0026 before you deploy the Worker. It adds
+`attribution_jobs.plan_sha256`. The attribution Workflow writes and reads this
+column, so a Worker that knows it must not run before the migration. The
+previous Worker ignores the column, so the migration is safe to apply first.
+
+An attribution job that was planned before the upgrade has no stored plan. The
+new Worker refuses it at its next step, the job ends as `failed`, and the rows it
+already wrote stay. Start attribution again. To avoid this, wait until no
+attribution job is running before you deploy.
+
 ### Manifest hash at seal (#511)
 
 Apply migration 0025 before you deploy the Worker. It adds

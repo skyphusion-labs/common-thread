@@ -1,7 +1,7 @@
 import type { DatabaseClient } from '../db';
 
 export async function loadActiveSeedAccounts(
-  db: DatabaseClient,
+  db: Pick<DatabaseClient, 'prepare'>,
   investigationId: string
 ): Promise<Array<{ account: string; platform: string }>> {
   // Paper §5.1: a seed is a platform/account identity. DISTINCT also supports

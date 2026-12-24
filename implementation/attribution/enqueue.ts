@@ -87,7 +87,7 @@ export async function enqueueAttributionJob(
     await workflow.create({ id: jobId, params });
   } catch (err) {
     // failAttributionJob also deletes the salt row, so a blob that was never used is dead.
-    await failAttributionJob(db, jobId, 'Attribution workflow could not start', null);
+    await failAttributionJob(db, jobId, 'Attribution workflow could not start', null, investigationId);
     throw err;
   }
 
