@@ -506,7 +506,7 @@ describe('N3: one completion, in one transaction', () => {
       return /\.[cm]?[jt]sx?$/.test(name) ? [path] : [];
     });
     const updates = sources(root).flatMap((path) =>
-      [...readFileSync(path, 'utf8').matchAll(/UPDATE\s+`?extractor_runs`?\s+(?:\w+\s+)?SET[^`]*/gi)]
+      [...readFileSync(path, 'utf8').matchAll(/UPDATE\s+(?:\/\*\+[^*]*\*\/\s+)?`?extractor_runs`?\s+(?:\w+\s+)?SET[^`]*/gi)]
         .map((match) => ({ file: relative(root, path), sql: match[0] })));
     expect([...new Set(updates.map((u) => u.file))].sort())
       .toEqual(['extractors/run-record.ts', 'workers/job-recovery.ts']);

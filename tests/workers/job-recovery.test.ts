@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { DatabaseClient } from '../../implementation/db';
 import { completeIngestJob } from '../../implementation/ingest/jobs';
 import { completeAttributionJob } from '../../implementation/attribution/jobs';
@@ -6,6 +6,23 @@ import { recordJobHeartbeat, recoverStalledJobs, withJobHeartbeat } from '../../
 import { createInvestigation } from '../helpers/db';
 import { beginExtractorRun } from '../../implementation/extractors/run-record';
 import { testDb } from '../helpers/test-env';
+import { applyTestSchema, testMysqlUrl } from '../helpers/mysql';
+import { deleteEndedWorkflowKeyHandoffs, HANDOFF_SWEEP_BATCH_SIZE } from '../../implementation/crypto/workflow-handoff';
+
+// This file has its own database. Its sweeps and its lock tests need rows that
+// no other test file writes (#559, #567): a sweep of another file, with the real
+// clock, expired the queue entry of the 2001 test below.
+const sharedUrl = process.env.TEST_MYSQL_URL;
+beforeAll(async () => {
+  const url = new URL(testMysqlUrl());
+  url.pathname = `${url.pathname}_job_recovery`;
+  process.env.TEST_MYSQL_URL = url.toString();
+  await applyTestSchema();
+}, 60_000);
+afterAll(() => {
+  if (sharedUrl === undefined) delete process.env.TEST_MYSQL_URL;
+  else process.env.TEST_MYSQL_URL = sharedUrl;
+});
 
 it.each(['ingest_jobs', 'attribution_jobs'] as const)('recovers only stale claims and expired queue entries in %s', async (table) => {
   const db = testDb();
@@ -240,6 +257,23 @@ describe('#528 N8: every sweep statement runs, and the first error is the one th
     expect(await salts()).toEqual([]);
   });
 
+  it('one stale job that always fails does not stop the later jobs of its batch (#559)', async () => {
+    const db = testDb();
+    const investigationId = `recovery-one-${crypto.randomUUID()}`;
+    await createInvestigation(db, { id: investigationId });
+    // The two oldest queued jobs, so the first UPDATE is the one for `first`.
+    const first = await addJob('ingest_jobs', investigationId, 'queued', '2000-01-01T00:00:00.000Z', null);
+    const later = await addJob('ingest_jobs', investigationId, 'queued', '2000-01-02T00:00:00.000Z', null);
+    const status = async (jobId: string) => (await db.prepare('SELECT status FROM ingest_jobs WHERE job_id = ?')
+      .bind(jobId).first<{ status: string }>())?.status;
+
+    await expect(recoverStalledJobs(failing([/UPDATE .*ingest_jobs/, boom('first job', 'ER_A')])))
+      .rejects.toThrow('first job');
+
+    expect([await status(first), await status(later)]).toEqual(['queued', 'failed']);
+    await recoverStalledJobs(db);
+  });
+
   it('the salt delete of one kind throws: the other kind still loses its salts', async () => {
     const salts = await endedJobsWithSalt();
     await expect(recoverStalledJobs(failing([/ORDER BY h\.created_at/, boom('delete', 'ER_A')]))).rejects.toThrow('delete');
@@ -251,11 +285,11 @@ describe('#528 N8: every sweep statement runs, and the first error is the one th
 });
 
 /** A second connection that holds locks on one row until release() is called. */
-async function holdRow(table: string, jobId: string) {
+async function holdRow(table: string, id: string | number, key = 'job_id') {
   const locked = Promise.withResolvers<void>();
   const held = Promise.withResolvers<void>();
   const done = testDb().withTransaction(async (tx) => {
-    await tx.prepare(`SELECT job_id FROM ${table} WHERE job_id = ? FOR UPDATE`).bind(jobId).all();
+    await tx.prepare(`SELECT ${key} FROM ${table} WHERE ${key} = ? FOR UPDATE`).bind(id).all();
     locked.resolve();
     await held.promise;
   });
@@ -400,4 +434,70 @@ describe('#549: the sweep does not wait for a live job', () => {
     expect(await real.prepare(`SELECT status, error_message FROM ${table} WHERE job_id = ?`).bind(jobId).first())
       .toEqual({ status: after, error_message: null });
   });
+});
+
+describe('#559: a full batch is logged as a count, with no ids', () => {
+  it.each(['ingest', 'attribution'] as const)('%s jobs and key salts', async (kind) => {
+    const db = testDb();
+    const table = `${kind}_jobs` as const;
+    const investigationId = `recovery-full-${crypto.randomUUID()}`;
+    await createInvestigation(db, { id: investigationId });
+    await recoverStalledJobs(db);
+    for (let i = 0; i < HANDOFF_SWEEP_BATCH_SIZE; i++) {
+      const jobId = await addJob(table, investigationId, 'queued', minutesAgo(31), null);
+      await db.prepare(
+        'INSERT INTO workflow_key_handoffs (job_id, workflow_kind, investigation_id, job_salt, created_at) VALUES (?, ?, ?, ?, ?)'
+      ).bind(jobId, kind, investigationId, 'c2FsdA==', new Date().toISOString()).run();
+    }
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      await recoverStalledJobs(db);
+      expect(warn.mock.calls).toEqual([
+        ['Stalled job recovery: full batch', JSON.stringify({ table, status: 'queued', count: 100 })],
+        ['Workflow key salt sweep: full batch', JSON.stringify({ kind, count: 100 })],
+      ]);
+      expect(JSON.stringify(warn.mock.calls)).not.toContain('recovery-lock-');
+      // A batch that is not full is not logged.
+      warn.mockClear();
+      await addJob(table, investigationId, 'queued', minutesAgo(31), null);
+      await recoverStalledJobs(db);
+      await deleteEndedWorkflowKeyHandoffs(db);
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
+  });
+});
+
+describe('#555: the extractor run reconcile does not wait for a live run', () => {
+  it('30 runs of a failed job and 3 live runs, one of them locked', async () => {
+    const db = testDb();
+    const investigationId = `recovery-runs-${crypto.randomUUID()}`;
+    await createInvestigation(db, { id: investigationId });
+    // With few other rows, the optimizer scanned the whole primary key for the id list.
+    await db.prepare('DELETE FROM extractor_runs').run();
+    const dead = await addJob('ingest_jobs', investigationId, 'failed', minutesAgo(0), null);
+    const live = await addJob('ingest_jobs', investigationId, 'queued', minutesAgo(0), null);
+    const addRun = async (jobId: string) => Number((await db.prepare(
+      `INSERT INTO extractor_runs (investigation_id, ingest_job_id, extractor_name, extractor_version, status, started_at, manifest_hash_at_run)
+       VALUES (?, ?, 'e', '1', 'running', ?, 'h')`
+    ).bind(investigationId, jobId, minutesAgo(0)).run()).meta.last_row_id);
+    for (let i = 0; i < 30; i++) await addRun(dead);
+    const liveRuns = [await addRun(live), await addRun(live), await addRun(live)];
+    await db.prepare('ANALYZE TABLE extractor_runs').all();
+
+    const release = await holdRow('extractor_runs', liveRuns[2], 'id');
+    let sweep: Promise<unknown> | undefined;
+    try {
+      sweep = recoverStalledJobs(db);
+      expect(await settlesWithin(sweep, 2_000)).toBe(true);
+    } finally {
+      await release();
+      await sweep;
+    }
+    const { results } = await db.prepare(
+      'SELECT status, COUNT(*) AS n FROM extractor_runs WHERE investigation_id = ? GROUP BY status ORDER BY status'
+    ).bind(investigationId).all<{ status: string; n: number }>();
+    expect((results ?? []).map((r) => [r.status, Number(r.n)])).toEqual([['failed', 30], ['running', 3]]);
+  }, 30_000);
 });
