@@ -289,6 +289,38 @@ async function settlesWithin(work: Promise<unknown>, ms: number): Promise<boolea
   }
 }
 
+/**
+ * Who holds what, read while a statement is still blocked (#567). Row locks,
+ * pending metadata locks and the running statements. It reads lock data and
+ * statement text of the test database only.
+ */
+async function lockReport(): Promise<string> {
+  const queries = {
+    rowLockWaits: `SELECT r.OBJECT_NAME AS table_name, r.INDEX_NAME AS index_name,
+        r.LOCK_MODE AS wants, r.LOCK_DATA AS on_data, k.LOCK_MODE AS holds, k.LOCK_DATA AS holds_data,
+        COALESCE(rs.SQL_TEXT, '') AS waiter_sql, COALESCE(ks.SQL_TEXT, '') AS holder_last_sql
+      FROM performance_schema.data_lock_waits w
+      JOIN performance_schema.data_locks r ON r.ENGINE_LOCK_ID = w.REQUESTING_ENGINE_LOCK_ID
+      JOIN performance_schema.data_locks k ON k.ENGINE_LOCK_ID = w.BLOCKING_ENGINE_LOCK_ID
+      LEFT JOIN performance_schema.events_statements_current rs ON rs.THREAD_ID = w.REQUESTING_THREAD_ID
+      LEFT JOIN performance_schema.events_statements_current ks ON ks.THREAD_ID = w.BLOCKING_THREAD_ID`,
+    metadataLockWaits: `SELECT OBJECT_TYPE, OBJECT_NAME, LOCK_TYPE, OWNER_THREAD_ID
+      FROM performance_schema.metadata_locks
+      WHERE OBJECT_SCHEMA = DATABASE() AND LOCK_STATUS = 'PENDING'`,
+    running: `SELECT ID, COMMAND, TIME, STATE, LEFT(INFO, 300) AS info
+      FROM information_schema.PROCESSLIST WHERE DB = DATABASE() AND ID <> CONNECTION_ID()`,
+  };
+  const report: Record<string, unknown> = {};
+  for (const [name, sql] of Object.entries(queries)) {
+    try {
+      report[name] = (await testDb().prepare(sql).all()).results;
+    } catch (err) {
+      report[name] = `not read: ${(err as { code?: string }).code ?? 'unknown error'}`;
+    }
+  }
+  return JSON.stringify(report);
+}
+
 const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
 
 describe('#549: the sweep does not wait for a live job', () => {
@@ -311,7 +343,10 @@ describe('#549: the sweep does not wait for a live job', () => {
       const swept = await settlesWithin(sweep, 2_000);
       // A sweep that waits also holds locks that a new job can wait for.
       added = addJob(table, investigationId, 'queued', minutesAgo(0), null);
-      expect({ swept, added: await settlesWithin(added, 2_000) }).toEqual({ swept: true, added: true });
+      const inTime = await settlesWithin(added, 2_000);
+      // Name the holder while it still holds, so that a CI failure shows it.
+      const report = swept && inTime ? '' : await lockReport();
+      expect({ swept, added: inTime }, report).toEqual({ swept: true, added: true });
     } finally {
       await release();
       await Promise.all([sweep, added]);
