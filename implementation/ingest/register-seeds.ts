@@ -21,6 +21,7 @@ export async function registerIngestSeeds(
   async function register(client: Pick<DatabaseClient, 'prepare'>): Promise<number> {
     let inserted = 0;
     for (const account of handles) {
+      if (await hasActiveSeed(client, options.investigationId, options.platform, account)) continue;
       const basis = await packTextCell(options.basisStatement, {
         key: options.encKey ?? null,
         investigationId: options.investigationId,
@@ -50,4 +51,27 @@ export async function registerIngestSeeds(
     await lockIngestWrite(tx, investigationId, expectedAccessTokenHash, runningIngestJobId);
     return register(tx);
   });
+}
+
+/**
+ * True when the active seed identity of paper §5.1 is already registered (#574).
+ * A duplicate INSERT leaves an exclusive lock on the end gap of PRIMARY, and
+ * two ingests that each send two of them can deadlock. So no duplicate is sent.
+ * The database compares the identifier, so the collation of uniq_active_seed
+ * decides. The read is not a locking read, because a locking read of a missing
+ * row takes a gap lock of its own. In a transaction the investigation row lock
+ * comes first, so the read sees each seed write that committed before it.
+ */
+async function hasActiveSeed(
+  client: Pick<DatabaseClient, 'prepare'>,
+  investigationId: string,
+  platform: string,
+  account: string
+): Promise<boolean> {
+  const row = await client.prepare(
+    `SELECT 1 AS found FROM seed_accounts
+     WHERE investigation_id = ? AND platform = ? AND account_identifier = ? AND removed_at IS NULL
+     LIMIT 1`
+  ).bind(investigationId, platform, account).first();
+  return row !== null;
 }

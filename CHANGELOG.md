@@ -13,6 +13,9 @@ Apply migration 0028 before you deploy the Worker (`docs/DEPLOYMENT.md`).
   `READ COMMITTED` it could write after a seal.
 - A failed start of an ingest Workflow no longer fails a queued job that an
   executor owns (#540).
+- An ingest that registers seeds which are already active sends no insert for
+  them (#574). Before, two such ingests of different investigations could
+  deadlock in MySQL, and one answered `503` `busy_retry`.
 - The stated table collation is `utf8mb4_0900_ai_ci` (#536). The schema, the
   schema script, the setup guide and the Compose file now name it. An existing
   database keeps its collation. The migration script reports another collation,

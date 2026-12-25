@@ -117,6 +117,8 @@ const nodeSuites = [
   'tests/archive/dual-write.test.ts',
   'tests/ingest/apify-artifacts-ingest.test.ts',
   'tests/ingest/apify-run-import.test.ts',
+  // A second registration of active seeds, in its own database (#574).
+  'tests/ingest/seed-recollection.test.ts',
   // Ingest against a manifest append past its time limit (#543).
   'tests/ingest/busy-retry.test.ts',
   'tests/ingest/apify-timeline-ingest.test.ts',
