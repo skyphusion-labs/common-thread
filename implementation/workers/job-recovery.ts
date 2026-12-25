@@ -70,6 +70,7 @@ export async function withJobHeartbeat<T>(
 
 /** When a job of one state is stale, and what recovery writes on it. */
 interface StaleRule {
+  status: 'queued' | 'running';
   where: string;
   values: unknown[];
   orderBy: 'created_at' | 'heartbeat_at';
@@ -80,7 +81,8 @@ interface StaleRule {
 
 /**
  * Fail at most RECOVERY_BATCH_SIZE stale jobs of one table. Later passes take
- * the rest.
+ * the rest. A full batch is logged as a count. A failed UPDATE does not skip the
+ * later ids: each one is tried, then the first error is thrown (#559).
  *
  * An UPDATE that finds its rows through a status index also locks the first row
  * past its range. That row can be a live job. The UPDATE then waits for it and
@@ -95,8 +97,12 @@ async function failStaleJobs(db: DatabaseClient, table: JobTable, rule: StaleRul
       `SELECT job_id FROM ${table} WHERE ${rule.where}
        ORDER BY ${rule.orderBy} LIMIT ${RECOVERY_BATCH_SIZE}`
     ).bind(...rule.values).all<{ job_id: string }>());
+    const ids = results ?? [];
+    if (ids.length === RECOVERY_BATCH_SIZE) {
+      console.warn('Stalled job recovery: full batch', JSON.stringify({ table, status: rule.status, count: ids.length }));
+    }
     let changed = 0;
-    for (const { job_id } of results ?? []) {
+    await runAllThenThrowFirst('Another stale job update failed:', ids.map(({ job_id }) => async () => {
       // The hint keeps the optimizer off the status indexes.
       const result = await scoped.prepare(
         `UPDATE /*+ INDEX(${table} PRIMARY) */ ${table}
@@ -104,7 +110,7 @@ async function failStaleJobs(db: DatabaseClient, table: JobTable, rule: StaleRul
          WHERE job_id = ? AND ${rule.where}`
       ).bind(...rule.completedAtValues, rule.message, job_id, ...rule.values).run();
       changed += result.meta.changes;
-    }
+    }));
     return changed;
   });
 }
@@ -114,8 +120,7 @@ async function failStaleJobs(db: DatabaseClient, table: JobTable, rule: StaleRul
  *
  * Every task runs even when an earlier one throws, so a failed job UPDATE or
  * reconcile cannot keep the key salts of ended jobs alive (#528). One task
- * fails the stale jobs of one table in one state. A failed UPDATE skips the
- * later ids of its task until the next run. The salt
+ * fails the stale jobs of one table in one state. The salt
  * delete stays last, after the stale jobs were failed. No transaction holds two
  * of the writes, and the salt delete locks no job row (#555).
  */
@@ -127,6 +132,7 @@ export async function recoverStalledJobs(db: DatabaseClient, now = new Date()): 
   for (const table of JOB_TABLES) {
     tasks.push(async () => {
       recovered += await failStaleJobs(db, table, {
+        status: 'queued',
         where: "status = 'queued' AND created_at < ?",
         values: [queuedBefore],
         orderBy: 'created_at',
@@ -139,6 +145,7 @@ export async function recoverStalledJobs(db: DatabaseClient, now = new Date()): 
     // A null heartbeat denotes a legacy executor. It never opted in to expiry.
     tasks.push(async () => {
       recovered += await failStaleJobs(db, table, {
+        status: 'running',
         where: `status = 'running' AND heartbeat_at < ${RUNNING_CUTOFF_SQL}`,
         values: [],
         orderBy: 'heartbeat_at',
@@ -166,8 +173,10 @@ async function reconcileExtractorRuns(db: DatabaseClient): Promise<void> {
   const ids = (results ?? []).map(row => row.id);
   if (ids.length === 0) return;
   const placeholders = ids.map(() => '?').join(', ');
+  // Without the hint the optimizer can scan the whole primary key for the id
+  // list. That locks live runs and stops new ones (#555).
   await db.prepare(
-    `UPDATE extractor_runs SET status = 'failed', completed_at = ${JOB_UTC_TIMESTAMP_SQL},
+    `UPDATE /*+ INDEX(extractor_runs PRIMARY) */ extractor_runs SET status = 'failed', completed_at = ${JOB_UTC_TIMESTAMP_SQL},
        error_message = 'Ingest job stopped before this extractor completed.'
      WHERE status = 'running' AND id IN (${placeholders})`
   ).bind(...ids).run();

@@ -297,6 +297,9 @@ export async function deleteEndedWorkflowKeyHandoffs(
         `SELECT h.job_id FROM workflow_key_handoffs h WHERE ${unneeded}
           ORDER BY h.created_at, h.job_id LIMIT ${HANDOFF_SWEEP_BATCH_SIZE}`
       ).bind(kind, tooOld).all<{ job_id: string }>());
+      if (results?.length === HANDOFF_SWEEP_BATCH_SIZE) {
+        console.warn('Workflow key salt sweep: full batch', JSON.stringify({ kind, count: results.length }));
+      }
       await runAllThenThrowFirst('Another Workflow key salt delete failed:', (results ?? []).map(({ job_id }) => async () => {
         deleted += await scoped.withTransaction(async (tx) => {
           const still = await tx.prepare(

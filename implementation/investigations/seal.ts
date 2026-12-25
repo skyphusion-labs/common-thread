@@ -91,9 +91,6 @@ export async function sealInvestigation(
         options.lockBoundMs
       );
     }
-    // Make every Workflow key handoff of this investigation dead in the same
-    // transaction as the seal (#379). A repeated seal runs it again.
-    await deleteWorkflowKeyHandoffsForInvestigation(transaction, investigationId);
     if (row.status !== 'active') {
       let anchor = row.sealed_manifest_sha256;
       if (row.status === 'sealed' && !anchor && options.archive) {
@@ -103,10 +100,17 @@ export async function sealInvestigation(
           'UPDATE investigations SET sealed_manifest_sha256 = ? WHERE id = ? AND sealed_manifest_sha256 IS NULL'
         ).bind(anchor, investigationId).run();
       }
+      // Make every Workflow key handoff of this investigation dead in the same
+      // transaction as the seal (#379). A repeated seal runs it again. It runs
+      // after the manifest read: when there is no salt, this DELETE locks a gap
+      // until the commit, and a new salt of another investigation waits (#555).
+      await deleteWorkflowKeyHandoffsForInvestigation(transaction, investigationId);
       return { sealed: false, status: row.status, updatedAt: row.updated_at, manifestSha256: anchor };
     }
 
     const anchor = options.archive ? await manifestSha256(options.archive, investigationId) : null;
+    // The salts die with the seal, after the manifest read, as above.
+    await deleteWorkflowKeyHandoffsForInvestigation(transaction, investigationId);
     const result = await transaction.prepare(
       "UPDATE investigations SET status = 'sealed', updated_at = ?, sealed_manifest_sha256 = ? WHERE id = ? AND status = 'active'"
     ).bind(now, anchor, investigationId).run();
