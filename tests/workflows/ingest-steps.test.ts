@@ -42,6 +42,7 @@ import {
   type IngestWorkflowParams,
 } from '../../implementation/ingest/workflow-steps';
 import type { StepConfigLike, WorkflowStepLike } from '../../implementation/attribution/workflow-steps';
+import { FeatureBatchWriteError } from '../../implementation/extractors/feature-batch';
 import { createInvestigation } from '../helpers/db';
 import { fakeCoordinatorNamespace } from '../helpers/fake-coordinator';
 import { env, testDb } from '../helpers/test-env';
@@ -85,12 +86,21 @@ class ReplayStep implements WorkflowStepLike {
   }
 }
 
+// The codes of each failed step of the current test, printed only when it fails.
+// Codes only: no message and no params (#573).
+const stepCodes: string[] = [];
+beforeEach(({ onTestFailed }) => {
+  stepCodes.length = 0;
+  onTestFailed(() => console.error('Failed step codes:', stepCodes.join(' ') || 'none'));
+});
+
 function deps(ops: IngestOps): IngestStepDeps {
   return {
     ops,
     nonRetryable: (m) => new NonRetryableLike(m),
-    logError: () => {},
-    codesOf: (e) => errorCodes(e) as Record<string, unknown>,
+    logError: (codes) => { stepCodes.push(JSON.stringify(codes)); },
+    // A feature batch error holds the driver codes in `driver`.
+    codesOf: (e) => errorCodes(e instanceof FeatureBatchWriteError ? e.driver : e),
   };
 }
 

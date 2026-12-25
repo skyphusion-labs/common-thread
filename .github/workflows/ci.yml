@@ -74,6 +74,10 @@ jobs:
       # node project does not use it, but the config file references it, so provide it.
       - name: Materialize wrangler.toml
         run: cp wrangler.toml.example wrangler.toml
+      # The server log at the end of the job then names both transactions of an
+      # InnoDB deadlock (#573). This changes no check.
+      - name: Log all deadlocks
+        run: mysql -h 127.0.0.1 -u root -e 'SET GLOBAL innodb_print_all_deadlocks = ON'
       # Bootstrap squashed schema, then apply pending incremental migrations
       # (vivijure-style: idempotent, only versions ahead of schema_version run).
       - name: Apply schema and migrations
@@ -167,6 +171,10 @@ jobs:
       # wrangler.toml is gitignored; the workers pool needs it to start Miniflare.
       - name: Materialize wrangler.toml
         run: cp wrangler.toml.example wrangler.toml
+      # The server log at the end of the job then names both transactions of an
+      # InnoDB deadlock (#573). This changes no check.
+      - name: Log all deadlocks
+        run: mysql -h 127.0.0.1 -u root -e 'SET GLOBAL innodb_print_all_deadlocks = ON'
       - name: Apply schema and migrations
         run: npm run db:migrate
         env:
