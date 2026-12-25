@@ -980,6 +980,26 @@ describe('#528 N5 and N6: a Workflow writes only the row of its own job', () => 
     expect(await row()).toEqual(before);
   });
 
+  it('a start that fails does not fail a queued row that an executor owns (#540)', async () => {
+    const investigationId = `wfi-${crypto.randomUUID()}`;
+    await createInvestigation(testDb(), { id: investigationId });
+    let jobId = '';
+    const startEnv = {
+      ...env,
+      WORKFLOW_HANDOFF_SECRET: SECRET,
+      INGEST_WORKFLOW: {
+        create: async (o: { id: string }) => {
+          jobId = o.id;
+          await testDb().prepare("UPDATE ingest_jobs SET container_name = 'workflow' WHERE job_id = ?").bind(o.id).run();
+          throw new Error('synthetic start failure');
+        },
+      } as unknown as Workflow,
+    };
+    await expect(ingestApifyTwitter(startEnv, investigationId, TWEETS, { encKey: null })).rejects.toThrow();
+    const row = await testDb().prepare('SELECT status FROM ingest_jobs WHERE job_id = ?').bind(jobId).first();
+    expect(row).toMatchObject({ status: 'queued' });
+  });
+
   it('a whole run records manifest hashes only through the statement that names its executor', async () => {
     const s = await scenario();
     const real = testDb();
