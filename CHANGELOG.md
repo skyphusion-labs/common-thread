@@ -2,7 +2,10 @@
 
 ## Unreleased
 
-Apply migration 0028 before you deploy the Worker (`docs/DEPLOYMENT.md`).
+## v0.9.3
+
+Apply migration 0028 before you deploy the Worker, and deploy only when no ingest
+job is queued or running (`docs/DEPLOYMENT.md`).
 
 - A stored, returned or signed reason text is now fixed text and a code from a
   closed list (#537). Before, it could hold part of a model response, a parser
