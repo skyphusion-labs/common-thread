@@ -148,6 +148,8 @@ const nodeSuites = [
   'tests/reasoner/runner.test.ts',
   // Stored, returned and signed reason texts hold fixed text and codes (#537).
   'tests/reporting/stored-reasons.test.ts',
+  // A seed write waits for a seal in progress (#540).
+  'tests/investigation/seed-seal-lock.test.ts',
   'tests/reporting/missing-signal-appendix.test.ts',
   // Encryption-at-rest round trip (§3.5): seeds MySQL via the mysql2 helpers,
   // so it belongs to the node-db project, not the workers pool.

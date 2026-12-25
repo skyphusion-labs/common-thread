@@ -174,6 +174,8 @@ export interface InsertSeedParams {
 /**
  * Apply the §5.1 seed identity and the §3.1 write gate on the database origin.
  * Return false when an active seed already exists or the investigation is read-only.
+ * FOR SHARE makes the write wait for a seal or a purge that holds the
+ * investigation row, at each isolation level (#540).
  */
 export async function insertSeedIfActive(
   db: Hyperdrive | Pick<DatabaseClient, 'prepare'>,
@@ -188,7 +190,8 @@ export async function insertSeedIfActive(
        )
        SELECT ?, ?, ?, ?, ?, ?, ?
        FROM investigations
-       WHERE id = ? AND status = 'active'`
+       WHERE id = ? AND status = 'active'
+       FOR SHARE`
     ).bind(
       p.investigationId,
       p.platform,
@@ -221,12 +224,14 @@ export interface SoftDeleteSeedParams {
  * Returns the number of rows updated; 0 means either no matching active seed
  * or the investigation is not active. Callers that have already confirmed an
  * active seed exists treat 0 as a seal refusal.
+ * The subquery reads with FOR SHARE, as insertSeedIfActive does (#540). This
+ * statement locks the seed row first and the investigation row second.
  */
 export async function softDeleteSeedIfActive(
-  db: Hyperdrive,
+  db: Hyperdrive | Pick<DatabaseClient, 'prepare'>,
   p: SoftDeleteSeedParams
 ): Promise<number> {
-  const dbClient = resolveDatabase(db);
+  const dbClient = 'prepare' in db ? db : resolveDatabase(db);
   const result: DbResult = await dbClient
     .prepare(
       `UPDATE seed_accounts
@@ -238,6 +243,7 @@ export async function softDeleteSeedIfActive(
          AND EXISTS (
            SELECT 1 FROM investigations i
            WHERE i.id = ? AND i.status = 'active'
+           FOR SHARE
          )`
     )
     .bind(
