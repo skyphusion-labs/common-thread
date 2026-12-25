@@ -18,6 +18,8 @@ import { listAttributionRuns, getAttributionRun } from '../attribution/query';
 import { query, queryOne, resolveDatabase } from '../db';
 import { effectiveConfidence, loadAccountSamples, type AccountSamples } from '../features/sample-cap';
 import { readFeatureValue } from '../schema/db-types';
+import { toShownConfidence, type StoredFeatureConfidence } from '../extractors/confidence';
+import { isCleanRun } from '../extractors/run-state';
 import type { InvestigationRow } from '../schema/db-types';
 import { parseSignalId } from '../reasoner/types';
 // The methodology citation, packet shape, and Markdown renderer live in the pure
@@ -70,11 +72,13 @@ async function loadSignalAppendixRow(
   if (parsed.table === 'account_features') {
     const row = await db
       .prepare(
-        `SELECT id, platform, account_identifier, feature_category, feature_name,
-                feature_value_text, feature_value_numeric, feature_value_json,
-                extracted_at, extractor_name, extractor_version, confidence_flag
-         FROM account_features
-         WHERE id = ? AND investigation_id = ?`
+        `SELECT f.id, f.platform, f.account_identifier, f.feature_category, f.feature_name,
+                f.feature_value_text, f.feature_value_numeric, f.feature_value_json,
+                f.extracted_at, f.extractor_name, f.extractor_version, f.confidence_flag, er.status AS run_status, er.error_message AS run_error_message
+         FROM account_features f
+         LEFT JOIN extractor_runs er
+           ON er.id = f.extractor_run_id AND er.investigation_id = f.investigation_id
+         WHERE f.id = ? AND f.investigation_id = ?`
       )
       .bind(parsed.rowId, investigationId)
       .first<{
@@ -90,6 +94,9 @@ async function loadSignalAppendixRow(
         extractor_name: string;
         extractor_version: string;
         confidence_flag: string | null;
+        run_status: string | null;
+        run_error_message: string | null;
+        input_state?: string | null;
       }>();
     if (!row) return null;
     const provenance = await loadProvenanceForFeature(
@@ -105,12 +112,15 @@ async function loadSignalAppendixRow(
       feature_category: row.feature_category,
       feature_name: row.feature_name,
       value: readFeatureValue(row),
-      confidence_flag: effectiveConfidence(
+      confidence_flag: toShownConfidence(
+        effectiveConfidence(
         row.feature_category,
         row.feature_name,
         row.confidence_flag,
         samples,
         [{ platform: row.platform, account: row.account_identifier }]
+        ),
+        isCleanRun(row.run_status, row.run_error_message)
       ),
       extractor_name: row.extractor_name,
       extractor_version: row.extractor_version,
@@ -123,11 +133,13 @@ async function loadSignalAppendixRow(
   if (parsed.table === 'pair_features') {
     const row = await db
       .prepare(
-        `SELECT id, platform_a, platform_b, account_a, account_b, feature_category, feature_name,
-                feature_value_text, feature_value_numeric, feature_value_json,
-                extracted_at, extractor_name, extractor_version, confidence_flag
-         FROM pair_features
-         WHERE id = ? AND investigation_id = ?`
+        `SELECT f.id, f.platform_a, f.platform_b, f.account_a, f.account_b, f.feature_category,
+                f.feature_name, f.feature_value_text, f.feature_value_numeric, f.feature_value_json,
+                f.extracted_at, f.extractor_name, f.extractor_version, f.input_state, f.confidence_flag, er.status AS run_status, er.error_message AS run_error_message
+         FROM pair_features f
+         LEFT JOIN extractor_runs er
+           ON er.id = f.extractor_run_id AND er.investigation_id = f.investigation_id
+         WHERE f.id = ? AND f.investigation_id = ?`
       )
       .bind(parsed.rowId, investigationId)
       .first<{
@@ -145,6 +157,9 @@ async function loadSignalAppendixRow(
         extractor_name: string;
         extractor_version: string;
         confidence_flag: string | null;
+        run_status: string | null;
+        run_error_message: string | null;
+        input_state?: string | null;
       }>();
     if (!row) return null;
     const provenance = await loadProvenanceForFeature(
@@ -160,7 +175,8 @@ async function loadSignalAppendixRow(
       feature_category: row.feature_category,
       feature_name: row.feature_name,
       value: readFeatureValue(row),
-      confidence_flag: effectiveConfidence(
+      confidence_flag: toShownConfidence(
+        effectiveConfidence(
         row.feature_category,
         row.feature_name,
         row.confidence_flag,
@@ -169,6 +185,9 @@ async function loadSignalAppendixRow(
           { platform: row.platform_a, account: row.account_a },
           { platform: row.platform_b, account: row.account_b },
         ]
+        ),
+        isCleanRun(row.run_status, row.run_error_message),
+        row.input_state === 'clean'
       ),
       extractor_name: row.extractor_name,
       extractor_version: row.extractor_version,
@@ -180,10 +199,12 @@ async function loadSignalAppendixRow(
 
   const row = await db
     .prepare(
-      `SELECT id, platform, account_identifier, event_timestamp, event_type,
-              event_data_json, extracted_at, extractor_name, extractor_version, confidence_flag
-       FROM event_features
-       WHERE id = ? AND investigation_id = ?`
+      `SELECT f.id, f.platform, f.account_identifier, f.event_timestamp, f.event_type,
+              f.event_data_json, f.extracted_at, f.extractor_name, f.extractor_version, f.confidence_flag, er.status AS run_status, er.error_message AS run_error_message
+       FROM event_features f
+         LEFT JOIN extractor_runs er
+           ON er.id = f.extractor_run_id AND er.investigation_id = f.investigation_id
+         WHERE f.id = ? AND f.investigation_id = ?`
     )
     .bind(parsed.rowId, investigationId)
     .first<{
@@ -197,6 +218,8 @@ async function loadSignalAppendixRow(
       extractor_name: string;
       extractor_version: string;
       confidence_flag: string | null;
+      run_status: string | null;
+      run_error_message: string | null;
     }>();
   if (!row) return null;
   const provenance = await loadProvenanceForFeature(
@@ -220,7 +243,10 @@ async function loadSignalAppendixRow(
     feature_category: 'event',
     feature_name: row.event_type,
     value: { event_timestamp: row.event_timestamp, event_type: row.event_type, event_data: eventData },
-    confidence_flag: row.confidence_flag,
+    confidence_flag: toShownConfidence(
+      row.confidence_flag as StoredFeatureConfidence | null,
+      isCleanRun(row.run_status, row.run_error_message)
+    ),
     extractor_name: row.extractor_name,
     extractor_version: row.extractor_version,
     extracted_at: row.extracted_at,
@@ -502,6 +528,7 @@ export async function buildInvestigationEvidencePacket(
       alternative_explanations: run.output.alternative_explanations ?? [],
       declined_pairs: run.output.declined_pairs ?? [],
       unreliable_claim_indices: run.output.unreliable_claim_indices ?? [],
+      control_rows_absent: run.output.control_rows_absent ?? [],
     });
   }
 

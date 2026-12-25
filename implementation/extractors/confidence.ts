@@ -184,12 +184,35 @@ export function storedConfidencesForAccountBatch(
   );
 }
 
-/** Map stored §6.4.1 flags to reasoner presentation flags (§7.4.1). */
+/**
+ * Map stored §6.4.1 flags to reasoner presentation flags (§7.4.1). The shown
+ * flag is the worst of three things (#546): the stored flag, the run state of
+ * the row, and for a pair row the input state recorded when it was written. A
+ * stored `sufficient` never hides a run that is not clean.
+ */
 export function toPresentationConfidence(
   stored: StoredFeatureConfidence | null | undefined,
-  extractorRunSufficient: boolean
+  runClean: boolean,
+  /** Pair rows only: the record says `clean`. No record is not clean. */
+  recordedInputsClean: boolean = true
 ): 'sufficient' | 'degraded' {
-  if (stored === 'sufficient') return 'sufficient';
-  if (stored === 'marginal' || stored === 'insufficient') return 'degraded';
-  return extractorRunSufficient ? 'sufficient' : 'degraded';
+  if (!runClean || !recordedInputsClean) return 'degraded';
+  return stored === 'marginal' || stored === 'insufficient' ? 'degraded' : 'sufficient';
 }
+/**
+ * The flag that the feature API and the evidence packet show (§6.4.1, §8.1;
+ * #546). It follows toPresentationConfidence, so neither can show `sufficient`
+ * for a row that the reasoner saw as degraded. `marginal` and `insufficient`
+ * stay, because they say more than `degraded`.
+ */
+export function toShownConfidence(
+  stored: StoredFeatureConfidence | null,
+  runClean: boolean,
+  recordedInputsClean: boolean = true
+): StoredFeatureConfidence | 'degraded' | null {
+  if (toPresentationConfidence(stored, runClean, recordedInputsClean) === 'sufficient') {
+    return stored;
+  }
+  return stored === 'marginal' || stored === 'insufficient' ? stored : 'degraded';
+}
+

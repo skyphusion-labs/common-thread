@@ -91,6 +91,8 @@ const nodeSuites = [
   'tests/bench/admin-sql.test.ts',
   'tests/extractors/twitter-scrapes.test.ts',
   'tests/extractors/engagement.test.ts',
+  // Run state of inputs and platformed accounts (#546, #561).
+  'tests/extractors/input-state.test.ts',
   'tests/extractors/runner.test.ts',
   // Keyed extractor runs for replayed Workflow steps (#379, B2).
   'tests/extractors/keyed-run.test.ts',

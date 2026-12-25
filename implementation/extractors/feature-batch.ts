@@ -31,7 +31,7 @@
  * Identity: two identities that the table collation finds equal are one
  * identity. `Alice` and `alice` are one account, as in seed_accounts. The later
  * row supersedes the earlier one, and nothing is deleted. mysql-schema.sql
- * creates utf8mb4_unicode_ci; a database made another way can differ, for
+ * creates utf8mb4_0900_ai_ci; a database made another way can differ, for
  * example on trailing spaces. JavaScript cannot compute a collation, so the
  * database decides: two active rows of one identity in a batch roll the batch
  * back (`feature_identity_collision`), and the rows of that batch are then
@@ -45,6 +45,7 @@
  * and a refusal of an ended run (ExtractorRunRefusedError) pass through unchanged.
  */
 
+import type { PairInputState } from './run-state';
 import type { DatabaseClient } from '../db';
 import { errorCodes } from '../error-codes';
 import { InvestigationAccessError } from '../investigations/access';
@@ -89,6 +90,8 @@ export interface FeatureBatchRow {
   identity: string[];
   packed: PackedFeatureValue;
   confidenceFlag: string | null;
+  /** Pair rows only (#546). Omitted writes NULL, which reads as degraded. */
+  inputState?: PairInputState;
   provenance: ArtifactProvenance[];
 }
 
@@ -286,6 +289,7 @@ async function writeChunk(
     'feature_value_text', 'feature_value_numeric', 'feature_value_json',
     'extracted_at', 'extractor_name', 'extractor_version', 'extractor_run_id',
     'confidence_flag',
+    ...(spec.table === 'pair_features' ? ['input_state'] : []),
   ];
   await transaction.prepare(
     `INSERT INTO ${spec.table} (${columns.join(', ')})
@@ -302,6 +306,7 @@ async function writeChunk(
       context.extractorVersion,
       context.extractorRunId,
       row.confidenceFlag,
+      ...(spec.table === 'pair_features' ? [row.inputState ?? null] : []),
     ])
   ).run();
 

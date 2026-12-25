@@ -19,8 +19,8 @@ const INSERT_0026 = `INSERT INTO extractor_runs
   (investigation_id, ingest_job_id, step_key, extractor_name, extractor_version, manifest_hash_at_run, started_at, status)
   VALUES ('inv', ?, ?, 'x', '1', 'h', 't', 'failed')`;
 
-const createTable = async () => {
-  const [rows] = await connection.query<mysql.RowDataPacket[]>('SHOW CREATE TABLE extractor_runs');
+const createTable = async (table = 'extractor_runs') => {
+  const [rows] = await connection.query<mysql.RowDataPacket[]>(`SHOW CREATE TABLE ${table}`);
   return String(rows[0]['Create Table']).replace(/ AUTO_INCREMENT=\d+/, '');
 };
 
@@ -40,9 +40,11 @@ afterAll(async () => {
 describe('migration 0027', () => {
   it('gives existing rows attempt 1, allows a second attempt, and ends in the fresh schema', async () => {
     const fresh = await createTable();
+    const freshPairs = await createTable('pair_features');
     // Back to 0026: the state that migration 0024 made.
     await connection.query(`ALTER TABLE extractor_runs DROP INDEX uniq_extractor_runs_job_step, DROP COLUMN attempt,
       ADD UNIQUE KEY uniq_extractor_runs_job_step (ingest_job_id, step_key);
+      ALTER TABLE pair_features DROP CHECK chk_pair_features_input_state, DROP COLUMN input_state;
       UPDATE schema_metadata SET value = '0026' WHERE \`key\` = 'schema_version';
       INSERT INTO investigations (id, name, status, created_at, updated_at, access_token_hash) VALUES ('inv', 'n', 'active', 't', 't', 'h')`);
     await connection.query(INSERT_0026, ['job', 'k1']);
@@ -59,6 +61,8 @@ describe('migration 0027', () => {
     const [rows] = await connection.query<mysql.RowDataPacket[]>('SELECT step_key, attempt FROM extractor_runs ORDER BY id');
     expect(rows.map((r) => [r.step_key, r.attempt])).toEqual([['k1', 1], ['k2', 1], [null, 1], [null, 1]]);
     expect(await createTable()).toBe(fresh);
+    // Migration 0028 runs too: it ends in the fresh pair table (#546).
+    expect(await createTable('pair_features')).toBe(freshPairs);
 
     // An insert that does not name the attempt (the previous Worker) still works, and a repeat is refused.
     await connection.query(INSERT_0026, ['job', 'k3']);

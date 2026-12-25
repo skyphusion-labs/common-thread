@@ -8,6 +8,9 @@
 
 import { beginRun, completeExtractorRun, extractorStepKey, recordExtractorRunFailure } from './run-record';
 import { loadActiveSeedAccounts } from '../investigations/seeds';
+import { isCleanRun, pairInputState, type PairInputState } from './run-state';
+import { actorKey, withoutActorKeys } from './actor-key';
+import type { FeatureValue } from '../schema/db-types';
 import {
   canonicalPlatformedPair,
 } from '../schema/db-types';
@@ -73,7 +76,10 @@ interface EventFeatureRow {
   event_timestamp: string;
   event_type: string;
   event_data_json: string | null;
+  run_status: string | null;
+  run_error_message: string | null;
 }
+
 
 export async function runEngagementPairExtractors(
   env: EngagementPairRunnerEnv,
@@ -106,10 +112,11 @@ export async function runEngagementPairExtractors(
     );
   }
 
-  const accountPlatformMap = new Map(
-    candidatesWithPlatforms.map(cp => [cp.account, cp.platform])
+  const accountsByKey = new Map(
+    candidatesWithPlatforms.map(cp => [actorKey(cp.platform, cp.account), cp])
   );
-  const candidates = candidatesWithPlatforms.map(cp => cp.account);
+  const candidates = [...accountsByKey.keys()];
+  const platforms = new Set(candidatesWithPlatforms.map(cp => cp.platform));
   const results: EngagementPairExtractorRunResult[] = [];
 
   for (const extractor of options.extractors) {
@@ -141,12 +148,14 @@ export async function runEngagementPairExtractors(
       const eventRows = await loadEngagementEvents(
         env.DB,
         options.investigationId,
-        candidates,
+        candidatesWithPlatforms,
         extractor.requiredEventTypes
       );
 
       const eventsByAccount = new Map<string, EngagementEventRecord[]>();
       const eventIdsByAccount = new Map<string, number[]>();
+      // Accounts with an event row from a run that is not clean (#546).
+      const notClean = new Set<string>();
 
       const eventCellCtx = {
         key: options.encKey ?? null,
@@ -162,31 +171,35 @@ export async function runEngagementPairExtractors(
         const tsMs = Date.parse(row.event_timestamp);
         if (!Number.isFinite(tsMs)) continue;
 
+        const key = actorKey(row.platform, row.account_identifier);
+        if (!isCleanRun(row.run_status, row.run_error_message)) notClean.add(key);
+
         const record: EngagementEventRecord = {
-          account: row.account_identifier,
+          account: key,
           platform: row.platform,
           eventFeatureId: row.id,
           timestampMs: tsMs,
           eventTimestamp: row.event_timestamp,
           eventType: parsed.engagement_kind,
           targetPostId: parsed.target_post_id,
-          targetAuthor: parsed.target_author,
-          engagementTargetKey: parsed.engagement_target_key,
+          // An engagement and its target are on the same platform.
+          targetAuthor: actorKey(row.platform, parsed.target_author),
+          engagementTargetKey: actorKey(row.platform, parsed.engagement_target_key),
           sourcePostId: parsed.source_post_id,
           conversationId: parsed.conversation_id ?? null,
         };
 
-        let list = eventsByAccount.get(row.account_identifier);
+        let list = eventsByAccount.get(key);
         if (!list) {
           list = [];
-          eventsByAccount.set(row.account_identifier, list);
+          eventsByAccount.set(key, list);
         }
         list.push(record);
 
-        let ids = eventIdsByAccount.get(row.account_identifier);
+        let ids = eventIdsByAccount.get(key);
         if (!ids) {
           ids = [];
-          eventIdsByAccount.set(row.account_identifier, ids);
+          eventIdsByAccount.set(key, ids);
         }
         ids.push(row.id);
       }
@@ -219,7 +232,7 @@ export async function runEngagementPairExtractors(
       const controlFlags = await loadSeedControlFlags(
         env.DB,
         options.investigationId,
-        ready
+        ready.map(key => accountsByKey.get(key)!)
       );
       const seedInputs = ready.map(acct => ({
         account: acct,
@@ -227,21 +240,19 @@ export async function runEngagementPairExtractors(
         isControl: controlFlags.get(acct) ?? false,
       }));
       const context = extractor.buildContext ? extractor.buildContext(seedInputs) : undefined;
+      // The context is built from the events of every ready account.
+      const sharedContextClean =
+        context === undefined || ready.every(key => !notClean.has(key));
       let provenance: FeatureProvenanceIndex | undefined;
 
       for (let i = 0; i < ready.length - 1; i++) {
         for (let j = i + 1; j < ready.length; j++) {
-          const left = {
-            account: ready[i],
-            platform: accountPlatformMap.get(ready[i])!,
-          };
-          const right = {
-            account: ready[j],
-            platform: accountPlatformMap.get(ready[j])!,
-          };
-          const [canonLeft, canonRight] = canonicalPlatformedPair(left, right);
-          const a = canonLeft.account;
-          const b = canonRight.account;
+          const [canonLeft, canonRight] = canonicalPlatformedPair(
+            accountsByKey.get(ready[i])!,
+            accountsByKey.get(ready[j])!
+          );
+          const a = actorKey(canonLeft.platform, canonLeft.account);
+          const b = actorKey(canonRight.platform, canonRight.account);
 
           const pairFeatures = extractor.extract(
             a,
@@ -265,15 +276,24 @@ export async function runEngagementPairExtractors(
             ...(eventIdsByAccount.get(b) ?? []),
           ]);
 
+          const inputState = pairInputState(
+            !notClean.has(a) && !notClean.has(b),
+            sharedContextClean
+          );
+
           for (const feature of pairFeatures) {
             await writePairFeature(env.DB, {
               investigationId: options.investigationId,
               ingestJobId: options.ingestJobId,
               platformA: canonLeft.platform,
               platformB: canonRight.platform,
-              accountA: a,
-              accountB: b,
-              feature,
+              accountA: canonLeft.account,
+              accountB: canonRight.account,
+              feature: {
+                ...feature,
+                value: withoutActorKeys(feature.value, platforms) as FeatureValue,
+              },
+              inputState,
               extractorName: extractor.name,
               extractorVersion: extractor.version,
               extractorRunId,
@@ -385,25 +405,29 @@ async function resolveAccountPlatforms(
 async function loadEngagementEvents(
   db: DatabaseClient,
   investigationId: string,
-  accounts: string[],
+  accounts: ReadonlyArray<{ platform: string; account: string }>,
   eventTypes: ReadonlyArray<string>
 ): Promise<EventFeatureRow[]> {
   if (accounts.length === 0 || eventTypes.length === 0) return [];
 
-  const acctPh = accounts.map(() => '?').join(', ');
+  const acctPh = accounts.map(() => '(?, ?)').join(', ');
   const typePh = eventTypes.map(() => '?').join(', ');
 
+  // One statement, so each event and the state of its run are one snapshot (#546).
   const res = await db
     .prepare(
-      `SELECT id, platform, account_identifier, event_timestamp, event_type, event_data_json
-       FROM event_features
-       WHERE investigation_id = ?
-         AND superseded_at IS NULL
-         AND account_identifier IN (${acctPh})
-         AND event_type IN (${typePh})
-       ORDER BY event_timestamp ASC`
+      `SELECT ef.id, ef.platform, ef.account_identifier, ef.event_timestamp, ef.event_type,
+              ef.event_data_json, er.status AS run_status, er.error_message AS run_error_message
+       FROM event_features ef
+       LEFT JOIN extractor_runs er
+         ON er.id = ef.extractor_run_id AND er.investigation_id = ef.investigation_id
+       WHERE ef.investigation_id = ?
+         AND ef.superseded_at IS NULL
+         AND (ef.platform, ef.account_identifier) IN (${acctPh})
+         AND ef.event_type IN (${typePh})
+       ORDER BY ef.event_timestamp ASC`
     )
-    .bind(investigationId, ...accounts, ...eventTypes)
+    .bind(investigationId, ...accounts.flatMap(a => [a.platform, a.account]), ...eventTypes)
     .all<EventFeatureRow>();
 
   return res.results ?? [];
@@ -424,6 +448,7 @@ async function writePairFeature(
     extractorRunId: number;
     artifactHashes: ArtifactProvenance[];
     encKey?: CryptoKey | null;
+    inputState: PairInputState;
   } & FeatureWritePolicyOptions
 ): Promise<void> {
   const packed = await packFeatureCell(params.feature.value, {
@@ -456,8 +481,8 @@ async function writePairFeature(
            investigation_id, platform_a, platform_b, account_a, account_b,
            feature_category, feature_name,
            feature_value_text, feature_value_numeric, feature_value_json,
-           extracted_at, extractor_name, extractor_version, extractor_run_id
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+           extracted_at, extractor_name, extractor_version, extractor_run_id, input_state
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .bind(
         params.investigationId,
@@ -473,7 +498,8 @@ async function writePairFeature(
         extractedAt,
         params.extractorName,
         params.extractorVersion,
-        params.extractorRunId
+        params.extractorRunId,
+        params.inputState
       )
       .run();
 
@@ -486,26 +512,26 @@ async function writePairFeature(
 async function loadSeedControlFlags(
   db: DatabaseClient,
   investigationId: string,
-  accounts: string[]
+  accounts: ReadonlyArray<{ platform: string; account: string }>
 ): Promise<Map<string, boolean>> {
   const out = new Map<string, boolean>();
   if (accounts.length === 0) return out;
 
-  const placeholders = accounts.map(() => '?').join(', ');
+  const placeholders = accounts.map(() => '(?, ?)').join(', ');
   const res = await db
     .prepare(
-      `SELECT account_identifier, MAX(is_control) AS is_control
+      `SELECT platform, account_identifier, MAX(is_control) AS is_control
        FROM seed_accounts
        WHERE investigation_id = ?
          AND removed_at IS NULL
-         AND account_identifier IN (${placeholders})
-       GROUP BY account_identifier`
+         AND (platform, account_identifier) IN (${placeholders})
+       GROUP BY platform, account_identifier`
     )
-    .bind(investigationId, ...accounts)
-    .all<{ account_identifier: string; is_control: number }>();
+    .bind(investigationId, ...accounts.flatMap(a => [a.platform, a.account]))
+    .all<{ platform: string; account_identifier: string; is_control: number }>();
 
   for (const row of res.results ?? []) {
-    out.set(row.account_identifier, row.is_control === 1);
+    out.set(actorKey(row.platform, row.account_identifier), row.is_control === 1);
   }
   return out;
 }

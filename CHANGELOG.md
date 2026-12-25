@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+Apply migration 0028 before you deploy the Worker (`docs/DEPLOYMENT.md`).
+
 - The stated table collation is `utf8mb4_0900_ai_ci` (#536). The schema, the
   schema script, the setup guide and the Compose file now name it. An existing
   database keeps its collation. The migration script reports another collation,
@@ -25,6 +27,27 @@
 - A run completion names at most 1,000 unread accounts in one statement. Before,
   a very long list made a statement that MySQL refused, and each retry failed in
   the same way (#553).
+- A value from an extractor run that did not end clean is no longer shown as
+  `sufficient` (#546). Before, a stored `sufficient` flag hid a failed run, and
+  a pair value did not record the state of its inputs. Each pair row now records
+  `clean`, `input_not_clean` or `context_not_clean`. Attribution, the feature
+  API and the evidence packet appendix use one rule.
+- Cost: a pair row written before this version has no record and is shown as
+  degraded until the pair extractors run again. A sealed investigation cannot
+  run them, so its pair signals stay degraded in each new attribution run.
+  Stored attribution runs and signed evidence packets do not change.
+- The feature API returns `extractor_run_state`, `extractor_run_attempt` and, on
+  pair features, `input_state`. `confidence_flag` can now be `degraded`.
+- A control comparison entry carries the state of the control row, and
+  `control_rows_absent` lists the control rows that do not exist.
+- One identifier on two platforms is two accounts in the pair extractors (#561):
+  the engagement pair runner, the background novelty extractor and the control
+  flags of both pair runners. Before, they used the identifier only.
+- The extractor versions did not change. A new version does not supersede the
+  rows of an earlier one (paper section 6.1.2), so old and new rows would both
+  stay active. Run the pair extractors again to replace rows that were computed
+  from merged accounts. A value that the new code no longer produces is not
+  superseded and stays active.
 
 ## v0.9.2
 

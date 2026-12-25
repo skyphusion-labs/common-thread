@@ -348,6 +348,17 @@ new Worker refuses it at its next step, the job ends as `failed`, and the rows i
 already wrote stay. Start attribution again. To avoid this, wait until no
 attribution job is running before you deploy.
 
+### Pair input state (#546)
+
+Apply migration 0028 before you deploy the Worker. It adds
+`pair_features.input_state`. The Worker reads and writes this column, so it must
+not run before the migration. The previous Worker (v0.9.2) runs on the new
+schema: it does not name the column, and its pair rows have no record. The new
+Worker shows such a row as degraded.
+
+Wait until no ingest job is queued or running before you deploy. A pair row that
+the previous Worker writes during the deploy has no record.
+
 ### Extractor run attempts (#543)
 
 Apply migration 0027 before you deploy the Worker. It adds

@@ -155,6 +155,11 @@ CREATE TABLE pair_features (
   extractor_run_id      INT,
   confidence_flag       VARCHAR(32),
   superseded_at         VARCHAR(64),
+  -- Run state of the input rows at write time (#546, migration 0028).
+  -- NULL means no record.
+  input_state           VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NULL,
+  CONSTRAINT chk_pair_features_input_state
+    CHECK (input_state IN ('clean', 'input_not_clean', 'context_not_clean')),
   INDEX idx_pair_features_current (investigation_id, superseded_at),
   -- This is a non-unique LOOKUP index, so prefix lengths only trade a little
   -- index selectivity (190 chars is far longer than any real account id) and
@@ -385,5 +390,5 @@ CREATE TABLE schema_metadata (
 ) ENGINE=InnoDB;
 
 INSERT INTO schema_metadata (`key`, value, updated_at) VALUES
-  ('schema_version', '0027', '1970-01-01T00:00:00.000Z'),
+  ('schema_version', '0028', '1970-01-01T00:00:00.000Z'),
   ('schema_initialized_at', '1970-01-01T00:00:00.000Z', '1970-01-01T00:00:00.000Z');

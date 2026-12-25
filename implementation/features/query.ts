@@ -8,6 +8,8 @@ import { LEGACY_DELETION_EVENT_TYPE, LEGACY_DELETION_EXTRACTOR_NAME } from './le
 import { canonicalPair } from '../schema/db-types';
 import { readFeatureCell, readTextCell } from '../crypto/feature-cells';
 import { effectiveConfidence, loadAccountSamples } from './sample-cap';
+import { isCleanRun, toRunState, type PairInputState, type RunState } from '../extractors/run-state';
+import { toShownConfidence, type StoredFeatureConfidence } from '../extractors/confidence';
 import { resolveDatabase } from '../db';
 import type { FeatureValue } from '../schema/db-types';
 
@@ -31,7 +33,15 @@ export interface FeatureProvenanceRow {
   manifest_entry_hash: string | null;
 }
 
-export interface AccountFeatureResponse {
+/** The run behind a feature row (#546). No other value of the run row is returned. */
+export interface FeatureRunFields {
+  /** A closed set of words; `unknown` when the row has no run that can be read. */
+  extractor_run_state: RunState;
+  /** Attempt number of the run, to tell two attempts apart; null when not known. */
+  extractor_run_attempt: number | null;
+}
+
+export interface AccountFeatureResponse extends FeatureRunFields {
   scope: 'account';
   id: number;
   platform: string;
@@ -47,7 +57,9 @@ export interface AccountFeatureResponse {
   provenance?: FeatureProvenanceRow[];
 }
 
-export interface PairFeatureResponse {
+export interface PairFeatureResponse extends FeatureRunFields {
+  /** Input state recorded when the pair row was written; null when not recorded. */
+  input_state: PairInputState | null;
   scope: 'pair';
   id: number;
   platform_a: string;
@@ -65,7 +77,7 @@ export interface PairFeatureResponse {
   provenance?: FeatureProvenanceRow[];
 }
 
-export interface EventFeatureResponse {
+export interface EventFeatureResponse extends FeatureRunFields {
   scope: 'event';
   id: number;
   platform: string;
@@ -102,7 +114,13 @@ export interface FeaturesQueryResult {
   };
 }
 
-type AccountRow = {
+type RunColumns = {
+  run_status: string | null;
+  run_error_message: string | null;
+  run_attempt: number | null;
+};
+
+type AccountRow = RunColumns & {
   id: number;
   platform: string;
   account_identifier: string;
@@ -119,13 +137,14 @@ type AccountRow = {
 };
 
 type PairRow = AccountRow & {
+  input_state: PairInputState | null;
   platform_a: string;
   platform_b: string;
   account_a: string;
   account_b: string;
 };
 
-type EventRow = {
+type EventRow = RunColumns & {
   id: number;
   platform: string;
   account_identifier: string;
@@ -139,6 +158,18 @@ type EventRow = {
   confidence_flag: string | null;
   unverified: number;
 };
+
+/** Join of feature alias `f` to its run, inside the same investigation. */
+const RUN_JOIN = `LEFT JOIN extractor_runs er
+         ON er.id = f.extractor_run_id AND er.investigation_id = f.investigation_id`;
+const RUN_SELECT = 'er.status AS run_status, er.error_message AS run_error_message, er.attempt AS run_attempt';
+
+function runFields(row: RunColumns): FeatureRunFields {
+  return {
+    extractor_run_state: toRunState(row.run_status, row.run_error_message),
+    extractor_run_attempt: row.run_attempt ?? null,
+  };
+}
 
 export function parseFeaturesQueryParams(
   investigationId: string,
@@ -237,29 +268,30 @@ export async function queryInvestigationFeatures(
   };
 
   if (scope === 'all' || scope === 'account') {
-    const conditions = ['investigation_id = ?', 'superseded_at IS NULL'];
+    const conditions = ['f.investigation_id = ?', 'f.superseded_at IS NULL'];
     const params: unknown[] = [options.investigationId];
     if (options.account) {
-      conditions.push('account_identifier = ?');
+      conditions.push('f.account_identifier = ?');
       params.push(options.account);
     }
     if (options.platform) {
-      conditions.push('platform = ?');
+      conditions.push('f.platform = ?');
       params.push(options.platform);
     }
     if (options.category) {
-      conditions.push('feature_category = ?');
+      conditions.push('f.feature_category = ?');
       params.push(options.category);
     }
     const rows = await query<AccountRow>(
       db,
-      `SELECT id, platform, account_identifier, feature_category, feature_name,
-              feature_value_text, feature_value_numeric, feature_value_json,
-              extracted_at, extractor_name, extractor_version, extractor_run_id,
-              confidence_flag
-       FROM account_features
+      `SELECT f.id, f.platform, f.account_identifier, f.feature_category, f.feature_name,
+              f.feature_value_text, f.feature_value_numeric, f.feature_value_json,
+              f.extracted_at, f.extractor_name, f.extractor_version, f.extractor_run_id,
+              f.confidence_flag, ${RUN_SELECT}
+       FROM account_features f
+       ${RUN_JOIN}
        WHERE ${conditions.join(' AND ')}
-       ORDER BY account_identifier, feature_category, feature_name`,
+       ORDER BY f.account_identifier, f.feature_category, f.feature_name`,
       params
     );
     const provMap = options.includeProvenance
@@ -278,12 +310,16 @@ export async function queryInvestigationFeatures(
         extractor_name: row.extractor_name,
         extractor_version: row.extractor_version,
         extractor_run_id: row.extractor_run_id,
-        confidence_flag: effectiveConfidence(
+        ...runFields(row),
+        confidence_flag: toShownConfidence(
+          effectiveConfidence(
           row.feature_category,
           row.feature_name,
           row.confidence_flag,
           samples,
           [{ platform: row.platform, account: row.account_identifier }]
+          ),
+          isCleanRun(row.run_status, row.run_error_message)
         ),
         provenance: options.includeProvenance ? provMap.get(row.id) : undefined,
       });
@@ -291,29 +327,30 @@ export async function queryInvestigationFeatures(
   }
 
   if (scope === 'all' || scope === 'pair') {
-    const conditions = ['investigation_id = ?', 'superseded_at IS NULL'];
+    const conditions = ['f.investigation_id = ?', 'f.superseded_at IS NULL'];
     const params: unknown[] = [options.investigationId];
     if (options.pair) {
-      conditions.push('account_a = ?', 'account_b = ?');
+      conditions.push('f.account_a = ?', 'f.account_b = ?');
       params.push(options.pair[0], options.pair[1]);
     }
     if (options.category) {
-      conditions.push('feature_category = ?');
+      conditions.push('f.feature_category = ?');
       params.push(options.category);
     }
     if (options.account && !options.pair) {
-      conditions.push('(account_a = ? OR account_b = ?)');
+      conditions.push('(f.account_a = ? OR f.account_b = ?)');
       params.push(options.account, options.account);
     }
     const rows = await query<PairRow>(
       db,
-      `SELECT id, platform_a, platform_b, account_a, account_b, feature_category, feature_name,
-              feature_value_text, feature_value_numeric, feature_value_json,
-              extracted_at, extractor_name, extractor_version, extractor_run_id,
-              confidence_flag
-       FROM pair_features
+      `SELECT f.id, f.platform_a, f.platform_b, f.account_a, f.account_b, f.feature_category,
+              f.feature_name, f.feature_value_text, f.feature_value_numeric, f.feature_value_json,
+              f.extracted_at, f.extractor_name, f.extractor_version, f.extractor_run_id,
+              f.confidence_flag, f.input_state, ${RUN_SELECT}
+       FROM pair_features f
+       ${RUN_JOIN}
        WHERE ${conditions.join(' AND ')}
-       ORDER BY account_a, account_b, feature_category, feature_name`,
+       ORDER BY f.account_a, f.account_b, f.feature_category, f.feature_name`,
       params
     );
     const provMap = options.includeProvenance
@@ -323,6 +360,7 @@ export async function queryInvestigationFeatures(
       pairFeatures.push({
         scope: 'pair',
         id: row.id,
+        input_state: row.input_state,
         platform_a: row.platform_a,
         platform_b: row.platform_b,
         account_a: row.account_a,
@@ -334,7 +372,9 @@ export async function queryInvestigationFeatures(
         extractor_name: row.extractor_name,
         extractor_version: row.extractor_version,
         extractor_run_id: row.extractor_run_id,
-        confidence_flag: effectiveConfidence(
+        ...runFields(row),
+        confidence_flag: toShownConfidence(
+          effectiveConfidence(
           row.feature_category,
           row.feature_name,
           row.confidence_flag,
@@ -343,6 +383,9 @@ export async function queryInvestigationFeatures(
             { platform: row.platform_a, account: row.account_a },
             { platform: row.platform_b, account: row.account_b },
           ]
+          ),
+          isCleanRun(row.run_status, row.run_error_message),
+          row.input_state === 'clean'
         ),
         provenance: options.includeProvenance ? provMap.get(row.id) : undefined,
       });
@@ -350,25 +393,26 @@ export async function queryInvestigationFeatures(
   }
 
   if (scope === 'all' || scope === 'event') {
-    const conditions = ['investigation_id = ?', 'superseded_at IS NULL'];
+    const conditions = ['f.investigation_id = ?', 'f.superseded_at IS NULL'];
     const params: unknown[] = [options.investigationId];
     if (options.account) {
-      conditions.push('account_identifier = ?');
+      conditions.push('f.account_identifier = ?');
       params.push(options.account);
     }
     if (options.platform) {
-      conditions.push('platform = ?');
+      conditions.push('f.platform = ?');
       params.push(options.platform);
     }
     const rows = await query<EventRow>(
       db,
-      `SELECT id, platform, account_identifier, event_timestamp, event_type,
-              event_data_json, extracted_at, extractor_name, extractor_version,
-              extractor_run_id, confidence_flag,
-              (event_type = ? AND extractor_name = ?) AS unverified
-       FROM event_features
+      `SELECT f.id, f.platform, f.account_identifier, f.event_timestamp, f.event_type,
+              f.event_data_json, f.extracted_at, f.extractor_name, f.extractor_version,
+              f.extractor_run_id, f.confidence_flag,
+              (f.event_type = ? AND f.extractor_name = ?) AS unverified, ${RUN_SELECT}
+       FROM event_features f
+       ${RUN_JOIN}
        WHERE ${conditions.join(' AND ')}
-       ORDER BY account_identifier, event_timestamp, event_type`,
+       ORDER BY f.account_identifier, f.event_timestamp, f.event_type`,
       [LEGACY_DELETION_EVENT_TYPE, LEGACY_DELETION_EXTRACTOR_NAME, ...params]
     );
     const provMap = options.includeProvenance
@@ -396,7 +440,11 @@ export async function queryInvestigationFeatures(
         extractor_name: row.extractor_name,
         extractor_version: row.extractor_version,
         extractor_run_id: row.extractor_run_id,
-        confidence_flag: row.confidence_flag,
+        ...runFields(row),
+        confidence_flag: toShownConfidence(
+          row.confidence_flag as StoredFeatureConfidence | null,
+          isCleanRun(row.run_status, row.run_error_message)
+        ),
         unverified: row.unverified ? true : undefined,
         provenance: options.includeProvenance ? provMap.get(row.id) : undefined,
       });

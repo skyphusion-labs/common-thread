@@ -56,6 +56,7 @@ import { runReasoning } from './reasoner';
 import { runTriage } from './triage';
 import { persistAttributionMetadata } from '../investigations/attribution-metadata';
 import { toPresentationConfidence } from '../extractors/confidence';
+import { isCleanRun } from '../extractors/run-state';
 import { effectiveConfidence, loadAccountSamples, type AccountSamples } from '../features/sample-cap';
 import { capBandForNonEnglish, bandValue } from './bands';
 import {
@@ -873,6 +874,7 @@ interface PairSignalRow {
   stored_confidence: string | null;
   extractor_status: string | null;
   extractor_error: string | null;
+  input_state: string | null;
 }
 
 async function loadPairSignals(
@@ -895,10 +897,12 @@ async function loadPairSignals(
       pf.feature_value_numeric,
       pf.feature_value_json,
       pf.confidence_flag AS stored_confidence,
+      pf.input_state,
       er.status AS extractor_status,
       er.error_message AS extractor_error
     FROM pair_features pf
-    LEFT JOIN extractor_runs er ON er.id = pf.extractor_run_id
+    LEFT JOIN extractor_runs er
+      ON er.id = pf.extractor_run_id AND er.investigation_id = pf.investigation_id
     WHERE pf.investigation_id = ?
       AND pf.superseded_at IS NULL
       AND pf.platform_a = ? AND pf.account_a = ?
@@ -951,7 +955,8 @@ async function loadPairSignals(
           { platform: row.platform_a, account: row.account_a },
           { platform: row.platform_b, account: row.account_b },
         ]),
-        row.extractor_status === 'completed' && !row.extractor_error
+        isCleanRun(row.extractor_status, row.extractor_error),
+        row.input_state === 'clean'
       ),
       provenance_fingerprint: fingerprintMap.get(row.id) ?? '',
     });
@@ -994,7 +999,8 @@ async function loadAccountSignals(
       er.status AS extractor_status,
       er.error_message AS extractor_error
     FROM account_features af
-    LEFT JOIN extractor_runs er ON er.id = af.extractor_run_id
+    LEFT JOIN extractor_runs er
+      ON er.id = af.extractor_run_id AND er.investigation_id = af.investigation_id
     WHERE af.investigation_id = ?
       AND af.superseded_at IS NULL
       AND af.platform = ? AND af.account_identifier = ?
@@ -1043,7 +1049,7 @@ async function loadAccountSignals(
         effectiveConfidence(row.feature_category, row.feature_name, row.stored_confidence, samples, [
           { platform: row.platform, account: row.account_identifier },
         ]),
-        row.extractor_status === 'completed' && !row.extractor_error
+        isCleanRun(row.extractor_status, row.extractor_error)
       ),
       provenance_fingerprint: fingerprintMap.get(row.id) ?? '',
     });
@@ -1082,7 +1088,8 @@ async function loadEventSignals(
       er.status AS extractor_status,
       er.error_message AS extractor_error
     FROM event_features ef
-    LEFT JOIN extractor_runs er ON er.id = ef.extractor_run_id
+    LEFT JOIN extractor_runs er
+      ON er.id = ef.extractor_run_id AND er.investigation_id = ef.investigation_id
     WHERE ef.investigation_id = ?
       AND ef.superseded_at IS NULL
       AND ef.platform = ? AND ef.account_identifier = ?
@@ -1143,7 +1150,7 @@ async function loadEventSignals(
       },
       confidence_flag: toPresentationConfidence(
         row.stored_confidence as 'sufficient' | 'marginal' | 'insufficient' | null,
-        row.extractor_status === 'completed' && !row.extractor_error
+        isCleanRun(row.extractor_status, row.extractor_error)
       ),
       provenance_fingerprint: fingerprintMap.get(row.id) ?? '',
     });
