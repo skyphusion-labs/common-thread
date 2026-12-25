@@ -199,6 +199,9 @@ const FEATURE_ACCOUNT_COLUMNS = [
   { table: 'event_features', accounts: ['(platform, account_identifier)'] },
 ] as const;
 
+/** The most accounts, or row ids, that one supersede statement names. */
+const SUPERSEDE_PART_SIZE = 1_000;
+
 /** A completion that the database refused. Codes only: a driver message can quote a value. */
 export class ExtractorRunCompletionError extends Error {
   readonly code: string;
@@ -297,25 +300,52 @@ async function supersedeEarlierAttempts(
 
   const active = `investigation_id = ? AND superseded_at IS NULL
         AND extractor_run_id IN (${runIds.map(() => '?').join(', ')})`;
-  // One tuple for each account, also when several of its artifacts are missing.
+  // One entry for each account, also when several of its artifacts are missing.
   const accounts = [...new Map(unread.map((u) => [JSON.stringify([u.platform, u.account]), u])).values()];
-  const tuples = accounts.map(() => '(?, ?)').join(', ');
   const now = new Date().toISOString();
   let kept = 0;
   for (const { table, accounts: columns } of FEATURE_ACCOUNT_COLUMNS) {
-    const keep = accounts.length > 0 ? columns.map((c) => ` AND ${c} NOT IN (${tuples})`).join('') : '';
-    const keepValues = keep === '' ? [] : columns.flatMap(() => accounts.flatMap((u) => [u.platform, u.account]));
-    await transaction.prepare(
-      `UPDATE ${table} SET superseded_at = ? WHERE ${active}${keep}`
-    ).bind(now, investigationId, ...runIds, ...keepValues).run();
-    if (accounts.length > 0) {
-      const left = await transaction.prepare(
-        `SELECT COUNT(*) AS n FROM ${table} WHERE ${active}`
-      ).bind(investigationId, ...runIds).first<{ n: number }>();
-      kept += Number(left?.n ?? 0);
+    if (accounts.length === 0) {
+      await transaction.prepare(`UPDATE ${table} SET superseded_at = ? WHERE ${active}`)
+        .bind(now, investigationId, ...runIds).run();
+      continue;
     }
+    // The unread list has no upper bound, so no statement names all of it (#553).
+    // Each part finds the rows to keep. A `NOT IN` of one part would supersede
+    // the rows that another part keeps.
+    const keep = new Set<number>();
+    for (const part of partsOf(accounts)) {
+      const tuples = part.map(() => '(?, ?)').join(', ');
+      const { results } = await transaction.prepare(
+        `SELECT id FROM ${table} WHERE ${active}
+           AND (${columns.map((c) => `${c} IN (${tuples})`).join(' OR ')})`
+      ).bind(investigationId, ...runIds, ...columns.flatMap(() => part.flatMap((u) => [u.platform, u.account])))
+        .all<{ id: number }>();
+      for (const { id } of results ?? []) keep.add(id);
+    }
+    // The job lock keeps this set of rows as it is until the commit.
+    const { results } = await transaction.prepare(`SELECT id FROM ${table} WHERE ${active}`)
+      .bind(investigationId, ...runIds).all<{ id: number }>();
+    const rest = (results ?? []).map(({ id }) => id).filter((id) => !keep.has(id));
+    for (const part of partsOf(rest)) {
+      // The hint keeps the lock on these rows: a scan would lock other rows too.
+      await transaction.prepare(
+        `UPDATE /*+ INDEX(${table} PRIMARY) */ ${table} SET superseded_at = ?
+          WHERE id IN (${part.map(() => '?').join(', ')}) AND superseded_at IS NULL`
+      ).bind(now, ...part).run();
+    }
+    kept += keep.size;
   }
   return kept;
+}
+
+/** The items in parts of at most SUPERSEDE_PART_SIZE. */
+function partsOf<T>(items: readonly T[]): T[][] {
+  const parts: T[][] = [];
+  for (let start = 0; start < items.length; start += SUPERSEDE_PART_SIZE) {
+    parts.push(items.slice(start, start + SUPERSEDE_PART_SIZE));
+  }
+  return parts;
 }
 
 interface ExtractorRunFailure {

@@ -22,6 +22,9 @@
 - A seal deletes the key salts after it reads the manifest. Before, the delete
   could lock a gap during the read, and a new salt of another investigation
   waited (#555).
+- A run completion names at most 1,000 unread accounts in one statement. Before,
+  a very long list made a statement that MySQL refused, and each retry failed in
+  the same way (#553).
 
 ## v0.9.2
 

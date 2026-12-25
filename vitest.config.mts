@@ -96,6 +96,8 @@ const nodeSuites = [
   'tests/extractors/keyed-run.test.ts',
   // One run row for each attempt of a step (#543, #539).
   'tests/extractors/run-attempts.test.ts',
+  // The supersede step with many unread accounts (#553).
+  'tests/extractors/supersede-bounds.test.ts',
   'tests/schema/extractor-run-attempts-migration.test.ts',
   // The failure record of an extractor run (#529).
   'tests/extractors/run-failure.test.ts',
