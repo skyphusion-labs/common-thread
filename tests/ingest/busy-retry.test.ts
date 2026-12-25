@@ -2,14 +2,32 @@
  * An ingest whose manifest append passes its time limit (paper §3.1, §3.1.1),
  * and writes that meet a MySQL lock wait timeout or a deadlock. The answer is
  * 503 busy_retry. Synthetic data.
+ *
+ * This file has its own database, because it creates and drops triggers. That
+ * DDL locks a whole table against the statements of every other file (#573).
  */
-import { describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import worker, { type Env } from '../../implementation/workers/index';
 import { ManifestStore } from '../../implementation/archive/manifest';
 import { investigationManifestPath } from '../../implementation/archive/paths';
 import { createInvestigation } from '../helpers/db';
 import { fakeCoordinatorNamespace, gatedBucket } from '../helpers/fake-coordinator';
+import { applyTestSchema, testMysqlConfig, testMysqlUrl } from '../helpers/mysql';
 import { env, testDb } from '../helpers/test-env';
+
+const sharedUrl = process.env.TEST_MYSQL_URL;
+beforeAll(async () => {
+  const url = new URL(testMysqlUrl());
+  url.pathname = `${url.pathname}_busy_retry`;
+  process.env.TEST_MYSQL_URL = url.toString();
+  await applyTestSchema();
+  // `env` read the URL when it was imported, so point the Worker here too.
+  env.DB = { ...env.DB, database: testMysqlConfig().database, connectionString: testMysqlUrl() } as Hyperdrive;
+}, 60_000);
+afterAll(() => {
+  if (sharedUrl === undefined) delete process.env.TEST_MYSQL_URL;
+  else process.env.TEST_MYSQL_URL = sharedUrl;
+});
 
 // The inline ingest bound is 10 s and no setting changes it.
 const PAST_THE_BOUND_MS = 40_000;
