@@ -11,6 +11,17 @@
   a deadlock (#548). Before, it answered `500`. Parts of the ingest can be
   stored, and a retry is a new job (`docs/API.md`). The two seed write routes
   answer the same code, and store nothing.
+- The stalled job recovery tries each stale job of a batch and then throws the
+  first error. Before, a job that failed on every run kept the later jobs from
+  being handled (#559).
+- The recovery sweep logs a count, with no ids, when a batch of stale jobs or
+  of key salts is full (#559).
+- The extractor run reconcile updates its runs by primary key. With few runs in
+  the table, it could scan the whole key, lock live runs and stop new ones
+  (#555).
+- A seal deletes the key salts after it reads the manifest. Before, the delete
+  could lock a gap during the read, and a new salt of another investigation
+  waited (#555).
 
 ## v0.9.2
 

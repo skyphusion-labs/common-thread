@@ -658,3 +658,44 @@ describe('#555: what the salt sweep deletes and what it waits for', () => {
     }
   });
 });
+
+describe('#555: a seal does not stop a new key salt while it reads the manifest', () => {
+  it('a salt of another investigation is written during the read', async () => {
+    const db = testDb();
+    // Two ids that sort next to each other: the second one gets no salt, so a
+    // delete by its id locks the gap where the salt of the first one goes.
+    const prefix = uid('seal-gap');
+    const other = await createInvestigation(db, { id: `${prefix}-a` });
+    const sealed = await createInvestigation(db, { id: `${prefix}-b` });
+    const jobId = uid('job');
+    await addJob('ingest', other.id, jobId, 'queued');
+
+    const reading = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    const archive = {
+      get: async () => {
+        reading.resolve();
+        await finish.promise;
+        return null;
+      },
+    } as unknown as R2Bucket;
+    const seal = sealInvestigation(db, sealed.id, await hashAccessToken(sealed.accessToken),
+      new Date().toISOString(), { archive });
+    await reading.promise;
+    const salt = createWorkflowKeyHandoff(db, SECRET, other.accessToken,
+      { investigationId: other.id, jobId, kind: 'ingest' });
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      expect(await Promise.race([
+        salt.then(() => true),
+        new Promise<boolean>((resolve) => { timer = setTimeout(resolve, 2_000, false); }),
+      ])).toBe(true);
+    } finally {
+      clearTimeout(timer);
+      finish.resolve();
+      await seal;
+      await salt;
+    }
+    expect((await seal).sealed).toBe(true);
+  }, 30_000);
+});
