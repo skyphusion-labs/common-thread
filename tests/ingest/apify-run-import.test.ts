@@ -593,10 +593,17 @@ it('answers 503 busy_retry when the manifest append passes its time limit', asyn
   const { previewDigest } = await (await dispatch()).json();
   const gate = gatedBucket(env.ARCHIVE, { holdPutOf: investigationManifestPath(id) });
 
+  const lines = () => new ManifestStore({ bucket: env.ARCHIVE, investigationId: id }).list();
+
   const response = await dispatch(previewDigest, { MANIFEST_COORDINATOR: fakeCoordinatorNamespace(gate.bucket) });
-  gate.release();
   expect(response.status).toBe(503);
-  expect(await response.json()).toMatchObject({ code: 'busy_retry' });
+  const body = await response.json<{ error: string; code: string }>();
+  expect(body.code).toBe('busy_retry');
+  expect(body.error).not.toMatch(/nothing changed/i);
   expect(await db.prepare('SELECT status FROM ingest_jobs WHERE investigation_id = ?').bind(id).first())
     .toMatchObject({ status: 'failed' });
+  expect(await lines()).toEqual([]);
+
+  gate.release();
+  await expect.poll(async () => (await lines()).length).toBe(1);
 }, 40_000);

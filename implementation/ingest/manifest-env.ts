@@ -10,7 +10,11 @@ export interface ArchiveManifestBinding {
   expectedAccessTokenHash?: string;
   runningIngestJobId?: string;
   MANIFEST_COORDINATOR?: DurableObjectNamespace;
-  /** Longest time, in ms, that a write holds the investigation row lock. Default 10000. */
+  /**
+   * Longest time, in ms, that a write holds the investigation row lock.
+   * Default 10000. Only tests set it: the Worker does not, and
+   * MANIFEST_LOCK_BOUND_MS changes seal and purge only.
+   */
   lockBoundMs?: number;
   /**
    * Idempotency keys for manifest appends (#379). One source per Workflow step,

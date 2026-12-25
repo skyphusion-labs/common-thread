@@ -103,12 +103,16 @@ it('with a coordinator, the Worker purge leaves the manifest and its signatures 
   const { id, accessToken } = await createInvestigation(testDb(), { id: `purge-skip-${crypto.randomUUID()}` });
   const paths = [investigationManifestPath(id), investigationSignaturesPath(id)];
   for (const path of paths) await env.ARCHIVE.put(path, lineFor(id, 1));
+  // The control: the Worker does delete an artifact, and the list records it.
+  const artifact = `${encryptedArtifactPrefix(id)}one`;
+  await env.ARCHIVE.put(artifact, 'synthetic');
   const deletedByWorker: string[] = [];
 
   const result = await purgeInvestigation(env.DB, recordingDeletes(deletedByWorker), id, await hashAccessToken(accessToken), {
     coordinator: fakeCoordinatorNamespace(env.ARCHIVE),
   });
 
+  expect(deletedByWorker).toContain(artifact);
   for (const path of paths) {
     expect(deletedByWorker).not.toContain(path);
     expect(result.archiveKeysDeleted).not.toContain(path);

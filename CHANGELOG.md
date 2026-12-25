@@ -7,6 +7,10 @@
   database keeps its collation. The migration script reports another collation,
   changes nothing and continues. `docs/DEPLOYMENT.md` says what differs on
   `utf8mb4_unicode_ci` and how to read the collation back.
+- An inline ingest answers `503` `busy_retry` after a MySQL lock wait timeout or
+  a deadlock (#548). Before, it answered `500`. Parts of the ingest can be
+  stored, and a retry is a new job (`docs/API.md`). The two seed write routes
+  answer the same code, and store nothing.
 
 ## v0.9.2
 
