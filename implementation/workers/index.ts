@@ -125,6 +125,7 @@ import {
 } from './contact';
 // Driver-error fields that are safe to log (no message, no stack, no err.sql).
 import { errorCodes } from '../error-codes';
+import { FeatureBatchWriteError } from '../extractors/feature-batch';
 import { recoverStalledJobs } from './job-recovery';
 
 export interface Env {
@@ -449,10 +450,12 @@ const ROUTES: Route[] = [
   { method: 'GET', pattern: /^\/debug\/manifest$/, auth: { idFrom: 'query' }, handler: handleDebugManifest },
 
   // Add seed account
-  { method: 'POST', pattern: /^\/investigations\/([^/]+)\/seeds$/, auth: { requireWrite: true }, handler: handleAddSeed },
+  { method: 'POST', pattern: /^\/investigations\/([^/]+)\/seeds$/, auth: { requireWrite: true },
+    handler: retryOnLockConflict(handleAddSeed, 'The database was busy with another write. Nothing was stored. Retry the request.') },
 
   // Soft-delete seed account (§5.1; preserves row for audit trail)
-  { method: 'DELETE', pattern: /^\/investigations\/([^/]+)\/seeds$/, auth: { requireWrite: true }, handler: handleDeleteSeed },
+  { method: 'DELETE', pattern: /^\/investigations\/([^/]+)\/seeds$/, auth: { requireWrite: true },
+    handler: retryOnLockConflict(handleDeleteSeed, 'The database was busy with another write. Nothing was removed. Retry the request.') },
 
   // Investigation features (§6.3)
   { method: 'GET', pattern: /^\/investigations\/([^/]+)\/features$/, auth: {}, handler: handleFeatures },
@@ -1617,9 +1620,10 @@ function mapIngestError(err: unknown): Response {
   if (err instanceof EmptyApifyIngestError || err instanceof ApifyPlatformMismatchError) {
     return jsonResponse({ error: 'unsupported_export', message: err.message }, 400);
   }
-  // Paper §3.1: an append past its time limit can still land, so this text must
-  // not say that nothing changed (docs/API.md, Ingest).
-  if (err instanceof ManifestBusyError) {
+  // Paper §3.1: an append past its time limit can still land, and a lock error
+  // can follow a stored artifact, so this text must not say that nothing
+  // changed (docs/API.md, Ingest).
+  if (err instanceof ManifestBusyError || isLockConflict(err)) {
     return busyRetryResponse(
       'The investigation is busy with another write. The ingest did not finish, and part of it can be stored. Read the manifest before you retry.'
     );
@@ -1788,6 +1792,30 @@ function retryLaterResponse(err: unknown): Response | null {
   const lockWait = errorCodes(err).errno === 1205;
   if (!(err instanceof ManifestBusyError) && !lockWait) return null;
   return busyRetryResponse('The investigation is busy with another write. Retry shortly.');
+}
+
+/**
+ * MySQL lock wait timeout (errno 1205) or deadlock (errno 1213), by number only.
+ * A feature batch error holds the number in `driver`.
+ */
+function isLockConflict(err: unknown): boolean {
+  const { errno } = errorCodes(err instanceof FeatureBatchWriteError ? err.driver : err);
+  return errno === 1205 || errno === 1213;
+}
+
+/** Answer 503 busy_retry when a lock conflict stops a handler. All other errors pass. */
+function retryOnLockConflict(
+  handler: (ctx: RouteContext) => Promise<Response>,
+  message: string
+): (ctx: RouteContext) => Promise<Response> {
+  return async (ctx) => {
+    try {
+      return await handler(ctx);
+    } catch (err) {
+      if (isLockConflict(err)) return busyRetryResponse(message);
+      throw err;
+    }
+  };
 }
 
 function busyRetryResponse(message: string): Response {

@@ -202,11 +202,13 @@ const FEATURE_ACCOUNT_COLUMNS = [
 /** A completion that the database refused. Codes only: a driver message can quote a value. */
 export class ExtractorRunCompletionError extends Error {
   readonly code: string;
+  readonly errno: number | null;
   constructor(cause: unknown) {
     const code = failureCode(cause);
     super(`Extractor run completion failed (${code}).`);
     this.name = 'ExtractorRunCompletionError';
     this.code = code;
+    this.errno = errorCodes(cause).errno;
   }
 }
 

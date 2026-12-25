@@ -438,6 +438,9 @@ It returns `400 unsupported_seed_platform` for other platforms.
 **Response `200`**: the same platform and account are already active.
 The response includes `already_present: true` and the existing seed metadata.
 
+**Response `503`** `busy_retry`: a database lock wait timeout or a deadlock.
+Nothing was stored. Retry the request.
+
 **Response `400` `seed_cap_exceeded`**: active seed count is already at
 `MAX_SEED_ACCOUNTS` (default 50; wrangler var). Body includes `limit` and
 `attempted`. Re-adding an existing active seed is not blocked.
@@ -458,7 +461,9 @@ Soft-delete active seeds for a platform + account (sets `removed_at`,
 ```
 
 **Response `200`**:  `{ removed_at, removed_count, ... }`  
-**Response `404`**:  no active seed for that pair.
+**Response `404`**:  no active seed for that pair.  
+**Response `503`** `busy_retry`: a database lock wait timeout or a deadlock.
+Nothing was removed. Retry the request.
 
 ---
 
@@ -756,7 +761,8 @@ platform. Use `/ingest/apify` for uploads that contain multiple platforms.
 Response includes `jobId` for status polling.
 
 **Response `503`** `busy_retry`: a manifest write passed its time limit (10
-seconds for an inline ingest). Read the next section before you retry.
+seconds for an inline ingest), or an inline ingest met a database lock wait
+timeout or a deadlock. Read the next section before you retry.
 
 ### An inline ingest that does not finish
 
@@ -765,7 +771,8 @@ applies to the upload routes and to completed-run import.
 
 - After `503` `busy_retry`, or after any other `5xx` answer, the artifact and
   its manifest line may or may not be stored. A write that passed the time limit
-  can still finish later.
+  can still finish later. After a lock wait timeout or a deadlock, the parts that
+  were stored before the error stay stored.
 - The answer has no job id. There can be a `failed` job, or no job.
 - Before you retry, read `GET /manifest?investigation=:id`. If you have a job
   id, you can also read `GET /investigations/:id/ingest-jobs/:job_id`. No route

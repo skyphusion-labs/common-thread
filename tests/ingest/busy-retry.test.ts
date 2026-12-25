@@ -1,6 +1,7 @@
 /**
- * An ingest whose manifest append passes its time limit (paper §3.1, §3.1.1).
- * The answer is 503 busy_retry, and the append can still land. Synthetic data.
+ * An ingest whose manifest append passes its time limit (paper §3.1, §3.1.1),
+ * and writes that meet a MySQL lock wait timeout or a deadlock. The answer is
+ * 503 busy_retry. Synthetic data.
  */
 import { describe, expect, it } from 'vitest';
 import worker, { type Env } from '../../implementation/workers/index';
@@ -76,6 +77,125 @@ async function rowsOfOneIngest() {
   expect(rows.pair.length).toBeGreaterThan(0);
   return rows;
 }
+
+/**
+ * Make the server answer one errno to one write of one investigation. The
+ * trigger gives the number that the real driver reports, with no wait and no
+ * second connection.
+ */
+async function withWriteError<T>(
+  errno: number,
+  write: 'INSERT' | 'UPDATE',
+  table: 'seed_accounts' | 'account_features' | 'extractor_runs',
+  investigationId: string,
+  run: () => Promise<T>,
+  only = 'TRUE'
+): Promise<T> {
+  const trigger = `write_error_${crypto.randomUUID().replaceAll('-', '')}`;
+  await testDb().prepare(
+    `CREATE TRIGGER ${trigger} BEFORE ${write} ON ${table} FOR EACH ROW
+     BEGIN
+       IF NEW.investigation_id = '${investigationId}' AND ${only} THEN
+         SIGNAL SQLSTATE 'HY000' SET MYSQL_ERRNO = ${errno};
+       END IF;
+     END`
+  ).run();
+  try {
+    return await run();
+  } finally {
+    await testDb().prepare(`DROP TRIGGER ${trigger}`).run();
+  }
+}
+
+// seed_accounts: the driver error reaches the route. account_features: the feature
+// batch writer wraps it, and the number is in `driver`. extractor_runs: the
+// transaction that completes a run wraps it in its own error.
+const INGEST_WRITES = [
+  { table: 'seed_accounts', write: 'INSERT', only: 'TRUE' },
+  { table: 'account_features', write: 'INSERT', only: 'TRUE' },
+  { table: 'extractor_runs', write: 'UPDATE', only: "NEW.status IN ('completed', 'partial')" },
+] as const;
+const LOCK_ERRNOS = [1205, 1213];
+
+describe.each(INGEST_WRITES)('an inline ingest and a failed write to $table', ({ table, write, only }) => {
+  it.each(LOCK_ERRNOS)('errno %i answers 503 busy_retry, fails the job and keeps the stored export', async (errno) => {
+    const { id, accessToken } = await createInvestigation(testDb(), { id: `lock-ingest-${crypto.randomUUID()}` });
+
+    const response = await withWriteError(errno, write, table, id, () => upload(id, accessToken), only);
+
+    expect(response.status).toBe(503);
+    expect(response.headers.get('Retry-After')).toBe('5');
+    const body = await response.json<{ error: string; code: string }>();
+    expect(body.code).toBe('busy_retry');
+    expect(body.error).toMatch(/part of it can be stored/);
+    expect(body.error).not.toMatch(/nothing/i);
+    expect(await jobs(id)).toMatchObject([{ status: 'failed' }]);
+    const raw = (await lines(id)).find((entry) => entry.source === 'apify-twitter')!;
+    const stored = await env.ARCHIVE.list();
+    expect(stored.objects.some((object) => object.key.includes(raw.hash))).toBe(true);
+  });
+
+  it('another errno stays 500', async () => {
+    const { id, accessToken } = await createInvestigation(testDb(), { id: `lock-other-${crypto.randomUUID()}` });
+
+    const response = await withWriteError(1644, write, table, id, () => upload(id, accessToken), only);
+
+    expect(response.status).toBe(500);
+  });
+});
+
+async function seedRequest(method: 'POST' | 'DELETE', investigationId: string, accessToken: string) {
+  return worker.fetch(
+    new Request(`http://local/investigations/${investigationId}/seeds`, {
+      method,
+      headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ platform: 'twitter', account: 'gamma_synth' }),
+    }),
+    env
+  );
+}
+
+async function seeds(investigationId: string) {
+  const rows = await testDb()
+    .prepare('SELECT account_identifier, removed_at FROM seed_accounts WHERE investigation_id = ?')
+    .bind(investigationId)
+    .all<{ account_identifier: string; removed_at: string | null }>();
+  return rows.results!;
+}
+
+describe.each([
+  { method: 'POST', write: 'INSERT', text: /Nothing was stored/ },
+  { method: 'DELETE', write: 'UPDATE', text: /Nothing was removed/ },
+] as const)('$method seeds and a failed write', ({ method, write, text }) => {
+  async function setup() {
+    const created = await createInvestigation(testDb(), { id: `lock-seed-${crypto.randomUUID()}` });
+    if (method === 'DELETE') expect((await seedRequest('POST', created.id, created.accessToken)).status).toBe(201);
+    return { ...created, before: await seeds(created.id) };
+  }
+
+  it.each(LOCK_ERRNOS)('errno %i answers 503 busy_retry and changes no seed', async (errno) => {
+    const { id, accessToken, before } = await setup();
+
+    const response = await withWriteError(errno, write, 'seed_accounts', id,
+      () => seedRequest(method, id, accessToken));
+
+    expect(response.status).toBe(503);
+    expect(response.headers.get('Retry-After')).toBe('5');
+    const body = await response.json<{ error: string; code: string }>();
+    expect(body.code).toBe('busy_retry');
+    expect(body.error).toMatch(text);
+    expect(await seeds(id)).toEqual(before);
+  });
+
+  it('another errno stays 500', async () => {
+    const { id, accessToken } = await setup();
+
+    const response = await withWriteError(1644, write, 'seed_accounts', id,
+      () => seedRequest(method, id, accessToken));
+
+    expect(response.status).toBe(500);
+  });
+});
 
 describe('ingest and a manifest append past its time limit', () => {
   it('answers 503 busy_retry, fails the job, and the line lands later; a retry adds one line and no rows', async () => {
