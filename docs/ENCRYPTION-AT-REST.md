@@ -163,13 +163,18 @@ makes the blob die with the job:
   (`FOR SHARE`). Seal holds that row `FOR UPDATE`, so a create waits for a seal
   and then sees `sealed`, at `REPEATABLE READ` and at `READ COMMITTED`. The gate
   does not depend on the server isolation level.
-- Isolation level: the server must run at `REPEATABLE READ` (the MySQL default).
-  The create gate above does not need it, but the seed writes do. They are
-  `INSERT ... SELECT` from `investigations` with no locking clause. At
-  `REPEATABLE READ` that read takes a shared lock on the investigation row, so a
-  seed write waits for the transaction of an attribution step that holds the row.
-  At `READ COMMITTED` it does not wait, and a seed can land between the plan
-  check and the commit of the step.
+- Seed writes: the seed insert and the seed soft delete read the investigation
+  row with `FOR SHARE`. A seed write waits for a seal, a purge or an attribution
+  step that holds the row, and then reads the current status, at
+  `REPEATABLE READ` and at `READ COMMITTED`.
+- Lock order of the seed writes: the insert locks the investigation row and then
+  the seed index. The soft delete locks the seed row and then the investigation
+  row. Seal does not lock seed rows. Purge holds the investigation row and then
+  deletes seed rows, so a soft delete and a purge can deadlock. MySQL ends one
+  of the two transactions, and it is safe to send either request again. The seed
+  routes answer `503` `busy_retry` in that case. The purge route does not yet.
+- Isolation level: run the server at `REPEATABLE READ` (the MySQL default). It
+  is the level that Common Thread is tested at.
 
 - Liveness: an open refuses a salt row older than 72 hours and a running job
   whose heartbeat is missing or older than 15 minutes. Each step also checks
