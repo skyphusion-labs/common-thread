@@ -33,6 +33,7 @@
  * string on fail.
  */
 
+import type { ReasonCode } from '../reason-codes';
 import type { ConfidenceBand } from '../schema/db-types';
 import {
   parseSignalId,
@@ -94,6 +95,7 @@ function validateFormat(
   if (!Array.isArray(output.claims)) {
     failures.push({
       layer: 'format',
+      code: 'claims_not_array',
       reason: 'output.claims must be an array',
     });
     return;
@@ -117,6 +119,7 @@ function validateFormat(
         failures.push({
           layer: 'format',
           alternative_index: i,
+          code: 'alternative_claim_index_out_of_range',
           reason: `alternative_explanations[${i}].claim_index ${alt.claim_index} out of range`,
         });
         continue;
@@ -127,6 +130,7 @@ function validateFormat(
         failures.push({
           layer: 'format',
           alternative_index: i,
+          code: 'alternative_citations_not_array',
           reason: 'alternative.citations must be an array',
         });
       } else {
@@ -141,6 +145,7 @@ function validateFormat(
   } else {
     failures.push({
       layer: 'format',
+      code: 'alternatives_not_array',
       reason: 'output.alternative_explanations must be an array',
     });
   }
@@ -153,6 +158,7 @@ function validateFormat(
       failures.push({
         layer: 'format',
         claim_index: i,
+        code: 'claim_without_alternative',
         reason: `claim[${i}] has confidence_band='${c.confidence_band}' but no alternative_explanation references it (§7.4.3 requires at least one for any claim above insufficient)`,
       });
     }
@@ -169,6 +175,7 @@ function validateFormat(
   if (!Array.isArray(output.declined_pairs)) {
     failures.push({
       layer: 'format',
+      code: 'declined_pairs_not_array',
       reason: 'output.declined_pairs must be an array',
     });
   }
@@ -176,6 +183,7 @@ function validateFormat(
   if (!output.methodology_metadata) {
     failures.push({
       layer: 'format',
+      code: 'methodology_missing',
       reason: 'output.methodology_metadata is required',
     });
   } else {
@@ -191,6 +199,7 @@ function validateFormat(
       if (typeof v !== 'string' || v.length === 0) {
         failures.push({
           layer: 'format',
+          code: 'methodology_field_empty',
           reason: `methodology_metadata.${field} must be a non-empty string`,
         });
       }
@@ -208,6 +217,7 @@ function validateClaim(
     failures.push({
       layer: 'format',
       claim_index,
+      code: 'confidence_band_invalid',
       reason: `confidence_band must be one of [${ALL_BANDS.join(', ')}], got '${claim.confidence_band}'`,
     });
   }
@@ -217,6 +227,7 @@ function validateClaim(
     failures.push({
       layer: 'format',
       claim_index,
+      code: 'claim_subject_invalid',
       reason: 'claim.subject.type must be "pair" or "cluster"',
     });
   }
@@ -225,6 +236,7 @@ function validateClaim(
     failures.push({
       layer: 'format',
       claim_index,
+      code: 'claim_reasoning_empty',
       reason: 'claim.reasoning must be a non-empty string',
     });
   }
@@ -233,6 +245,7 @@ function validateClaim(
     failures.push({
       layer: 'format',
       claim_index,
+      code: 'claim_citations_not_array',
       reason: 'claim.citations must be an array',
     });
     return;
@@ -249,6 +262,7 @@ function validateClaim(
     failures.push({
       layer: 'format',
       claim_index,
+      code: 'claim_without_citations',
       reason: `claim[${claim_index}] is '${claim.confidence_band}' but has zero citations (§7.2.1 requires citations for substantive claims)`,
     });
   }
@@ -268,6 +282,7 @@ function validateCitation(
     failures.push({
       layer: 'format',
       ...location,
+      code: 'signal_id_not_string',
       reason: 'citation.signal_id must be a string',
     });
     return;
@@ -277,6 +292,7 @@ function validateCitation(
     failures.push({
       layer: 'format',
       ...location,
+      code: 'signal_id_malformed',
       reason: `citation.signal_id '${citation.signal_id}' is not in the expected format (account:N | pair:N | event:N)`,
     });
     return;
@@ -285,6 +301,7 @@ function validateCitation(
     failures.push({
       layer: 'format',
       ...location,
+      code: 'signal_id_not_presented',
       reason: `citation.signal_id '${citation.signal_id}' does not appear in the presented signal table (fabricated identifier)`,
     });
   }
@@ -302,6 +319,7 @@ function validateClusterComposition(
     failures.push({
       layer: 'format',
       claim_index,
+      code: 'cluster_too_few_claims',
       reason: 'cluster claim must have composed_from with at least 2 pair-claim indices (§7.3.3)',
     });
     return;
@@ -313,6 +331,7 @@ function validateClusterComposition(
       failures.push({
         layer: 'format',
         claim_index,
+        code: 'cluster_index_invalid',
         reason: `cluster composed_from index ${idx} is out of range or self-referential`,
       });
       return;
@@ -322,6 +341,7 @@ function validateClusterComposition(
       failures.push({
         layer: 'format',
         claim_index,
+        code: 'cluster_member_not_pair',
         reason: `cluster composed_from[${idx}] must reference a pair claim, got '${ref.subject.type}'`,
       });
       return;
@@ -337,6 +357,7 @@ function validateClusterComposition(
     failures.push({
       layer: 'format',
       claim_index,
+      code: 'cluster_band_inconsistent',
       reason: `cluster band '${claim.confidence_band}' inconsistent with §7.3.3 transitive composition: minimum constituent pair is '${ALL_BANDS[minBandValue]}', cluster must be '${ALL_BANDS[expectedClusterValue]}'`,
     });
   }
@@ -369,7 +390,7 @@ function validateContent(
         failures.push({
           layer: 'content',
           claim_index: ci,
-          reason: fail,
+          ...fail,
         });
       }
     }
@@ -387,7 +408,7 @@ function validateContent(
             layer: 'content',
             claim_index: ci,
             citation_index: cii,
-            reason: fail,
+            ...fail,
           });
         }
       }
@@ -395,17 +416,26 @@ function validateContent(
   }
 }
 
+interface RuleFailure {
+  code: ReasonCode;
+  reason: string;
+}
+
+function ruleFailure(code: ReasonCode, reason: string): RuleFailure {
+  return { code, reason };
+}
+
 type ClaimAggregateRule = (
   claim: ReasoningClaim,
   claim_index: number,
   signalIndex: Map<string, PresentedSignal>
-) => string | null;
+) => RuleFailure | null;
 
 type CitationRule = (
   claim: ReasoningClaim,
   citation: SignalCitation,
   signal: PresentedSignal
-) => string | null;
+) => RuleFailure | null;
 
 /**
  * Per-claim aggregate rules. Each returns null on pass or a human-
@@ -423,7 +453,7 @@ const CLAIM_AGGREGATE_RULES: ClaimAggregateRule[] = [
       if (s) cats.add(s.category);
     }
     if (cats.size < 4) {
-      return `'strongly_consistent' claim has citations from ${cats.size} categor${cats.size === 1 ? 'y' : 'ies'} (${[...cats].join(', ')}); §7.3.1 requires at least 4 of the 7 non-excluded categories`;
+      return ruleFailure('claim_categories_too_few', `'strongly_consistent' claim has citations from ${cats.size} categor${cats.size === 1 ? 'y' : 'ies'} (${[...cats].join(', ')}); §7.3.1 requires at least 4 of the 7 non-excluded categories`);
     }
     return null;
   },
@@ -438,7 +468,7 @@ const CLAIM_AGGREGATE_RULES: ClaimAggregateRule[] = [
       if (s) cats.add(s.category);
     }
     if (!cats.has('stylometric') && !cats.has('network')) {
-      return `'strongly_consistent' claim must include at least one citation from 'stylometric' or 'network' (§7.3.1); cited categories: [${[...cats].join(', ')}]`;
+      return ruleFailure('claim_required_category_missing', `'strongly_consistent' claim must include at least one citation from 'stylometric' or 'network' (§7.3.1); cited categories: [${[...cats].join(', ')}]`);
     }
     return null;
   },
@@ -453,7 +483,7 @@ const CLAIM_AGGREGATE_RULES: ClaimAggregateRule[] = [
       if (s) cats.add(s.category);
     }
     if (cats.size < 3) {
-      return `'consistent' claim has citations from ${cats.size} categor${cats.size === 1 ? 'y' : 'ies'} (${[...cats].join(', ')}); §7.3.1 requires at least 3 of the 7 non-excluded categories`;
+      return ruleFailure('claim_categories_too_few', `'consistent' claim has citations from ${cats.size} categor${cats.size === 1 ? 'y' : 'ies'} (${[...cats].join(', ')}); §7.3.1 requires at least 3 of the 7 non-excluded categories`);
     }
     return null;
   },
@@ -471,7 +501,7 @@ const CLAIM_AGGREGATE_RULES: ClaimAggregateRule[] = [
     const sufficient = flags.filter(f => f === 'sufficient').length;
     const ratio = sufficient / flags.length;
     if (ratio < 0.5) {
-      return `'strongly_consistent' claim has ${sufficient}/${flags.length} sufficient-confidence citations (${(ratio * 100).toFixed(0)}%); §7.3.1 requires predominantly sufficient`;
+      return ruleFailure('claim_confidence_too_low', `'strongly_consistent' claim has ${sufficient}/${flags.length} sufficient-confidence citations (${(ratio * 100).toFixed(0)}%); §7.3.1 requires predominantly sufficient`);
     }
     return null;
   },
@@ -494,11 +524,11 @@ const CITATION_RULES: CitationRule[] = [
     const name = signal.feature_name.toLowerCase();
 
     if ((name.includes('distance') || name.includes('jsd')) && v > 0.5) {
-      return `claim cites ${signal.signal_id} (${signal.feature_name}=${v}); high distance/divergence values weigh against coordination`;
+      return ruleFailure('citation_high_distance', `claim cites ${signal.signal_id} (${signal.feature_name}=${v}); high distance/divergence values weigh against coordination`);
     }
 
     if ((name.includes('similarity') || name.includes('overlap')) && v < 0.5) {
-      return `claim cites ${signal.signal_id} (${signal.feature_name}=${v}); low similarity/overlap values weigh against coordination`;
+      return ruleFailure('citation_low_similarity', `claim cites ${signal.signal_id} (${signal.feature_name}=${v}); low similarity/overlap values weigh against coordination`);
     }
 
     return null;

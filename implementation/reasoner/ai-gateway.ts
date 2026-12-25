@@ -14,6 +14,7 @@
  *   REASONING_MODEL   var. Reasoning model identifier (e.g., 'claude-opus-4-7').
  */
 
+import type { ReasonCode } from '../reason-codes';
 import { openAiRequest, parseOpenAiResponse, type OpenAiReasoningEffort } from './openai-responses';
 
 export type LLMProvider = 'anthropic' | 'openai';
@@ -94,7 +95,7 @@ export interface LLMCallResult {
  * non-retryable exhaustion of retries, or non-200 after retries).
  * Callers use this to isolate per-pair failures in runAttribution.
  */
-export function isLlmTransportError(err: unknown): err is Error {
+export function isLlmTransportError(err: unknown): err is LlmTransportError {
   return err instanceof Error && err.name === 'LlmTransportError';
 }
 
@@ -130,26 +131,27 @@ export async function callLLM(opts: LLMCallOptions): Promise<LLMCallResult> {
         await res.body?.cancel().catch(() => undefined);
         // Provider errors can quote input data or credential material.
         const message = `Model request failed: HTTP ${res.status} for model '${opts.model}'.`;
+        const failure = new LlmTransportError('model_http_error', message, res.status);
         if (RETRYABLE_HTTP_STATUSES.has(res.status) && attempt < maxRetries - 1) {
-          lastError = new LlmTransportError(message);
+          lastError = failure;
           await sleep(retryDelayMs(attempt));
           continue;
         }
-        throw new LlmTransportError(message);
+        throw failure;
       }
 
       let json: unknown;
       try {
         json = await res.json();
       } catch {
-        throw new LlmTransportError(`Model response was not JSON for model '${opts.model}'.`);
+        throw new LlmTransportError('model_response_not_json', `Model response was not JSON for model '${opts.model}'.`);
       }
 
       if (!openai) return parseLlmResponse(json, opts.model);
       try {
         return parseOpenAiResponse(json, opts.model);
       } catch {
-        throw new LlmTransportError(`Invalid OpenAI Responses result for model '${opts.model}'.`);
+        throw new LlmTransportError('model_response_invalid', `Invalid OpenAI Responses result for model '${opts.model}'.`);
       }
     } catch (err) {
       // LlmTransportError thrown above already decided retry vs fail (HTTP status
@@ -161,27 +163,34 @@ export async function callLLM(opts: LLMCallOptions): Promise<LLMCallResult> {
         throw err;
       }
 
-      const message =
-        err instanceof Error && err.name === 'AbortError'
-          ? `AI Gateway request timed out after ${timeoutMs}ms for model '${opts.model}'`
-          : `AI Gateway request failed for model '${opts.model}': ${err instanceof Error ? err.message : String(err)}`;
+      // The text of the thrown error is dropped: it is not a fixed text (#537).
+      const failure = err instanceof Error && err.name === 'AbortError'
+        ? new LlmTransportError('model_request_timeout', `AI Gateway request timed out after ${timeoutMs}ms for model '${opts.model}'`)
+        : new LlmTransportError('model_request_failed', `AI Gateway request failed for model '${opts.model}'`);
 
       if (attempt < maxRetries - 1) {
-        lastError = new LlmTransportError(message);
+        lastError = failure;
         await sleep(retryDelayMs(attempt));
         continue;
       }
-      throw new LlmTransportError(message);
+      throw failure;
     } finally {
       clearTimeout(timer);
     }
   }
 
-  throw lastError ?? new LlmTransportError(`AI Gateway request failed for model '${opts.model}'`);
+  throw lastError ?? new LlmTransportError('model_request_failed', `AI Gateway request failed for model '${opts.model}'`);
 }
 
 export class LlmTransportError extends Error {
   override name = 'LlmTransportError';
+  constructor(
+    readonly code: ReasonCode,
+    message: string,
+    readonly status?: number
+  ) {
+    super(message);
+  }
 }
 
 function anthropicRequest(opts: LLMCallOptions) {
@@ -226,6 +235,7 @@ function buildAuthHeaders(opts: LLMCallOptions): Record<string, string> {
 function parseLlmResponse(json: unknown, modelAlias: string): LLMCallResult {
   if (!json || typeof json !== 'object') {
     throw new LlmTransportError(
+      'model_response_invalid',
       `AI Gateway response was not an object for model '${modelAlias}'`
     );
   }
@@ -234,7 +244,8 @@ function parseLlmResponse(json: unknown, modelAlias: string): LLMCallResult {
   const content = obj.content;
   if (!Array.isArray(content)) {
     throw new LlmTransportError(
-      `AI Gateway response missing 'content' array for model '${modelAlias}'. Got keys: ${Object.keys(obj).join(', ')}`
+      'model_response_invalid',
+      `AI Gateway response missing 'content' array for model '${modelAlias}'`
     );
   }
 

@@ -881,6 +881,76 @@ describe('F3: the ingest step guards each have a test that goes red without them
   });
 });
 
+/** Throws a MySQL lock conflict once, at the first statement that matches `pattern`. */
+function lockConflictOnce(errno: number, pattern: RegExp): { db: DatabaseClient; fired: () => boolean } {
+  const real = testDb();
+  let fired = false;
+  const check = (sql: string) => {
+    if (!fired && pattern.test(sql)) {
+      fired = true;
+      throw Object.assign(new Error('injected lock conflict'), { errno });
+    }
+  };
+  return {
+    fired: () => fired,
+    db: {
+      prepare: (sql) => { check(sql); return real.prepare(sql); },
+      withTransaction: (run) => real.withTransaction((tx) => run({
+        ...tx, prepare: (sql: string) => { check(sql); return tx.prepare(sql); },
+      })),
+    },
+  };
+}
+
+describe('#540: a lock conflict in an ingest step is retried, not refused', () => {
+  const statements = [
+    { step: 'claim', pattern: /SET status = 'running'/ },
+    { step: 'finish', pattern: /SET status = 'completed'/ },
+  ];
+  it.each([1213, 1205].flatMap((errno) => statements.map((s) => ({ errno, ...s }))))(
+    'errno $errno in $step: the step runs again and the job completes',
+    async ({ errno, step: name, pattern }) => {
+      const s = await scenario();
+      const conflict = lockConflictOnce(errno, pattern);
+      const step = new ReplayStep();
+      await runIngestWorkflow(deps(createIngestOps(conflict.db, s.opsEnv)), s.params, step);
+      expect(conflict.fired()).toBe(true);
+      expect(step.attempts.get(name)).toBe(2);
+      expect(await job(s)).toMatchObject({ status: 'completed', error_message: null });
+    }
+  );
+
+  it('finish runs the seal check, the running job check, the completion and the salt delete in one transaction', async () => {
+    const s = await scenario({ encrypted: true });
+    const real = testDb();
+    let transactions = 0;
+    const seen: { sql: string; transaction: number }[] = [];
+    const db: DatabaseClient = {
+      prepare: (sql) => { seen.push({ sql, transaction: 0 }); return real.prepare(sql); },
+      withTransaction: (run) => {
+        const transaction = ++transactions;
+        return real.withTransaction((tx) => run({
+          ...tx, prepare: (sql: string) => { seen.push({ sql, transaction }); return tx.prepare(sql); },
+        }));
+      },
+    };
+    const ops = createIngestOps(db, s.opsEnv);
+    await ops.claim(s.params);
+    seen.length = 0;
+    await ops.finish(s.params, 1);
+    const of = (pattern: RegExp) => seen.filter((q) => pattern.test(q.sql)).map((q) => q.transaction);
+    const found = [
+      of(/FROM investigations[\s\S]*FOR UPDATE/),
+      of(/SET heartbeat_at/),
+      of(/SET status = 'completed'/),
+      of(/DELETE FROM workflow_key_handoffs/),
+    ];
+    for (const transaction of found) expect(transaction).toEqual(found[0]);
+    expect(found[0]).toHaveLength(1);
+    expect(found[0][0]).toBeGreaterThan(0);
+  });
+});
+
 describe('#528 N5 and N6: a Workflow writes only the row of its own job', () => {
   it('fail with the job of A under the id of B leaves A running with its salt', async () => {
     const a = await scenario({ encrypted: true });
@@ -908,6 +978,26 @@ describe('#528 N5 and N6: a Workflow writes only the row of its own job', () => 
     await expect(recordWorkflowManifestHashes(testDb(), s.jobId, owner, ['f'.repeat(64)])).rejects.toThrow('Running ingest job not found.');
     expect(await recordJobHeartbeat(testDb(), 'ingest_jobs', s.jobId, owner)).toBe(false);
     expect(await row()).toEqual(before);
+  });
+
+  it('a start that fails does not fail a queued row that an executor owns (#540)', async () => {
+    const investigationId = `wfi-${crypto.randomUUID()}`;
+    await createInvestigation(testDb(), { id: investigationId });
+    let jobId = '';
+    const startEnv = {
+      ...env,
+      WORKFLOW_HANDOFF_SECRET: SECRET,
+      INGEST_WORKFLOW: {
+        create: async (o: { id: string }) => {
+          jobId = o.id;
+          await testDb().prepare("UPDATE ingest_jobs SET container_name = 'workflow' WHERE job_id = ?").bind(o.id).run();
+          throw new Error('synthetic start failure');
+        },
+      } as unknown as Workflow,
+    };
+    await expect(ingestApifyTwitter(startEnv, investigationId, TWEETS, { encKey: null })).rejects.toThrow();
+    const row = await testDb().prepare('SELECT status FROM ingest_jobs WHERE job_id = ?').bind(jobId).first();
+    expect(row).toMatchObject({ status: 'queued' });
   });
 
   it('a whole run records manifest hashes only through the statement that names its executor', async () => {

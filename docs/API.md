@@ -301,6 +301,14 @@ encrypted investigation those are the ciphertext lines (see
 `docs/ENCRYPTION-AT-REST.md`). The signature record holds the public key, the
 manifest hash, the time and `SIGNER_ID`. It never holds the private key.
 
+`GET /verify` and the evidence packet show a signer id only if it has 1 to 128
+characters from this set: letters, digits, spaces and `. _ @ : + , ' ( ) & / # -`.
+In other cases they show `(signer id not shown)`. A `SIGNER_ID` with other
+characters is signed as it is, but it is not shown. The evidence packet shows a
+`signedAt` only if it is an ISO 8601 time with `Z` or a numeric offset such as
+`+00:00`. In other cases it shows `(signed time not shown)`. `GET /signatures`
+returns the stored records unchanged.
+
 What the signature shows, and what it does not:
 
 - **Who.** The key is the deployment's key. `SIGNER_ID` names the operator, not
@@ -550,6 +558,9 @@ identity, as for seed accounts (the database collation decides; see
 trailing spaces count also depends on that collation. When an extractor writes
 two spellings of one identity, the later row supersedes the earlier one.
 Nothing is deleted.
+
+This rule covers account and pair features. Event features have one row for each
+event. Two event rows with one identity can stay active side by side.
 
 ---
 
@@ -946,6 +957,17 @@ Requires capability token.
 Single attribution run with parsed `output` object (claims, alternatives,
 declined pairs, triage, methodology metadata). Does not include raw
 `output_json` string.
+
+When the Worker declines a pair because a model response failed a check, or
+because the model call failed, the stored reason is a fixed text and a code in
+parentheses, for example `(response_not_json)`. The codes are in
+`implementation/reason-codes.ts`. The reason holds no text from the response or
+from the gateway. The reasons that the model writes in a response that passes
+the checks (claims, declined pairs and triage) are model text.
+
+Runs, signed packets and failed extractor runs from before this change keep
+their old texts. An old text can hold part of a model response or of an error
+message. The Worker does not rewrite them.
 
 ---
 

@@ -31,6 +31,7 @@
  * countersign the same manifest by appending their own signature records.
  */
 
+import { storedReason } from '../reason-codes';
 import type { R2BucketLike } from './store';
 import { bytesToHex } from './hash';
 import {
@@ -87,6 +88,32 @@ export interface PacketVerificationResult {
   valid: boolean;
   signature: PacketSignature;
   reason?: string;
+}
+
+// ---------------------------------------------------------------------------
+// Signature record fields that are shown
+// ---------------------------------------------------------------------------
+
+// A record comes from the archive bucket. GET /verify and the evidence packet
+// show two of its fields, so each has a limit (#537).
+
+/** Letters, numbers, spaces and the punctuation of a name or an address. */
+const SHOWN_SIGNER_ID = /^[\p{L}\p{M}\p{N} ._@:+,'()&\/#-]{1,128}$/u;
+
+export const SIGNER_ID_NOT_SHOWN = '(signer id not shown)';
+
+export function shownSignerId(value: unknown): string | undefined {
+  if (value === undefined || value === null) return undefined;
+  return typeof value === 'string' && SHOWN_SIGNER_ID.test(value) ? value : SIGNER_ID_NOT_SHOWN;
+}
+
+/** An ISO 8601 time with `Z` or a numeric offset. */
+const SHOWN_SIGNED_AT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?(Z|[+-]\d{2}:\d{2})$/;
+
+export const SIGNED_AT_NOT_SHOWN = '(signed time not shown)';
+
+export function shownSignedAt(value: unknown): string {
+  return typeof value === 'string' && SHOWN_SIGNED_AT.test(value) ? value : SIGNED_AT_NOT_SHOWN;
 }
 
 // ---------------------------------------------------------------------------
@@ -311,7 +338,7 @@ export async function verifyManifestSignature(
     return {
       valid: false,
       signature,
-      reason: `Unsupported algorithm: ${signature.algorithm}`,
+      reason: storedReason('unsupported_algorithm'),
     };
   }
 
@@ -319,7 +346,7 @@ export async function verifyManifestSignature(
     return {
       valid: false,
       signature,
-      reason: `Manifest hash mismatch: signature is for ${signature.manifestHash}, current manifest hashes to ${expectedManifestHash}`,
+      reason: storedReason('manifest_hash_mismatch'),
     };
   }
 
@@ -335,16 +362,17 @@ export async function verifyManifestSignature(
       return {
         valid: false,
         signature,
-        reason: 'Signature does not verify against the embedded payload',
+        reason: storedReason('signature_invalid'),
       };
     }
 
     return { valid: true, signature };
-  } catch (err) {
+  } catch {
+    console.warn('Signature verification failed:', JSON.stringify({ code: 'verification_error' }));
     return {
       valid: false,
       signature,
-      reason: `Cryptographic verification threw: ${err instanceof Error ? err.message : String(err)}`,
+      reason: storedReason('verification_error'),
     };
   }
 }
@@ -396,29 +424,26 @@ export async function verifyPacketSignature(
   expectedPacketSha256: string
 ): Promise<PacketVerificationResult> {
   if (signature.algorithm !== 'ed25519') {
-    return { valid: false, signature, reason: `Unsupported algorithm: ${signature.algorithm}` };
+    return { valid: false, signature, reason: storedReason('unsupported_algorithm') };
   }
 
   if (signature.packetSha256 !== expectedPacketSha256) {
-    return {
-      valid: false,
-      signature,
-      reason: `Packet hash mismatch: signature is for ${signature.packetSha256}, packet hashes to ${expectedPacketSha256}`,
-    };
+    return { valid: false, signature, reason: storedReason('packet_hash_mismatch') };
   }
 
   try {
     const bytes = payloadBytes(signature);
     const cryptoValid = await verifyBytes(signature.publicKey, signature.signature, bytes);
     if (!cryptoValid) {
-      return { valid: false, signature, reason: 'Signature does not verify against the embedded payload' };
+      return { valid: false, signature, reason: storedReason('signature_invalid') };
     }
     return { valid: true, signature };
-  } catch (err) {
+  } catch {
+    console.warn('Signature verification failed:', JSON.stringify({ code: 'verification_error' }));
     return {
       valid: false,
       signature,
-      reason: `Cryptographic verification threw: ${err instanceof Error ? err.message : String(err)}`,
+      reason: storedReason('verification_error'),
     };
   }
 }

@@ -9,7 +9,7 @@
 
 import type { R2Bucket } from '@cloudflare/workers-types';
 import { ManifestStore } from '../archive/manifest';
-import { ManifestSigner, classifyManifestSignatures } from '../archive/signing';
+import { ManifestSigner, classifyManifestSignatures, shownSignedAt, shownSignerId } from '../archive/signing';
 import type { ManifestTrust } from '../archive/signing';
 import type { PacketSignature } from '../archive/signing';
 import { signPacketMarkdown } from './packet-signing';
@@ -397,8 +397,8 @@ export async function buildEvidencePacket(
       matches_seal: sigStatus.matchesSeal,
       untrusted_signatures: sigStatus.untrustedCount,
       signatures: signatureResults.map((r, i) => ({
-        signer_id: r.signature.signerId,
-        signed_at: r.signature.signedAt,
+        signer_id: shownSignerId(r.signature.signerId),
+        signed_at: shownSignedAt(r.signature.signedAt),
         valid: sigStatus.trusted[i],
         reason: sigStatus.reasons[i],
       })),
@@ -603,8 +603,8 @@ export async function buildInvestigationEvidencePacket(
       matches_seal: sigStatus.matchesSeal,
       untrusted_signatures: sigStatus.untrustedCount,
       signatures: signatureResults.map((r, i) => ({
-        signer_id: r.signature.signerId,
-        signed_at: r.signature.signedAt,
+        signer_id: shownSignerId(r.signature.signerId),
+        signed_at: shownSignedAt(r.signature.signedAt),
         valid: sigStatus.trusted[i],
         reason: sigStatus.reasons[i],
       })),

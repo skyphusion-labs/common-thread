@@ -67,7 +67,7 @@ export const FEATURE_BATCH_ROWS = 50;
 export const FEATURE_BATCH_PROVENANCE_ROWS = 1000;
 
 /** Two rows of one batch are one identity to the database. */
-const IDENTITY_COLLISION = 'feature_identity_collision';
+export const IDENTITY_COLLISION = 'feature_identity_collision';
 
 /** Most provenance rows in one INSERT statement. */
 const PROVENANCE_STATEMENT_ROWS = 200;

@@ -4,6 +4,19 @@
 
 Apply migration 0028 before you deploy the Worker (`docs/DEPLOYMENT.md`).
 
+- A stored, returned or signed reason text is now fixed text and a code from a
+  closed list (#537). Before, it could hold part of a model response, a parser
+  message, gateway text or a field of a signature record. `GET /verify` and the
+  packet show a signer id only if it has the permitted length and characters.
+  The packet shows a signed time only if it is ISO 8601 with a zone.
+  Old runs and signed packets are not rewritten (`docs/API.md`).
+- A seed write reads the investigation row with `FOR SHARE` (#540). Before, at
+  `READ COMMITTED` it could write after a seal.
+- A failed start of an ingest Workflow no longer fails a queued job that an
+  executor owns (#540).
+- An ingest that registers seeds which are already active sends no insert for
+  them (#574). Before, two such ingests of different investigations could
+  deadlock in MySQL, and one answered `503` `busy_retry`.
 - The stated table collation is `utf8mb4_0900_ai_ci` (#536). The schema, the
   schema script, the setup guide and the Compose file now name it. An existing
   database keeps its collation. The migration script reports another collation,

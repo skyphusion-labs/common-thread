@@ -20,6 +20,7 @@ import { HandleReuseExtractor } from '../../implementation/extractors/cross-plat
 import { TwitterEngagementEventExtractor } from '../../implementation/extractors/network/engagement-events';
 import { CoEngagementTimingExtractor } from '../../implementation/extractors/network/co-engagement-timing';
 import * as featureWritePolicy from '../../implementation/extractors/feature-write-policy';
+import { FeatureBatchWriteError, IDENTITY_COLLISION } from '../../implementation/extractors/feature-batch';
 
 type RunnerEnv = Parameters<typeof runAccountExtractors>[0];
 type Run = (runnerEnv: RunnerEnv, investigationId: string) => Promise<unknown>;
@@ -80,7 +81,7 @@ async function seed(): Promise<string> {
 
 /** An error whose text must never reach the run row. */
 function syntheticError(): Error {
-  return Object.assign(new Error("Duplicate entry 'collected-value' for key"), { code: 'ER_SYNTHETIC' });
+  return Object.assign(new Error("Duplicate entry 'collected-value' for key"), { code: 'ER_SYNTHETIC', errno: 9999 });
 }
 
 async function lastRun(investigationId: string) {
@@ -103,6 +104,49 @@ function failNextFeatureWrite(cause: Error, loseConnection: boolean) {
       }));
 }
 
+describe('the stored code of a known failure class (#537)', () => {
+  const failedWith = async (run: (investigationId: string) => Promise<unknown>) => {
+    const investigationId = await seed();
+    await expect(run(investigationId)).rejects.toThrow();
+    return lastRun(investigationId);
+  };
+  const runAccounts = (investigationId: string) => accountRun({ DB: testDb(), ARCHIVE: env.ARCHIVE }, investigationId);
+
+  it('read_only: a seal that commits before a feature write', async () => {
+    const publish = featureWritePolicy.withFeatureWriteTransaction;
+    const spy = vi.spyOn(featureWritePolicy, 'withFeatureWriteTransaction')
+      .mockImplementationOnce(async (db, investigationId, ...rest) => {
+        await testDb().prepare("UPDATE investigations SET status = 'sealed' WHERE id = ?").bind(investigationId).run();
+        return publish(db, investigationId, ...rest);
+      });
+    try {
+      expect(await failedWith(runAccounts)).toEqual({
+        status: 'failed',
+        error_message: 'Extractor run failed (read_only).',
+      });
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('feature_identity_collision', async () => {
+    const publish = featureWritePolicy.withFeatureWriteTransaction;
+    const spy = vi.spyOn(featureWritePolicy, 'withFeatureWriteTransaction')
+      .mockImplementation((db, investigationId, ingestJobId, extractorRunId) =>
+        publish(db, investigationId, ingestJobId, extractorRunId, async () => {
+          throw new FeatureBatchWriteError({ code: IDENTITY_COLLISION, errno: null });
+        }));
+    try {
+      expect(await failedWith(runAccounts)).toEqual({
+        status: 'failed',
+        error_message: 'Extractor run failed (feature_identity_collision).',
+      });
+    } finally {
+      spy.mockRestore();
+    }
+  });
+});
+
 describe.each(runners)('$name runner failure record', ({ prepare, run }) => {
   it('marks the run failed with fixed text when the ROLLBACK fails', async () => {
     const investigationId = await seed();
@@ -118,6 +162,22 @@ describe.each(runners)('$name runner failure record', ({ prepare, run }) => {
     expect(await lastRun(investigationId)).toEqual({
       status: 'failed',
       error_message: 'Extractor run failed (ER_SYNTHETIC).',
+    });
+  });
+
+  it('stores the fallback code for a thrown code that no driver and no known class gave (#537)', async () => {
+    const investigationId = await seed();
+    const runnerEnv = { DB: testDb(), ARCHIVE: env.ARCHIVE };
+    for (const step of prepare) await step(runnerEnv, investigationId);
+    const spy = failNextFeatureWrite(Object.assign(new Error('synthetic'), { code: 'MARKER' }), false);
+    try {
+      await expect(run(runnerEnv, investigationId)).rejects.toThrow();
+    } finally {
+      spy.mockRestore();
+    }
+    expect(await lastRun(investigationId)).toEqual({
+      status: 'failed',
+      error_message: 'Extractor run failed (internal_error).',
     });
   });
 

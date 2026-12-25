@@ -15,6 +15,7 @@ import type {
   FeatureCategory,
   FeatureValue,
 } from '../schema/db-types';
+import type { ReasonCode } from '../reason-codes';
 
 // ---------------------------------------------------------------------------
 // Signal identifiers
@@ -326,6 +327,9 @@ export interface ValidationFailure {
   claim_index?: number;
   citation_index?: number;
   alternative_index?: number;
+  /** The only part of a failure that is stored (#537). */
+  code: ReasonCode;
+  /** Detail for the retry prompt. It can quote model output. Never store it. */
   reason: string;
 }
 

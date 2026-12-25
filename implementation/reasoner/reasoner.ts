@@ -34,6 +34,7 @@ import type {
   SignalTable,
   ValidationFailure,
 } from './types';
+import { storedReason } from '../reason-codes';
 
 const DEFAULT_MAX_ATTEMPTS = 3;
 /**
@@ -43,7 +44,8 @@ const DEFAULT_MAX_ATTEMPTS = 3;
 export const MAX_REASONING_ATTEMPTS = 5;
 const DEFAULT_MAX_TOKENS = 8192;
 /** Stop reasons where another attempt with the same budget cannot succeed. */
-const NON_RETRYABLE_STOP_REASONS: ReadonlySet<string> = new Set(['incomplete', 'refusal', 'max_tokens']);
+type NonRetryableStopReason = 'incomplete' | 'refusal' | 'max_tokens';
+const NON_RETRYABLE_STOP_REASONS: ReadonlySet<string> = new Set<NonRetryableStopReason>(['incomplete', 'refusal', 'max_tokens']);
 
 /**
  * Resolve a caller-supplied attempt count to a bounded positive integer.
@@ -142,6 +144,7 @@ export async function runReasoning(opts: RunReasoningOptions): Promise<RunReason
       lastFailures = [
         {
           layer: 'format',
+          code: `response_${response.stopReason as NonRetryableStopReason}`,
           reason: `reasoning response ended early (stop reason: ${response.stopReason}); not retried`,
         },
       ];
@@ -159,6 +162,7 @@ export async function runReasoning(opts: RunReasoningOptions): Promise<RunReason
       lastFailures = [
         {
           layer: 'format',
+          code: 'response_not_json',
           reason: `reasoning response was not parseable as a JSON object: ${err instanceof Error ? err.message : String(err)}`,
         },
       ];
@@ -180,6 +184,9 @@ export async function runReasoning(opts: RunReasoningOptions): Promise<RunReason
     lastFailures = validation.failures;
     lastOutput = parsed;
   }
+
+  // Codes only: a failure detail can quote model output.
+  console.warn('Reasoning declined:', JSON.stringify({ codes: lastFailures.map(f => f.code) }));
 
   // §7.2.3 declination: max attempts exhausted. Return an insufficient-
   // evidence default with declined_pairs populated from the pair-scope
@@ -246,7 +253,7 @@ function summarizeDeclination(failures: ValidationFailure[]): string {
   }
   const summary = failures
     .slice(0, 3)
-    .map(f => `[${f.layer}] ${f.reason}`)
+    .map(f => `[${f.layer}] ${storedReason(f.code)}`)
     .join('; ');
   const more = failures.length > 3 ? ` (+${failures.length - 3} more)` : '';
   return `reasoning declined per §7.2.3 after retries; final-attempt failures: ${summary}${more}`;

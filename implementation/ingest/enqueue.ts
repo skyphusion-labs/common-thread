@@ -63,7 +63,7 @@ export async function startIngestWorkflow(
     await workflow.create({ id: job.jobId, params });
   } catch (err) {
     // failIngestJob also deletes the salt row, so a blob that was never used is dead.
-    await failIngestJob(db, job.jobId, GENERIC_JOB_ERROR, 'queued', job.investigationId).catch(() => undefined);
+    await failIngestJob(db, job.jobId, GENERIC_JOB_ERROR, 'queued', job.investigationId, null).catch(() => undefined);
     throw err;
   }
 }
