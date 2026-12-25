@@ -50,6 +50,7 @@ import {
   buildTriageUserPrompt,
   promptSha256,
 } from './prompts';
+import { storedReason } from '../reason-codes';
 import { isLlmTransportError, type LLMProvider } from './ai-gateway';
 import type { OpenAiReasoningEffort } from './openai-responses';
 import { runReasoning } from './reasoner';
@@ -401,6 +402,7 @@ export async function runAttributionPairs(
     let reasoningAttempts: number | undefined;
     let reasoningDeclined = false;
     let transportFailure = false;
+    let transportReason = '';
     let recordedPromptSha = triagePromptSha;
     let recordedPromptVersion = TRIAGE_PROMPT_VERSION;
     // The model of the call in flight, so a transport failure records what was attempted.
@@ -457,7 +459,10 @@ export async function runAttributionPairs(
       if (!isLlmTransportError(err)) throw err;
       transportFailure = true;
       reasoningDeclined = true;
-      reasoningOutput = buildTransportFailureOutput(signalTable, err, {
+      // Codes only: the message is not stored (#537).
+      console.warn('Model transport failure:', JSON.stringify({ code: err.code, status: err.status ?? null }));
+      transportReason = `LLM transport failure; pair declined per §7.2.3: ${storedReason(err.code)}`;
+      reasoningOutput = buildTransportFailureOutput(signalTable, transportReason, {
         provider: env.LLM_PROVIDER ?? 'anthropic',
         model: attemptedModel,
       });
@@ -475,7 +480,7 @@ export async function runAttributionPairs(
             platform_a: left.platform,
             platform_b: right.platform,
           },
-          transportError: reasoningOutput!.declined_pairs[0]?.reason ?? 'LLM transport failure',
+          transportError: transportReason,
         })
       : synthesizeAttributionOutput({
           triageOut,
@@ -696,7 +701,7 @@ export function derivePairBand(
 
 function buildTransportFailureOutput(
   signal_table: SignalTable,
-  err: Error,
+  reason: string,
   attempted: { provider: string; model: string }
 ): ReasoningOutput {
   const seen = new Set<string>();
@@ -711,7 +716,7 @@ function buildTransportFailureOutput(
       account_b: sig.scope.account_b,
       platform_a: sig.scope.platform_a,
       platform_b: sig.scope.platform_b,
-      reason: `LLM transport failure; pair declined per §7.2.3: ${err.message}`,
+      reason,
     });
   }
 

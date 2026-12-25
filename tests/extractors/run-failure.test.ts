@@ -80,7 +80,7 @@ async function seed(): Promise<string> {
 
 /** An error whose text must never reach the run row. */
 function syntheticError(): Error {
-  return Object.assign(new Error("Duplicate entry 'collected-value' for key"), { code: 'ER_SYNTHETIC' });
+  return Object.assign(new Error("Duplicate entry 'collected-value' for key"), { code: 'ER_SYNTHETIC', errno: 9999 });
 }
 
 async function lastRun(investigationId: string) {
@@ -118,6 +118,22 @@ describe.each(runners)('$name runner failure record', ({ prepare, run }) => {
     expect(await lastRun(investigationId)).toEqual({
       status: 'failed',
       error_message: 'Extractor run failed (ER_SYNTHETIC).',
+    });
+  });
+
+  it('stores the fallback code for a thrown code that no driver and no known class gave (#537)', async () => {
+    const investigationId = await seed();
+    const runnerEnv = { DB: testDb(), ARCHIVE: env.ARCHIVE };
+    for (const step of prepare) await step(runnerEnv, investigationId);
+    const spy = failNextFeatureWrite(Object.assign(new Error('synthetic'), { code: 'MARKER' }), false);
+    try {
+      await expect(run(runnerEnv, investigationId)).rejects.toThrow();
+    } finally {
+      spy.mockRestore();
+    }
+    expect(await lastRun(investigationId)).toEqual({
+      status: 'failed',
+      error_message: 'Extractor run failed (internal_error).',
     });
   });
 

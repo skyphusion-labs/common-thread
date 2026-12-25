@@ -153,7 +153,7 @@ function crashOnce(pattern: RegExp): DatabaseClient {
   const check = (sql: string) => {
     if (!fired && pattern.test(sql)) {
       fired = true;
-      throw Object.assign(new Error('injected: collected-value'), { code: 'ER_SYNTHETIC' });
+      throw Object.assign(new Error('injected: collected-value'), { code: 'ER_SYNTHETIC', errno: 9999 });
     }
   };
   return {
@@ -486,7 +486,7 @@ describe('N3: one completion, in one transaction', () => {
     // The last of the three tables: the account rows are already updated in the transaction.
     const failed = await complete(f, second.id, {}, crashOnce(/UPDATE event_features SET superseded_at/))
       .then(() => null, (err: Error) => err);
-    expect(failed).toMatchObject({ code: 'ER_SYNTHETIC' });
+    expect(failed).toMatchObject({ code: 'ER_SYNTHETIC', errno: 9999 });
     expect(failed?.message).toBe('Extractor run completion failed (ER_SYNTHETIC).');
     expect(await status(second.id)).toBe('running');
     expect(await activeOf('account_features', first.id)).toBe(1);

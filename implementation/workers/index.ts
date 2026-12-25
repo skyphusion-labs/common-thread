@@ -26,7 +26,7 @@ export { ManifestCoordinator } from '../archive/manifest-coordinator';
 export { AttributionWorkflow } from '../attribution/workflow';
 // Workflow that runs ingest (#379). Same export rule.
 export { IngestWorkflow } from '../ingest/workflow';
-import { ManifestSigner, classifyManifestSignatures } from '../archive/signing';
+import { ManifestSigner, classifyManifestSignatures, shownSignerId } from '../archive/signing';
 import { execute, query, queryOne, readCommittedRow, resolveDatabase } from '../db';
 import type { InvestigationRow } from '../schema/db-types';
 import {
@@ -938,7 +938,7 @@ async function handleVerify(ctx: RouteContext): Promise<Response> {
     validSignatures: status.trustedCount,
     untrustedSignatures: status.untrustedCount,
     allValid: status.allValid,
-    reasons: results.map((r, i) => ({ signerId: r.signature.signerId, valid: status.trusted[i], reason: status.reasons[i] })),
+    reasons: results.map((r, i) => ({ signerId: shownSignerId(r.signature.signerId), valid: status.trusted[i], reason: status.reasons[i] })),
   });
 }
 

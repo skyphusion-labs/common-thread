@@ -3,7 +3,8 @@ import { lockActiveInvestigation } from '../investigations/write-guard';
 import { errorCodes } from '../error-codes';
 import { lockIngestWrite } from '../ingest/jobs';
 import { InvestigationAccessError } from '../investigations/access';
-import { FeatureBatchWriteError } from './feature-batch';
+import { ManifestClosedError } from '../archive/manifest-coordinator-client';
+import { FeatureBatchWriteError, IDENTITY_COLLISION } from './feature-batch';
 import { ExtractorRunRefusedError, lockRunningExtractorRun } from './run-lock';
 
 interface ExtractorRunStart {
@@ -355,10 +356,21 @@ interface ExtractorRunFailure {
   outputCount: number | null;
 }
 
-/** A driver or application code that is safe to store. Anything else is dropped. */
+/**
+ * A code that is safe to store (#537). It is taken only from a driver error,
+ * which has a numeric `errno`, or from a known application error class. A `code`
+ * on any other thrown object is dropped.
+ */
 function failureCode(cause: unknown): string {
-  const code = cause instanceof FeatureBatchWriteError ? cause.driver.code : errorCodes(cause).code;
-  return /^[A-Za-z0-9_]{1,64}$/.test(code) ? code : 'internal_error';
+  if (
+    cause instanceof ExtractorRunRefusedError || cause instanceof ExtractorRunCompletionError
+    || cause instanceof InvestigationAccessError || cause instanceof ManifestClosedError
+  ) return cause.code;
+  if (cause instanceof FeatureBatchWriteError && cause.driver.code === IDENTITY_COLLISION) {
+    return IDENTITY_COLLISION;
+  }
+  const { code, errno } = errorCodes(cause instanceof FeatureBatchWriteError ? cause.driver : cause);
+  return errno !== null && /^[A-Za-z0-9_]{1,64}$/.test(code) ? code : 'internal_error';
 }
 
 /**
