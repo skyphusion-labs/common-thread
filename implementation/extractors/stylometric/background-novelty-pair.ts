@@ -21,11 +21,13 @@ interface BackgroundNoveltyContext {
   docCount: number;
   termDf: Record<string, number>;
   ngramDf: Record<string, number>;
-  controlAccounts: Set<string>;
+  // Keyed by the feature map of the account, not by its identifier: one
+  // identifier on two platforms is two accounts (#561).
+  controlAccounts: Set<AccountFeatureMap>;
   /** Per-account top background-weighted terms (for overlap). */
-  topTerms: Map<string, Map<string, number>>;
+  topTerms: Map<AccountFeatureMap, Map<string, number>>;
   /** Per-account novelty-weighted n-grams. */
-  topNgrams: Map<string, Map<string, number>>;
+  topNgrams: Map<AccountFeatureMap, Map<string, number>>;
 }
 
 export class BackgroundNoveltyPairExtractor implements PairFeatureExtractor {
@@ -48,7 +50,7 @@ export class BackgroundNoveltyPairExtractor implements PairFeatureExtractor {
     }>
   ): PairContext {
     const controlAccounts = new Set(
-      seedAccounts.filter((a) => a.isControl).map((a) => a.account)
+      seedAccounts.filter((a) => a.isControl).map((a) => a.features)
     );
 
     let docCount = 0;
@@ -72,8 +74,8 @@ export class BackgroundNoveltyPairExtractor implements PairFeatureExtractor {
       }
     }
 
-    const topTerms = new Map<string, Map<string, number>>();
-    const topNgrams = new Map<string, Map<string, number>>();
+    const topTerms = new Map<AccountFeatureMap, Map<string, number>>();
+    const topNgrams = new Map<AccountFeatureMap, Map<string, number>>();
 
     if (docCount > 0) {
       for (const acct of seedAccounts) {
@@ -81,14 +83,14 @@ export class BackgroundNoveltyPairExtractor implements PairFeatureExtractor {
         const tf = getCountDict(acct.features, 'account_term_tf');
         if (tf) {
           topTerms.set(
-            acct.account,
+            acct.features,
             topWeighted(tf, termDf, docCount, TOP_N)
           );
         }
         const ntf = getCountDict(acct.features, 'account_ngram_tf');
         if (ntf) {
           topNgrams.set(
-            acct.account,
+            acct.features,
             topWeighted(ntf, ngramDf, docCount, TOP_N)
           );
         }
@@ -107,22 +109,22 @@ export class BackgroundNoveltyPairExtractor implements PairFeatureExtractor {
   }
 
   extract(
-    accountA: string,
-    accountB: string,
-    _featuresA: AccountFeatureMap,
-    _featuresB: AccountFeatureMap,
+    _accountA: string,
+    _accountB: string,
+    featuresA: AccountFeatureMap,
+    featuresB: AccountFeatureMap,
     context?: PairContext
   ): ExtractedFeature[] {
     const ctx = context as BackgroundNoveltyContext | undefined;
     if (!ctx || ctx.docCount <= 0) return [];
-    if (ctx.controlAccounts.has(accountA) || ctx.controlAccounts.has(accountB)) {
+    if (ctx.controlAccounts.has(featuresA) || ctx.controlAccounts.has(featuresB)) {
       return [];
     }
 
-    const termsA = ctx.topTerms.get(accountA);
-    const termsB = ctx.topTerms.get(accountB);
-    const ngramsA = ctx.topNgrams.get(accountA);
-    const ngramsB = ctx.topNgrams.get(accountB);
+    const termsA = ctx.topTerms.get(featuresA);
+    const termsB = ctx.topTerms.get(featuresB);
+    const ngramsA = ctx.topNgrams.get(featuresA);
+    const ngramsB = ctx.topNgrams.get(featuresB);
 
     if (!termsA && !termsB && !ngramsA && !ngramsB) return [];
 

@@ -503,6 +503,47 @@ The API marks legacy Twitter deletion rows with `unverified: true` in
 `event_features`. Those rows record a post missing from a later collection.
 New attribution runs exclude those rows.
 
+#### Run state and confidence
+
+Each feature has these fields (paper sections 3.4 and 6.4.1):
+
+| Field | Values |
+|-------|--------|
+| `extractor_run_state` | `completed`, `completed_with_errors`, `partial`, `failed`, `running`, `unknown` (no run that can be read) |
+| `extractor_run_attempt` | Attempt number of the run, or `null` |
+| `input_state` (pair features only) | `clean`, `input_not_clean`, `context_not_clean`, or `null` (not recorded) |
+| `confidence_flag` | `sufficient`, `marginal`, `insufficient`, `degraded`, or `null` |
+
+The error message of a run is never returned.
+
+`confidence_flag` follows the rule that attribution uses. It is never
+`sufficient` when `extractor_run_state` is not `completed`, or when
+`input_state` of a pair feature is not `clean`. The signal appendix of an
+evidence packet uses the same rule.
+
+`input_state` records the state of the rows that a pair value was computed
+from, at the time it was written. `input_not_clean` means a row of one of the
+two accounts came from a run that did not end clean. `context_not_clean` means
+the same for a row that only the shared context used. When both are true, the
+value is `input_not_clean`.
+
+In a control comparison (paper section 5.1.4), each matching feature has a
+`control_state`: `clean`, `run_not_clean`, `input_not_clean`,
+`context_not_clean` or `not_recorded`. A control row that is not clean stays in
+the comparison. `control_rows_absent` lists the control rows that a claim needed
+and that do not exist.
+
+Limits:
+
+- A pair row written before schema version 0028 has no record and is shown as
+  degraded. A sealed investigation cannot run extractors again, so its pair
+  signals stay degraded in each new attribution run. Stored attribution runs and
+  signed evidence packets do not change.
+- A run that failed and wrote no row for an account cannot be seen from the
+  rows. A pair value computed without that account is not marked.
+- The language profile, the sample size limit and the account count of an
+  attribution job do not use the run state.
+
 Two account identifiers that differ only in letter case or accents are one
 identity, as for seed accounts (the database collation decides; see
 [Table collation](DEPLOYMENT.md#table-collation)). Whether

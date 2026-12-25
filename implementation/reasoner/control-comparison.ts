@@ -3,12 +3,24 @@
  *
  * Post-reasoning pass: flag claims whose cited pair signals also fire
  * comparably on target-control pairs.
+ *
+ * A control row that is not clean stays in the comparison (#546). The
+ * comparison can only make a claim less reliable, so to drop the row would
+ * remove a check. The entry carries the state of the row. A control row that
+ * does not exist is listed too.
  */
 
 import type { DatabaseClient } from '../db';
-import { readFeatureValue } from '../schema/db-types';
+import { canonicalPlatformedPair, readFeatureValue } from '../schema/db-types';
+import { isCleanRun } from '../extractors/run-state';
 import type { FeatureValue } from '../schema/db-types';
-import type { ControlComparison, ReasoningClaim, ReasoningOutput } from './types';
+import type {
+  AbsentControlRow,
+  ControlComparison,
+  ControlRowState,
+  ReasoningClaim,
+  ReasoningOutput,
+} from './types';
 import { parseSignalId } from './types';
 
 function numericMagnitude(value: FeatureValue): number | null {
@@ -43,32 +55,6 @@ export function signalsComparableOnControl(
     return target <= 0.6 && control <= Math.max(target * 1.3, target + 0.05);
   }
   return target >= 0.4 && control >= target * 0.7;
-}
-
-function canonicalPair(
-  accountA: string,
-  platformA: string,
-  accountB: string,
-  platformB: string
-): { account_a: string; account_b: string; platform_a: string; platform_b: string } {
-  const left = { account: accountA, platform: platformA };
-  const right = { account: accountB, platform: platformB };
-  const cmp = `${left.platform}:${left.account}`.localeCompare(
-    `${right.platform}:${right.account}`
-  );
-  return cmp <= 0
-    ? {
-        account_a: left.account,
-        platform_a: left.platform,
-        account_b: right.account,
-        platform_b: right.platform,
-      }
-    : {
-        account_a: right.account,
-        platform_a: right.platform,
-        account_b: left.account,
-        platform_b: left.platform,
-      };
 }
 
 async function loadPairFeatureById(
@@ -120,30 +106,33 @@ async function loadControlPairFeature(
   controlAccount: string,
   controlPlatform: string,
   featureName: string
-): Promise<{ id: number; value: FeatureValue } | null> {
-  const pair = canonicalPair(
-    targetAccount,
-    targetPlatform,
-    controlAccount,
-    controlPlatform
+): Promise<{ id: number; value: FeatureValue; state: ControlRowState } | null> {
+  // The order the pair runners store, so a stored row is not read as absent.
+  const [left, right] = canonicalPlatformedPair(
+    { account: targetAccount, platform: targetPlatform },
+    { account: controlAccount, platform: controlPlatform }
   );
   const row = await db
     .prepare(
-      `SELECT id, feature_value_text, feature_value_numeric, feature_value_json
-       FROM pair_features
-       WHERE investigation_id = ?
-         AND superseded_at IS NULL
-         AND account_a = ? AND account_b = ?
-         AND platform_a = ? AND platform_b = ?
-         AND feature_name = ?
+      `SELECT pf.id, pf.feature_value_text, pf.feature_value_numeric, pf.feature_value_json,
+              pf.input_state, er.status AS run_status, er.error_message AS run_error_message
+       FROM pair_features pf
+       LEFT JOIN extractor_runs er
+         ON er.id = pf.extractor_run_id AND er.investigation_id = pf.investigation_id
+       WHERE pf.investigation_id = ?
+         AND pf.superseded_at IS NULL
+         AND pf.account_a = ? AND pf.account_b = ?
+         AND pf.platform_a = ? AND pf.platform_b = ?
+         AND pf.feature_name = ?
+       ORDER BY pf.id DESC
        LIMIT 1`
     )
     .bind(
       investigationId,
-      pair.account_a,
-      pair.account_b,
-      pair.platform_a,
-      pair.platform_b,
+      left.account,
+      right.account,
+      left.platform,
+      right.platform,
       featureName
     )
     .first<{
@@ -151,9 +140,15 @@ async function loadControlPairFeature(
       feature_value_text: string | null;
       feature_value_numeric: number | null;
       feature_value_json: string | null;
+      input_state: ControlRowState | null;
+      run_status: string | null;
+      run_error_message: string | null;
     }>();
   if (!row) return null;
-  return { id: row.id, value: readFeatureValue(row) };
+  const state: ControlRowState = isCleanRun(row.run_status, row.run_error_message)
+    ? row.input_state ?? 'not_recorded'
+    : 'run_not_clean';
+  return { id: row.id, value: readFeatureValue(row), state };
 }
 
 function summarizeValue(value: FeatureValue): string {
@@ -182,6 +177,7 @@ export async function annotateControlComparisons(
   }
 
   const comparisons: ControlComparison[] = [];
+  const absent: AbsentControlRow[] = [];
   const unreliable = new Set<number>();
   const targets = [
     { account: pair.account_a, platform: pair.platform_a },
@@ -214,7 +210,18 @@ export async function annotateControlComparisons(
             control.platform,
             feature.feature_name
           );
-          if (!controlFeature) continue;
+          if (!controlFeature) {
+            absent.push({
+              claim_index: claimIndex,
+              control_account: control.account,
+              control_platform: control.platform,
+              target_account: target.account,
+              target_platform: target.platform,
+              feature_name: feature.feature_name,
+              target_signal_id: `pair:${parsed.rowId}`,
+            });
+            continue;
+          }
 
           if (
             !signalsComparableOnControl(
@@ -239,6 +246,7 @@ export async function annotateControlComparisons(
                 control_signal_id: `pair:${controlFeature.id}`,
                 target_value_summary: summarizeValue(feature.value),
                 control_value_summary: summarizeValue(controlFeature.value),
+                control_state: controlFeature.state,
               },
             ],
           });
@@ -248,8 +256,9 @@ export async function annotateControlComparisons(
     }
   }
 
+  const withAbsent = absent.length > 0 ? { control_rows_absent: absent } : {};
   if (comparisons.length === 0) {
-    return output;
+    return { ...output, ...withAbsent };
   }
 
   const claims: ReasoningClaim[] = output.claims.map((claim, index) => {
@@ -263,6 +272,7 @@ export async function annotateControlComparisons(
   return {
     ...output,
     claims,
+    ...withAbsent,
     control_comparisons: comparisons,
     unreliable_claim_indices: [...unreliable].sort((a, b) => a - b),
   };

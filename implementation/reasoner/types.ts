@@ -147,6 +147,8 @@ export interface ReasoningOutput {
   methodology_metadata: MethodologyMetadata;
   /** §5.1.4(b): separate control comparison reporting. */
   control_comparisons?: ControlComparison[];
+  /** §5.1.4(b): target-control rows that a claim needed and that do not exist (#546). */
+  control_rows_absent?: AbsentControlRow[];
   /** §5.1.4(c): claim indices flagged as unreliable vs controls. */
   unreliable_claim_indices?: number[];
 }
@@ -164,7 +166,26 @@ export interface ControlComparison {
     control_signal_id: string;
     target_value_summary: string;
     control_value_summary: string;
+    control_state: ControlRowState;
   }>;
+}
+
+/** The state of the stored control row (#546). A closed set of words. */
+export type ControlRowState =
+  | 'clean'
+  | 'run_not_clean'
+  | 'input_not_clean'
+  | 'context_not_clean'
+  | 'not_recorded';
+
+export interface AbsentControlRow {
+  claim_index: number;
+  control_account: string;
+  control_platform: string;
+  target_account: string;
+  target_platform: string;
+  feature_name: string;
+  target_signal_id: string;
 }
 
 export type ClaimSubject =

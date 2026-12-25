@@ -27,6 +27,7 @@
 
 import { beginRun, completeExtractorRun, extractorStepKey, recordExtractorRunFailure } from './run-record';
 import { loadActiveSeedAccounts } from '../investigations/seeds';
+import { isCleanRun, pairInputState } from './run-state';
 import {
   canonicalPlatformedPair,
 } from '../schema/db-types';
@@ -96,6 +97,8 @@ interface AccountFeatureRow {
   feature_value_json: string | null;
   account_feature_id: number;
   confidence_flag: string | null;
+  run_status: string | null;
+  run_error_message: string | null;
 }
 
 interface PlatformedAccount {
@@ -203,6 +206,8 @@ async function runPairExtractorsOnConnection(
       // Stored flag of each account feature, so a pair feature built from a
       // thin sample is not stored sufficient (section 6.4.1; #510).
       const accountFlags = new Map<string, Map<string, StoredFeatureConfidence>>();
+      // Features of each account whose row came from a run that is not clean (#546).
+      const notClean = new Map<string, Set<string>>();
       const cellCtx = {
         key: options.encKey ?? null,
         investigationId: options.investigationId,
@@ -236,6 +241,15 @@ async function runPairExtractorsOnConnection(
           accountFeatureIds.set(key, idMap);
         }
         idMap.set(row.feature_name, row.account_feature_id);
+
+        if (!isCleanRun(row.run_status, row.run_error_message)) {
+          let names = notClean.get(key);
+          if (!names) {
+            names = new Set();
+            notClean.set(key, names);
+          }
+          names.add(row.feature_name);
+        }
 
         if (
           row.confidence_flag === 'sufficient' ||
@@ -296,16 +310,21 @@ async function runPairExtractorsOnConnection(
       const controlFlags = await loadSeedControlFlags(
         env.DB,
         options.investigationId,
-        contextCandidates.map(c => c.account)
+        contextCandidates
       );
       const seedAccountInputs = contextCandidates.map(candidate => ({
         account: candidate.account,
         features: accountFeatures.get(candidateKey(candidate))!,
-        isControl: controlFlags.get(candidate.account) ?? false,
+        isControl: controlFlags.get(candidateKey(candidate)) ?? false,
       }));
       const context = extractor.buildContext
         ? extractor.buildContext(seedAccountInputs)
         : undefined;
+
+      // The context is built from every row of every context candidate, so one
+      // run that is not clean reaches the value of every pair (section 3.4).
+      const sharedContextClean =
+        context === undefined || contextCandidates.every(c => !notClean.has(candidateKey(c)));
 
       const contributingIds = new Map(ready.map((candidate) => {
         const key = candidateKey(candidate);
@@ -371,6 +390,18 @@ async function runPairExtractorsOnConnection(
             }
           }
 
+          // Required rows of the two accounts are inputs. Their optional context
+          // rows also reach extract(), and count as context.
+          let inputsClean = true;
+          let contextClean = sharedContextClean;
+          for (const side of [canonLeft, canonRight]) {
+            for (const name of notClean.get(candidateKey(side)) ?? []) {
+              if (extractor.requiredAccountFeatures.includes(name)) inputsClean = false;
+              else contextClean = false;
+            }
+          }
+          const inputState = pairInputState(inputsClean, contextClean);
+
           for (const feature of pairFeatures) {
             const derived =
               feature.confidence ??
@@ -386,6 +417,7 @@ async function runPairExtractorsOnConnection(
                 feature.category === 'stylometric' || feature.category === 'temporal'
                   ? worseConfidence(derived, sampleFlag)
                   : derived,
+              inputState,
               provenance: artifactHashes,
             });
           }
@@ -530,22 +562,27 @@ async function loadAccountFeatures(
   const tuplePh = candidates.map(() => '(?, ?)').join(', ');
   const namePh = featureNames.map(() => '?').join(', ');
 
+  // One statement, so each row and the state of its run are one snapshot (#546).
   const sql = `
     SELECT
-      platform,
-      account_identifier,
-      feature_name,
-      feature_value_text,
-      feature_value_numeric,
-      feature_value_json,
-      id AS account_feature_id,
-      confidence_flag
-    FROM account_features
-    WHERE investigation_id = ?
-      AND superseded_at IS NULL
-      AND (platform, account_identifier) IN (${tuplePh})
-      AND feature_name IN (${namePh})
-    ORDER BY platform, account_identifier, feature_name, extracted_at DESC
+      af.platform,
+      af.account_identifier,
+      af.feature_name,
+      af.feature_value_text,
+      af.feature_value_numeric,
+      af.feature_value_json,
+      af.id AS account_feature_id,
+      af.confidence_flag,
+      er.status AS run_status,
+      er.error_message AS run_error_message
+    FROM account_features af
+    LEFT JOIN extractor_runs er
+      ON er.id = af.extractor_run_id AND er.investigation_id = af.investigation_id
+    WHERE af.investigation_id = ?
+      AND af.superseded_at IS NULL
+      AND (af.platform, af.account_identifier) IN (${tuplePh})
+      AND af.feature_name IN (${namePh})
+    ORDER BY af.platform, af.account_identifier, af.feature_name, af.extracted_at DESC
   `;
 
   const bindings: unknown[] = [
@@ -566,29 +603,33 @@ async function loadAccountFeatures(
   return deduped;
 }
 
+/** Control flags by account, where the account is platform and identifier (#561). */
 async function loadSeedControlFlags(
   db: DatabaseClient,
   investigationId: string,
-  accounts: string[]
+  accounts: ReadonlyArray<PlatformedAccount>
 ): Promise<Map<string, boolean>> {
   const out = new Map<string, boolean>();
   if (accounts.length === 0) return out;
 
-  const placeholders = accounts.map(() => '?').join(', ');
+  const placeholders = accounts.map(() => '(?, ?)').join(', ');
   const res = await db
     .prepare(
-      `SELECT account_identifier, MAX(is_control) AS is_control
+      `SELECT platform, account_identifier, MAX(is_control) AS is_control
        FROM seed_accounts
        WHERE investigation_id = ?
          AND removed_at IS NULL
-         AND account_identifier IN (${placeholders})
-       GROUP BY account_identifier`
+         AND (platform, account_identifier) IN (${placeholders})
+       GROUP BY platform, account_identifier`
     )
-    .bind(investigationId, ...accounts)
-    .all<{ account_identifier: string; is_control: number }>();
+    .bind(investigationId, ...accounts.flatMap(a => [a.platform, a.account]))
+    .all<{ platform: string; account_identifier: string; is_control: number }>();
 
   for (const row of res.results ?? []) {
-    out.set(row.account_identifier, row.is_control === 1);
+    out.set(
+      candidateKey({ platform: row.platform, account: row.account_identifier }),
+      row.is_control === 1
+    );
   }
   return out;
 }
