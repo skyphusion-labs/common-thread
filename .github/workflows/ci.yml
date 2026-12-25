@@ -82,6 +82,18 @@ jobs:
           MYSQL_URL: mysql://root@127.0.0.1:3306/common_thread_test
       - name: DB-backed (node) tests
         run: npx vitest run --project node-db
+      # A database made from the older setup docs uses utf8mb4_unicode_ci, so
+      # the identity tests run on that collation too (#536).
+      - name: Identity tests on utf8mb4_unicode_ci
+        run: >-
+          npx vitest run --project node-db
+          tests/extractors/feature-batch.test.ts
+          tests/extractors/run-attempts.test.ts
+          tests/investigation/seed-uniqueness.test.ts
+          tests/schema/canonical-platformed-pair.test.ts
+        env:
+          TEST_MYSQL_URL: mysql://root@127.0.0.1:3306/common_thread_unicode_ci
+          TEST_MYSQL_COLLATION: utf8mb4_unicode_ci
 
   pdfa-validation:
     # Sample PDF/A-2b render + veraPDF conformance check (§8.1.2 hardening).

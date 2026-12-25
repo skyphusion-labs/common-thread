@@ -105,6 +105,8 @@ const nodeSuites = [
   'tests/extractors/platform-selection.test.ts',
   // §6.1.2 extractor version overwrite guard (#152)
   'tests/extractors/feature-write-policy.test.ts',
+  // The collation report of the migration script (#536).
+  'tests/schema/collation-report.test.ts',
   // §4.5.3 / §4.6 same-identifier pair ordering (#153)
   'tests/schema/canonical-platformed-pair.test.ts',
   // §5.4.4 optional archive dual-write (#154)

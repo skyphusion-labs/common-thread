@@ -6,7 +6,7 @@
 
 CREATE DATABASE IF NOT EXISTS common_thread
   CHARACTER SET utf8mb4
-  COLLATE utf8mb4_unicode_ci;
+  COLLATE utf8mb4_0900_ai_ci;
 
 USE common_thread;
 

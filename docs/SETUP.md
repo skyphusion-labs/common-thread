@@ -41,9 +41,13 @@ then fail. With `CI` set, Vitest refuses to start without the build.
 Create a MySQL database (example using the mysql CLI):
 
 ```bash
-mysql -h HOST -u USER -p -e "CREATE DATABASE IF NOT EXISTS common_thread CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;"
+mysql -h HOST -u USER -p -e "CREATE DATABASE IF NOT EXISTS common_thread CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;"
 MYSQL_URL='mysql://USER:PASS@HOST:3306/common_thread' npm run db:migrate
 ```
+
+Use MySQL 8.0 or later. The collation `utf8mb4_0900_ai_ci` decides which
+account identifiers are one identity. If your database has another collation,
+read [Table collation](DEPLOYMENT.md#table-collation).
 
 For a managed MySQL that enforces TLS (`require_secure_transport=ON`), add
 `?ssl=true` to `MYSQL_URL`. The scripts then verify the server certificate.

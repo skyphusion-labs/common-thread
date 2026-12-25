@@ -41,10 +41,13 @@ import { fetchMock } from '../helpers/undici-mock';
 // Mock ManifestStore at the module level. Hoisted by vi.mock; must
 // appear before any import that transitively imports the manifest
 // module. The runner only uses .manifestHash().
+const manifestReads = vi.hoisted(() => ({ onRead: () => {} }));
+
 vi.mock('../../implementation/archive/manifest', () => ({
   ManifestStore: class {
     constructor(_opts: { bucket: R2Bucket }) {}
     async manifestHash(): Promise<string> {
+      manifestReads.onRead();
       return TEST_MANIFEST_HASH;
     }
   },
@@ -252,6 +255,54 @@ describe('attribution reads that must not come from the Hyperdrive cache (#544)'
       // The metadata write reads the column again in its own transaction.
       ['investigation metadata'],
     ]);
+  });
+
+  it('makes no R2 or model call inside a transaction (#552)', async () => {
+    const investigationId = `no-io-in-transaction-${crypto.randomUUID()}`;
+    await buildTwoAccountScenario({ investigationId });
+    mockTriageResponse({ verdict: 'obviously_not_coordinated' });
+    const real = testDb();
+    let open = 0;
+    const calls: Array<{ kind: 'r2' | 'manifest' | 'model'; inTransaction: boolean }> = [];
+    const record = (kind: 'r2' | 'manifest' | 'model') => calls.push({ kind, inTransaction: open > 0 });
+    const db: DatabaseClient = {
+      prepare: (sql) => real.prepare(sql),
+      withTransaction: async (run) => {
+        open++;
+        try {
+          return await real.withTransaction(run);
+        } finally {
+          open--;
+        }
+      },
+    };
+    const bucket = testReasonerEnv().ARCHIVE;
+    const archive = new Proxy(bucket, {
+      get: (target, property) => {
+        const member = Reflect.get(target, property) as unknown;
+        if (typeof member !== 'function') return member;
+        return (...args: unknown[]) => {
+          record('r2');
+          return (member as (...a: unknown[]) => unknown).apply(target, args);
+        };
+      },
+    });
+    const realFetch = globalThis.fetch;
+    const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation((...args) => {
+      record('model');
+      return realFetch(...args);
+    });
+    manifestReads.onRead = () => record('manifest');
+    try {
+      await runAttribution({ ...testReasonerEnv(), DB: db, ARCHIVE: archive }, { investigationId });
+    } finally {
+      manifestReads.onRead = () => {};
+      fetch.mockRestore();
+    }
+
+    // The run made these calls, so the record can see them.
+    expect(calls.map((call) => call.kind)).toEqual(expect.arrayContaining(['manifest', 'model']));
+    expect(calls.filter((call) => call.inTransaction)).toEqual([]);
   });
 
   // This reads the session level. It does not see a level set for one transaction.
