@@ -15,13 +15,15 @@ import { createInvestigation } from '../helpers/db';
 import { applyTestSchema, testMysqlUrl } from '../helpers/mysql';
 import { testDb } from '../helpers/test-env';
 
+/** The stated table collation, and the one of databases made before it (#536). */
+const STATED = 'utf8mb4_0900_ai_ci';
 const sharedUrl = process.env.TEST_MYSQL_URL;
 beforeAll(async () => {
   const url = new URL(testMysqlUrl());
   url.pathname = `${url.pathname}_supersede`;
   process.env.TEST_MYSQL_URL = url.toString();
   await applyTestSchema();
-  await setCollation('utf8mb4_unicode_ci');
+  await setCollation(STATED);
 }, 60_000);
 afterAll(() => {
   if (sharedUrl === undefined) delete process.env.TEST_MYSQL_URL;
@@ -102,7 +104,8 @@ describe('#553: more unread accounts than one statement takes', () => {
   // 'Carol' is in the first part of the list and 'alice' is in a later one.
   const list = unread(['Carol', ...filler(2_500), 'alice']);
 
-  it('keeps the rows of an unread account of every part, and counts them once', async () => {
+  it.each([STATED, 'utf8mb4_unicode_ci'])('%s: keeps the rows of an unread account of every part, and counts them once', async (collation) => {
+    await setCollation(collation);
     const f = await twoAttempts(['Carol', 'Alice', 'bob']);
     // 'Carol' again, in another part: its rows are still counted once.
     await f.complete([...list, ...unread(['CAROL'])]);
@@ -129,7 +132,7 @@ describe('#553: more unread accounts than one statement takes', () => {
       await f.complete(list);
       expect(await f.active()).toEqual(all(['Carol']));
     } finally {
-      await setCollation('utf8mb4_unicode_ci');
+      await setCollation(STATED);
     }
   });
 });
