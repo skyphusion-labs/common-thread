@@ -20,6 +20,7 @@ import { HandleReuseExtractor } from '../../implementation/extractors/cross-plat
 import { TwitterEngagementEventExtractor } from '../../implementation/extractors/network/engagement-events';
 import { CoEngagementTimingExtractor } from '../../implementation/extractors/network/co-engagement-timing';
 import * as featureWritePolicy from '../../implementation/extractors/feature-write-policy';
+import { FeatureBatchWriteError, IDENTITY_COLLISION } from '../../implementation/extractors/feature-batch';
 
 type RunnerEnv = Parameters<typeof runAccountExtractors>[0];
 type Run = (runnerEnv: RunnerEnv, investigationId: string) => Promise<unknown>;
@@ -102,6 +103,49 @@ function failNextFeatureWrite(cause: Error, loseConnection: boolean) {
         throw cause;
       }));
 }
+
+describe('the stored code of a known failure class (#537)', () => {
+  const failedWith = async (run: (investigationId: string) => Promise<unknown>) => {
+    const investigationId = await seed();
+    await expect(run(investigationId)).rejects.toThrow();
+    return lastRun(investigationId);
+  };
+  const runAccounts = (investigationId: string) => accountRun({ DB: testDb(), ARCHIVE: env.ARCHIVE }, investigationId);
+
+  it('read_only: a seal that commits before a feature write', async () => {
+    const publish = featureWritePolicy.withFeatureWriteTransaction;
+    const spy = vi.spyOn(featureWritePolicy, 'withFeatureWriteTransaction')
+      .mockImplementationOnce(async (db, investigationId, ...rest) => {
+        await testDb().prepare("UPDATE investigations SET status = 'sealed' WHERE id = ?").bind(investigationId).run();
+        return publish(db, investigationId, ...rest);
+      });
+    try {
+      expect(await failedWith(runAccounts)).toEqual({
+        status: 'failed',
+        error_message: 'Extractor run failed (read_only).',
+      });
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('feature_identity_collision', async () => {
+    const publish = featureWritePolicy.withFeatureWriteTransaction;
+    const spy = vi.spyOn(featureWritePolicy, 'withFeatureWriteTransaction')
+      .mockImplementation((db, investigationId, ingestJobId, extractorRunId) =>
+        publish(db, investigationId, ingestJobId, extractorRunId, async () => {
+          throw new FeatureBatchWriteError({ code: IDENTITY_COLLISION, errno: null });
+        }));
+    try {
+      expect(await failedWith(runAccounts)).toEqual({
+        status: 'failed',
+        error_message: 'Extractor run failed (feature_identity_collision).',
+      });
+    } finally {
+      spy.mockRestore();
+    }
+  });
+});
 
 describe.each(runners)('$name runner failure record', ({ prepare, run }) => {
   it('marks the run failed with fixed text when the ROLLBACK fails', async () => {

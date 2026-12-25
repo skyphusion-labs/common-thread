@@ -7,10 +7,18 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { fetchMock } from '../helpers/undici-mock';
 import worker from '../../implementation/workers/index';
 import { runAttribution } from '../../implementation/reasoner/runner';
-import { buildInvestigationEvidencePacket } from '../../implementation/reporting/evidence-packet';
+import { buildEvidencePacket, buildInvestigationEvidencePacket } from '../../implementation/reporting/evidence-packet';
 import { investigationManifestPath, investigationSignaturesPath } from '../../implementation/archive/paths';
-import { shownSignedAt, shownSignerId, SIGNER_ID_NOT_SHOWN } from '../../implementation/archive/signing';
+import {
+  shownSignedAt,
+  shownSignerId,
+  SIGNED_AT_NOT_SHOWN,
+  SIGNER_ID_NOT_SHOWN,
+  verifyManifestSignature,
+  verifyPacketSignature,
+} from '../../implementation/archive/signing';
 import { addSeedAccount, createInvestigation, insertPairFeature, readAttributionRuns, startExtractorRun } from '../helpers/db';
+import { storedReason } from '../../implementation/reason-codes';
 import { env, testDb, testReasonerEnv } from '../helpers/test-env';
 import { mockReasoningMalformed } from '../helpers/llm';
 
@@ -164,6 +172,49 @@ it('the signer id has a length limit and a character set', () => {
     expect(shownSignerId(hidden)).toBe(SIGNER_ID_NOT_SHOWN);
   }
   expect(shownSignerId(undefined)).toBeUndefined();
-  expect(shownSignedAt('2026-12-25T01:02:03.004Z')).toBe('2026-12-25T01:02:03.004Z');
-  expect(shownSignedAt('yesterday')).toBe('');
+});
+
+it('the signed time is an ISO 8601 time with a zone, or a fixed marker', () => {
+  for (const shown of ['2026-12-25T01:02:03.004Z', '2026-12-25T01:02:03+00:00', '2026-12-25T01:02:03.004-05:30']) {
+    expect(shownSignedAt(shown)).toBe(shown);
+  }
+  for (const hidden of ['yesterday', '2026-12-25T01:02:03', '2026-12-25T01:02:03+0000', '', 7, undefined]) {
+    expect(shownSignedAt(hidden)).toBe(SIGNED_AT_NOT_SHOWN);
+  }
+});
+
+it('the single-run packet limits the signer id and the signed time', async () => {
+  const id = await pairInvestigation();
+  mockReasoningMalformed('{}');
+  await runAttribution(testReasonerEnv(), { investigationId: id, skipTriage: true, maxRetries: 1 });
+  const [run] = await readAttributionRuns(testDb(), id);
+  await env.ARCHIVE.put(investigationSignaturesPath(id), new TextEncoder().encode(JSON.stringify({
+    algorithm: 'ed25519', publicKey: 'x', signature: 'x', manifestHash: 'x',
+    signedAt: 'ZQMARK_TIME', signerId: '<ZQMARK_SIGNER>',
+  }) + '\n'));
+
+  const packet = await buildEvidencePacket(env.DB, env.ARCHIVE, id, run.id);
+
+  expect(packet?.manifest_signature_status.signatures).toEqual([
+    expect.objectContaining({ signer_id: SIGNER_ID_NOT_SHOWN, signed_at: SIGNED_AT_NOT_SHOWN }),
+  ]);
+  expect(JSON.stringify(packet)).not.toContain('ZQMARK');
+});
+
+it('a check that cannot run gives the fixed reason, not the error text', async () => {
+  const hash = '2'.padStart(64, '0');
+  const record = {
+    algorithm: 'ed25519' as const,
+    publicKey: 'ZQMARK not a key!',
+    signature: 'x',
+    signedAt: '2026-12-25T01:02:03Z',
+  };
+
+  const manifest = await verifyManifestSignature({ ...record, manifestHash: hash }, hash);
+  const packet = await verifyPacketSignature({ ...record, packetSha256: hash }, hash);
+
+  for (const result of [manifest, packet]) {
+    expect(result.valid).toBe(false);
+    expect(result.reason).toBe(storedReason('verification_error'));
+  }
 });

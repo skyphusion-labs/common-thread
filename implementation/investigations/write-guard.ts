@@ -224,8 +224,8 @@ export interface SoftDeleteSeedParams {
  * Returns the number of rows updated; 0 means either no matching active seed
  * or the investigation is not active. Callers that have already confirmed an
  * active seed exists treat 0 as a seal refusal.
- * The subquery reads with FOR SHARE, as insertSeedIfActive does (#540). This
- * statement locks the seed row first and the investigation row second.
+ * The subquery reads with FOR SHARE, as insertSeedIfActive does (#540). For the
+ * lock order, see docs/ENCRYPTION-AT-REST.md.
  */
 export async function softDeleteSeedIfActive(
   db: Hyperdrive | Pick<DatabaseClient, 'prepare'>,

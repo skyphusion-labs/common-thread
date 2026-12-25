@@ -8,6 +8,7 @@ Apply migration 0028 before you deploy the Worker (`docs/DEPLOYMENT.md`).
   closed list (#537). Before, it could hold part of a model response, a parser
   message, gateway text or a field of a signature record. `GET /verify` and the
   packet show a signer id only if it has the permitted length and characters.
+  The packet shows a signed time only if it is ISO 8601 with a zone.
   Old runs and signed packets are not rewritten (`docs/API.md`).
 - A seed write reads the investigation row with `FOR SHARE` (#540). Before, at
   `READ COMMITTED` it could write after a seal.

@@ -168,11 +168,16 @@ makes the blob die with the job:
   step that holds the row, and then reads the current status, at
   `REPEATABLE READ` and at `READ COMMITTED`.
 - Lock order of the seed writes: the insert locks the investigation row and then
-  the seed index. The soft delete locks the seed row and then the investigation
-  row. Seal does not lock seed rows. Purge holds the investigation row and then
-  deletes seed rows, so a soft delete and a purge can deadlock. MySQL ends one
-  of the two transactions, and it is safe to send either request again. The seed
-  routes answer `503` `busy_retry` in that case. The purge route does not yet.
+  the seed index. MySQL chooses the order for the soft delete. On MySQL 8.4.13
+  it locks the investigation row first and holds no seed lock while it waits
+  (read from `performance_schema.data_locks`). The statement does not force that
+  order. If a soft delete locks the seed row first, it can deadlock with a purge,
+  and with an ingest that registers a new handle at `REPEATABLE READ`. This is
+  possible and not shown: two sessions against such an ingest did not deadlock,
+  and MySQL 8.0 was not measured. Seal does not lock seed rows. MySQL ends one
+  of two deadlocked transactions, and it is safe to send either request again.
+  The seed routes answer `503` `busy_retry` in that case. The purge route does
+  not yet.
 - Isolation level: run the server at `REPEATABLE READ` (the MySQL default). It
   is the level that Common Thread is tested at.
 

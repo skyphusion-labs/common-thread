@@ -107,9 +107,13 @@ export function shownSignerId(value: unknown): string | undefined {
   return typeof value === 'string' && SHOWN_SIGNER_ID.test(value) ? value : SIGNER_ID_NOT_SHOWN;
 }
 
-/** An ISO 8601 UTC time, or nothing. */
+/** An ISO 8601 time with `Z` or a numeric offset. */
+const SHOWN_SIGNED_AT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?(Z|[+-]\d{2}:\d{2})$/;
+
+export const SIGNED_AT_NOT_SHOWN = '(signed time not shown)';
+
 export function shownSignedAt(value: unknown): string {
-  return typeof value === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?Z$/.test(value) ? value : '';
+  return typeof value === 'string' && SHOWN_SIGNED_AT.test(value) ? value : SIGNED_AT_NOT_SHOWN;
 }
 
 // ---------------------------------------------------------------------------

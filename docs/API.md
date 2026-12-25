@@ -304,8 +304,10 @@ manifest hash, the time and `SIGNER_ID`. It never holds the private key.
 `GET /verify` and the evidence packet show a signer id only if it has 1 to 128
 characters from this set: letters, digits, spaces and `. _ @ : + , ' ( ) & / # -`.
 In other cases they show `(signer id not shown)`. A `SIGNER_ID` with other
-characters is signed as it is, but it is not shown. `GET /signatures` returns
-the stored records unchanged.
+characters is signed as it is, but it is not shown. The evidence packet shows a
+`signedAt` only if it is an ISO 8601 time with `Z` or a numeric offset such as
+`+00:00`. In other cases it shows `(signed time not shown)`. `GET /signatures`
+returns the stored records unchanged.
 
 What the signature shows, and what it does not:
 
