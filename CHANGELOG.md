@@ -2,7 +2,10 @@
 
 ## Unreleased
 
-Apply migration 0028 before you deploy the Worker (`docs/DEPLOYMENT.md`).
+## v0.9.3
+
+Apply migration 0028 before you deploy the Worker, and deploy only when no ingest
+job is queued or running (`docs/DEPLOYMENT.md`).
 
 - A stored, returned or signed reason text is now fixed text and a code from a
   closed list (#537). Before, it could hold part of a model response, a parser
@@ -53,6 +56,9 @@ Apply migration 0028 before you deploy the Worker (`docs/DEPLOYMENT.md`).
   pair features, `input_state`. `confidence_flag` can now be `degraded`.
 - A control comparison entry carries the state of the control row, and
   `control_rows_absent` lists the control rows that do not exist.
+- A control comparison now finds a stored control row in all account orders
+  (#546). Before, with some mixed-case names, or two accounts on different
+  platforms, it did not find the row and left the comparison out.
 - One identifier on two platforms is two accounts in the pair extractors (#561):
   the engagement pair runner, the background novelty extractor and the control
   flags of both pair runners. Before, they used the identifier only.
