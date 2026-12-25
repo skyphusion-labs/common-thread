@@ -9,6 +9,7 @@ import { fetchMock } from '../helpers/undici-mock';
 import { collectArtifact } from '../../implementation/archive/example';
 import { toPresentationConfidence } from '../../implementation/extractors/confidence';
 import { runEngagementPairExtractors } from '../../implementation/extractors/engagement-pair-runner';
+import type { EngagementPairFeatureExtractor } from '../../implementation/extractors/event-types';
 import { runPairExtractors } from '../../implementation/extractors/pair-runner';
 import { AmplificationExtractor } from '../../implementation/extractors/network/amplification';
 import { CoEngagementTimingExtractor } from '../../implementation/extractors/network/co-engagement-timing';
@@ -431,6 +432,33 @@ describe('engagement pairs', () => {
     const packet = await buildInvestigationEvidencePacket(env.DB, env.ARCHIVE, id);
     expect(packet!.signal_appendix.length).toBeGreaterThan(0);
     expect(JSON.stringify(packet)).not.toContain('\\u0000');
+  });
+
+  it('#561: an engagement control flag belongs to one platform only', async () => {
+    const id = await investigation([['twitter', 'xavier'], ['mastodon', 'xavier']]);
+    await testDb()
+      .prepare("UPDATE seed_accounts SET is_control = 1 WHERE investigation_id = ? AND platform = 'twitter'")
+      .bind(id)
+      .run();
+    const clean = await run(id, 'completed');
+    await event(id, 'twitter', 'xavier', 'news', 'p1', 0, clean);
+    await event(id, 'mastodon', 'xavier', 'news', 'p1', 5, clean);
+
+    const seen: Array<[string, boolean]> = [];
+    const extractor = {
+      name: 'fake_engagement_control',
+      version: '1.0.0',
+      category: 'network',
+      requiredEventTypes: ['reply'],
+      buildContext: (accounts: ReadonlyArray<{ events: ReadonlyArray<{ platform: string }>; isControl?: boolean }>) => {
+        seen.push(...accounts.map((a): [string, boolean] => [a.events[0].platform, a.isControl === true]));
+        return {};
+      },
+      extract: () => [],
+    } as unknown as EngagementPairFeatureExtractor;
+    await runEngagementPairExtractors(pairEnv(), { investigationId: id, extractors: [extractor] });
+
+    expect(Object.fromEntries(seen)).toEqual({ twitter: true, mastodon: false });
   });
 
   it('N2 and N3: records the state of event inputs and of the shared context', async () => {
