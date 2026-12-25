@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- The stated table collation is `utf8mb4_0900_ai_ci` (#536). The schema, the
+  schema script, the setup guide and the Compose file now name it. An existing
+  database keeps its collation. The migration script reports another collation,
+  changes nothing and continues. `docs/DEPLOYMENT.md` says what differs on
+  `utf8mb4_unicode_ci` and how to read the collation back.
+
 ## v0.9.2
 
 Apply migration 0027 before you deploy the Worker, and deploy only when no ingest
@@ -22,7 +28,8 @@ job is queued or running (`docs/DEPLOYMENT.md`).
   (#544). The last step reads the run list, the control flags and the language
   profile in one transaction. A plain read can come from the Hyperdrive cache.
   A change after these reads and before a later write is still possible. The
-  signals of each pair are still read with plain reads.
+  signals of each pair and the control comparison are still read with plain
+  reads.
 - Each try of an ingest Workflow step has its own extractor run row (#543,
   #539). Before, a retry reset the row of the first try and superseded its
   feature rows at once, so a retry that then failed left fewer active rows than

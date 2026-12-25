@@ -60,10 +60,22 @@ export async function applyTestSchema(): Promise<void> {
     multipleStatements: true,
   });
 
+  // TEST_MYSQL_COLLATION runs suites on another collation (#536). The database
+  // must have it, or the run would prove nothing about that collation.
+  const requested = process.env.TEST_MYSQL_COLLATION;
   try {
     await admin.query(
-      `CREATE DATABASE IF NOT EXISTS \`${config.database}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`
+      `CREATE DATABASE IF NOT EXISTS \`${config.database}\` CHARACTER SET utf8mb4 COLLATE ${requested ?? 'utf8mb4_0900_ai_ci'}`
     );
+    if (requested) {
+      const [rows] = await admin.query<mysql.RowDataPacket[]>(
+        'SELECT DEFAULT_COLLATION_NAME AS name FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = ?',
+        [config.database]
+      );
+      if (rows[0]?.name !== requested) {
+        throw new Error(`Test database has collation ${rows[0]?.name}, not ${requested}`);
+      }
+    }
   } finally {
     await admin.end();
   }

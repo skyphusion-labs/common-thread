@@ -499,7 +499,8 @@ The API marks legacy Twitter deletion rows with `unverified: true` in
 New attribution runs exclude those rows.
 
 Two account identifiers that differ only in letter case or accents are one
-identity, as for seed accounts (the database collation decides). Whether
+identity, as for seed accounts (the database collation decides; see
+[Table collation](DEPLOYMENT.md#table-collation)). Whether
 trailing spaces count also depends on that collation. When an extractor writes
 two spellings of one identity, the later row supersedes the earlier one.
 Nothing is deleted.

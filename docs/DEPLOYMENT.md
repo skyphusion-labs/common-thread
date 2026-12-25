@@ -93,6 +93,47 @@ npm run r2:create:prod
 > it. The toggle lives on the VPC service, not in the `mysql2` client (`implementation/db.ts`
 > sets no `ssl` option). See docs/SETUP.md section 2.
 
+### Table collation
+
+The collation decides which account identifiers are one identity, for seeds and
+for features. Common Thread states `utf8mb4_0900_ai_ci` (MySQL 8.0 or later).
+It ignores case and accents. A trailing space counts.
+
+`npm run db:migrate` makes a new database with that collation. No table names a
+collation, so each table takes the default of its database. An existing database
+keeps its own collation. Older setup instructions made `utf8mb4_unicode_ci`.
+
+Read it back (use your database name):
+
+```sql
+SELECT 'database' AS kind, SCHEMA_NAME AS name, DEFAULT_COLLATION_NAME AS collation_name
+  FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = 'common_thread'
+UNION ALL
+SELECT 'table', TABLE_NAME, TABLE_COLLATION
+  FROM information_schema.TABLES
+ WHERE TABLE_SCHEMA = 'common_thread' AND TABLE_TYPE = 'BASE TABLE';
+```
+
+Two identity rules are different on `utf8mb4_unicode_ci`:
+
+- A trailing space does not make a second identity. `name` and `name ` are one
+  account.
+- Characters outside the Basic Multilingual Plane, such as emoji, are all equal.
+  Two identifiers that differ only in such characters are one account.
+
+The second rule has a risk. Where a platform permits such characters, the owner
+of an account can pick a name that merges with another account. The second seed
+collides with the first, the feature rows of one supersede the feature rows of
+the other, and a pair of the two on one platform fails the check
+`chk_pair_features_order` each time.
+
+`scripts/apply-mysql-migrations.mjs` reports a database or table with another
+collation and continues. No script changes the collation of a database. A
+conversion is an operator step, and Common Thread has no script for it. Before
+you convert, check each primary key and unique key for rows that the new
+collation finds equal. A conversion of one table alone can fail, because the
+two sides of a foreign key must have the same collation.
+
 ## 3. Binding reference
 
 ### Backend (`wrangler.toml`)

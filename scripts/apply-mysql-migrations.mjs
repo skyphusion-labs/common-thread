@@ -118,6 +118,44 @@ async function applyPendingMigrations(conn) {
   }
 }
 
+const STATED_COLLATION = 'utf8mb4_0900_ai_ci';
+
+/**
+ * Report a database or a table with another collation (#536). The collation
+ * decides which account identifiers are one identity. This only reports: it
+ * changes nothing and does not stop the run. See docs/DEPLOYMENT.md,
+ * "Table collation".
+ */
+async function reportCollation(conn) {
+  try {
+    const [databases] = await conn.query(
+      `SELECT SCHEMA_NAME AS name, DEFAULT_COLLATION_NAME AS collation_name
+       FROM information_schema.SCHEMATA
+       WHERE SCHEMA_NAME = DATABASE() AND DEFAULT_COLLATION_NAME <> ?`,
+      [STATED_COLLATION]
+    );
+    const [tables] = await conn.query(
+      `SELECT TABLE_NAME AS name, TABLE_COLLATION AS collation_name
+       FROM information_schema.TABLES
+       WHERE TABLE_SCHEMA = DATABASE() AND TABLE_TYPE = 'BASE TABLE' AND TABLE_COLLATION <> ?
+       ORDER BY TABLE_NAME`,
+      [STATED_COLLATION]
+    );
+    const found = [
+      ...databases.map((row) => `  database ${row.name}: ${row.collation_name}`),
+      ...tables.map((row) => `  table ${row.name}: ${row.collation_name}`),
+    ];
+    if (found.length === 0) return;
+    console.warn([
+      `Collation report: expected ${STATED_COLLATION}. Nothing was changed.`,
+      'See docs/DEPLOYMENT.md, "Table collation".',
+      ...found,
+    ].join('\n'));
+  } catch (err) {
+    console.warn(`Collation not checked: ${err?.code ?? 'unknown_error'}`);
+  }
+}
+
 const { database, config } = parseMysqlUrl(url);
 const conn = await mysql.createConnection({
   ...config,
@@ -127,6 +165,7 @@ const conn = await mysql.createConnection({
 
 try {
   await applyPendingMigrations(conn);
+  await reportCollation(conn);
 } finally {
   await conn.end();
 }

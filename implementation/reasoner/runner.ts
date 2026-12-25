@@ -328,7 +328,11 @@ export async function runAttributionPairs(
   // calls, so no transaction is held for them and they can come from the
   // Hyperdrive cache. A cached result shows the feature rows that were active
   // when it was cached. A feature value is superseded, not changed in place, so
-  // a signal id still names the value that the model was given.
+  // a signal id still names the value that the model was given. The sample
+  // sizes come from the transaction above, so a newer sample size can cap an
+  // older value. A cached signal also has the old extractor_runs status. That
+  // status changes in place, and `completed` is final, so the flag from it can
+  // only be lower than it should be.
   const accountContexts = new Map<string, Promise<AccountSignalContext>>();
   const loadAccountContext = (identity: AccountIdentity): Promise<AccountSignalContext> => {
     const key = JSON.stringify([identity.platform, identity.account]);

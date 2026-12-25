@@ -27,7 +27,7 @@ const createTable = async () => {
 beforeAll(async () => {
   const { host, port, user, password } = testMysqlConfig();
   connection = await mysql.createConnection({ host, port, user, password, multipleStatements: true });
-  await connection.query(`CREATE DATABASE ${database} CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci; USE ${database}`);
+  await connection.query(`CREATE DATABASE ${database} CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci; USE ${database}`);
   await connection.query(readFileSync(join(root, 'mysql-schema.sql'), 'utf8')
     .replace(/CREATE DATABASE IF NOT EXISTS[\s\S]*?;/i, '').replace(/USE common_thread\s*;/i, ''));
 }, 60_000);
