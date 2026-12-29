@@ -51,8 +51,8 @@
     "validate:pdfa": "npx tsx containers/pdf-worker/validate-pdfa-sample.ts"
   },
   "dependencies": {
-    "@aws-sdk/client-s3": "^3.1194.0",
-    "marked": "^18.4.2",
+    "@aws-sdk/client-s3": "^3.1197.0",
+    "marked": "^18.4.4",
     "mysql2": "^3.27.0"
   },
   "devDependencies": {
