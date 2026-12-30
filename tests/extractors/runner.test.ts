@@ -42,6 +42,27 @@ import {
 import { testDb } from '../helpers/test-env';
 import { investigationManifestPath } from '../../implementation/archive/paths';
 import { manifestSha256 } from '../../implementation/archive/signing';
+import { CorruptManifestLineError } from '../../implementation/archive/manifest';
+
+it('refuses extraction when a manifest has a valid entry followed by a corrupt line (#585)', async () => {
+  const investigationId = `corrupt-extract-${crypto.randomUUID()}`;
+  const db = testDb();
+  await createInvestigation(db, { id: investigationId });
+  await addSeedAccount(db, { investigationId, platform: 'twitter', account: 'operator2024' });
+  await collectArtifact(env, new TextEncoder().encode(JSON.stringify(SAMPLE_PROFILE)), {
+    investigationId, account: 'operator2024', source: 'https://twitter.com/operator2024',
+    tool: 'twitter-scraper', toolVersion: '1', mimeType: 'application/json',
+  });
+  const path = investigationManifestPath(investigationId);
+  const original = await (await env.ARCHIVE.get(path))!.text();
+  await env.ARCHIVE.put(path, `${original}{broken\n`);
+
+  await expect(accountRunner({ DB: db, ARCHIVE: env.ARCHIVE }, { investigationId }))
+    .rejects.toMatchObject({ name: CorruptManifestLineError.name, lineNumber: 2 });
+  const runs = await db.prepare('SELECT COUNT(*) AS count FROM extractor_runs WHERE investigation_id = ?')
+    .bind(investigationId).first<{ count: number }>();
+  expect(runs?.count).toBe(0);
+});
 
 const SAMPLE_PROFILE = {
   id: '1234567890',

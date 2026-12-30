@@ -6,6 +6,8 @@ import { collectArtifact } from '../../implementation/archive/example';
 import { queryInvestigationFeatures } from '../../implementation/features/query';
 import { TwitterAccountMetadataExtractor } from '../../implementation/extractors/account-metadata/twitter';
 import { runAccountExtractors } from '../../implementation/extractors/runner';
+import { investigationManifestPath } from '../../implementation/archive/paths';
+import { CorruptManifestLineError } from '../../implementation/archive/manifest';
 
 it('reports a cited signal that was removed after attribution in both packet scopes', async () => {
   const db = testDb();
@@ -44,6 +46,22 @@ it('reports a cited signal that was removed after attribution in both packet sco
     expect(packet?.missing_signal_ids).toEqual([`account:${removed}`]);
     expect(packet?.markdown).toContain('### Cited signals missing from the appendix');
     expect(packet?.markdown).toContain(`~~~json\n[\n  "account:${removed}"\n]\n~~~`);
+  }
+
+  // Both packet scopes must refuse an incomplete manifest, even when the
+  // corrupt line follows an otherwise valid entry (§3.1.2, §5.4.3).
+  const manifestPath = investigationManifestPath(id);
+  await env.ARCHIVE.put(manifestPath, `${JSON.stringify({
+    hash: 'a'.repeat(64), source: 'https://example.test/post', investigationId: id,
+    collectedAt: now, status: 'present', collectionMethod: { tool: 'test', version: '1' },
+  })}\n{broken\n`);
+  for (const read of [
+    () => buildEvidencePacket(env.DB, env.ARCHIVE, id, Number(run.meta.last_row_id)),
+    () => buildInvestigationEvidencePacket(env.DB, env.ARCHIVE, id),
+  ]) {
+    await expect(read()).rejects.toMatchObject({
+      name: CorruptManifestLineError.name, lineNumber: 2,
+    });
   }
 });
 
