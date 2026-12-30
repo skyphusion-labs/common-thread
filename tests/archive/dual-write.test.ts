@@ -49,6 +49,40 @@ describe('archive dual-write (§5.4.4)', () => {
     expect(again.newlyWritten).toBe(false);
   });
 
+  it('repairs a missing replica when a first replica write failed', async () => {
+    const primary = createFakeR2();
+    const replica = createFakeR2();
+    let failOnce = true;
+    const interruptedReplica = new Proxy(replica, {
+      get(target, property) {
+        if (property === 'put') return async (...args: Parameters<typeof target.put>) => {
+          if (failOnce) {
+            failOnce = false;
+            throw new Error('replica write interrupted');
+          }
+          return target.put(...args);
+        };
+        const value = target[property as keyof typeof target];
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+    const store = new ArchiveStore({ bucket: new DualWriteBucket(primary, interruptedReplica) });
+    const bytes = new TextEncoder().encode('interrupted-replica-write');
+    await expect(store.put(bytes, { mimeType: 'text/plain' }))
+      .rejects.toThrow('replica write interrupted');
+
+    const primaryKeys = (await primary.list({})).objects.map(({ key }) => key);
+    expect(primaryKeys).toHaveLength(1);
+    expect(await replica.head(primaryKeys[0])).toBeNull();
+
+    const repeated = await store.put(bytes, { mimeType: 'text/plain' });
+    expect(repeated.newlyWritten).toBe(false);
+    expect(repeated.path).toBe(primaryKeys[0]);
+    expect(new Uint8Array(await (await replica.get(repeated.path))!.arrayBuffer()))
+      .toEqual(new Uint8Array(await (await primary.get(repeated.path))!.arrayBuffer()));
+    expect((await replica.get(repeated.path))!.httpMetadata?.contentType).toBe('text/plain');
+  });
+
   it('deletes from both buckets on purge-style delete', async () => {
     const primary = createFakeR2();
     const replica = createFakeR2();

@@ -28,7 +28,14 @@ bucket_name = "common-thread-archive-replica"
 ARCHIVE_DUAL_WRITE = "true"
 ```
 
-3. Redeploy. Reads still use `ARCHIVE` only; writes mirror to the replica.
+3. Redeploy. Reads still use `ARCHIVE` only. New writes mirror to the replica.
+   A repeated content-addressed put repairs a missing replica from the stored
+   primary bytes. A failed repair fails the put request.
+
+Repeated puts do not scan old objects. Run `rclone check` against the primary
+and replica to find gaps that existed before dual-write was enabled or were
+never retried. Repair those gaps with `rclone copy` from the primary, then run
+`rclone check` again. Keep the separate off-site backup and restore drill below.
 
 If the flag is unset, or `ARCHIVE_REPLICA` is unbound, behavior is identical to
 the historical single-bucket deploy (no wrapper, no extra R2 calls).

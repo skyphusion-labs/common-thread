@@ -26,7 +26,11 @@ import type { ArchiveWriteResult, ArchiveReadResult } from './types';
  */
 export interface R2BucketLike {
   head(key: string): Promise<{ size: number } | null>;
-  get(key: string): Promise<{ arrayBuffer(): Promise<ArrayBuffer>; text(): Promise<string> } | null>;
+  get(key: string): Promise<{
+    arrayBuffer(): Promise<ArrayBuffer>;
+    text(): Promise<string>;
+    httpMetadata?: { contentType?: string };
+  } | null>;
   put(
     key: string,
     value: Uint8Array | ArrayBuffer | string,
@@ -35,6 +39,8 @@ export interface R2BucketLike {
       onlyIf?: { etagDoesNotMatch?: string };
     }
   ): Promise<unknown | null>;
+  /** Dual-write buckets can repair a missing replica of an existing object. */
+  repairReplica?(key: string): Promise<void>;
   /** Present on R2 and on the test fake. Purge uses it. */
   delete?(key: string): Promise<void>;
   /** Present on R2 and on the test fake. Purge uses it to enumerate a prefix. */
@@ -132,6 +138,14 @@ export class ArchiveStore {
     // A ciphertext object is larger than the artifact it holds.
     const existing = await this.options.bucket.head(path);
     if (existing) {
+      // A first write may have reached the primary but failed on the replica.
+      // Reconcile under the same investigation write guard as a new put
+      // (§5.4.4). A plain bucket has no replica to reconcile.
+      if (this.options.bucket.repairReplica) {
+        const repair = () => this.options.bucket.repairReplica!(path);
+        if (this.options.guardPut) await this.options.guardPut(repair);
+        else await repair();
+      }
       return {
         hash,
         path,
