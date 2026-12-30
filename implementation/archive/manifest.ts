@@ -44,6 +44,13 @@ export class InvalidManifestLineError extends Error {
   }
 }
 
+export class CorruptManifestLineError extends Error {
+  constructor(public readonly lineNumber: number, cause: unknown) {
+    super(`Manifest line ${lineNumber} is corrupt`, { cause });
+    this.name = 'CorruptManifestLineError';
+  }
+}
+
 export interface ManifestStoreOptions {
   /** R2 bucket binding. */
   bucket: R2BucketLike;
@@ -240,10 +247,8 @@ export class ManifestStore {
   /**
    * Read all manifest entries, optionally filtered.
    *
-   * Malformed lines are skipped rather than causing the whole read to fail.
-   * The methodology accepts that an unparseable line is preferable to losing
-   * access to the rest of the manifest; investigations into corruption are
-   * the practitioner's responsibility separate from routine reads.
+   * A malformed line makes the whole read fail. Partial entries cannot support
+   * a complete extraction or evidence packet (§3.1.2, §3.4, §5.4.3).
    *
    * @param filter - Optional filter to apply
    * @returns Array of matching manifest entries (preserves insertion order)
@@ -281,18 +286,18 @@ export class ManifestStore {
   }
 
   private async parseText(text: string, filter?: ManifestFilter): Promise<ManifestEntry[]> {
-    const lines = text.split('\n').filter(line => line.trim().length > 0);
-
     const entries: ManifestEntry[] = [];
-    for (const line of lines) {
+    const lines = text.split('\n');
+    for (const [index, line] of lines.entries()) {
+      if (index === lines.length - 1 && line === '') break;
       try {
+        if (line.trim().length === 0) throw new InvalidManifestLineError();
         const entry = await this.parseLine(line);
         if (filter && !this.matches(entry, filter)) continue;
         entries.push(entry);
       } catch (err) {
         if (err instanceof EncryptedManifestKeyError) throw err;
-        if (isEncryptedCell(line)) throw err;
-        // Skip malformed plaintext lines. Corruption is investigated separately.
+        throw new CorruptManifestLineError(index + 1, err);
       }
     }
 

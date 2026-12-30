@@ -115,6 +115,7 @@ const nodeSuites = [
   'tests/schema/canonical-platformed-pair.test.ts',
   // §5.4.4 optional archive dual-write (#154)
   'tests/archive/dual-write.test.ts',
+  'tests/archive/manifest-corruption.test.ts',
   'tests/ingest/apify-artifacts-ingest.test.ts',
   'tests/ingest/apify-run-import.test.ts',
   // A second registration of active seeds, in its own database (#574).
