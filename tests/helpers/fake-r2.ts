@@ -55,12 +55,14 @@ export function createFakeR2(): R2Bucket {
     ): Promise<{
       arrayBuffer(): Promise<ArrayBuffer>;
       text(): Promise<string>;
+      httpMetadata?: { contentType?: string };
     } | null> {
       const obj = store.get(key);
       if (!obj) return null;
       // Copy out so callers cannot mutate the stored bytes.
       const copy = obj.bytes.slice();
       return {
+        httpMetadata: { contentType: obj.contentType },
         async arrayBuffer(): Promise<ArrayBuffer> {
           return copy.buffer.slice(
             copy.byteOffset,

@@ -62,8 +62,23 @@ export class DualWriteBucket implements DualWriteBucketLike {
 
   get(
     key: string
-  ): Promise<{ arrayBuffer(): Promise<ArrayBuffer>; text(): Promise<string> } | null> {
+  ): Promise<{ arrayBuffer(): Promise<ArrayBuffer>; text(): Promise<string>; httpMetadata?: { contentType?: string } } | null> {
     return this.primary.get(key);
+  }
+
+  /** Copy the stored primary bytes after an interrupted replica write (§5.4.4). */
+  async repairReplica(key: string): Promise<void> {
+    if (await this.replica.head(key)) return;
+    const object = await this.primary.get(key);
+    if (!object) throw new Error(`Archive primary object missing during replica repair: ${key}`);
+    const bytes = new Uint8Array(await object.arrayBuffer());
+    const result = await this.replica.put(key, bytes, {
+      onlyIf: { etagDoesNotMatch: '*' },
+      httpMetadata: object.httpMetadata,
+    });
+    if (result === null && !(await this.replica.head(key))) {
+      throw new Error(`Archive replica object missing after repair: ${key}`);
+    }
   }
 
   async put(
